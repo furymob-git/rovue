@@ -1,0 +1,5 @@
+name: Rovue
+
+sync:
+  - src: src
+    target: game.Workspace.Rovue

@@ -1,0 +1,122 @@
+use crate::{Result, RovueError};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncMode {
+    #[default]
+    Bidirectional,
+    ToStudio,
+    ToDisk,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PriorityOption {
+    Disk,
+    Studio,
+    #[default]
+    Ask,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub src: PathBuf,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RovueConfig {
+    #[serde(default = "default_name")]
+    pub name: String,
+    #[serde(default = "default_version")]
+    pub version: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub place_id: u64,
+    #[serde(default)]
+    pub sync_mode: SyncMode,
+    #[serde(default)]
+    pub priority: PriorityOption,
+    #[serde(default = "default_sync_rules")]
+    pub sync: Option<Vec<SyncRule>>,
+}
+
+fn default_name() -> String {
+    "RovueProject".to_string()
+}
+
+fn default_version() -> String {
+    "0.0.0".to_string()
+}
+
+fn default_port() -> u16 {
+    7683
+}
+
+fn default_sync_rules() -> Option<Vec<SyncRule>> {
+    Some(vec![SyncRule {
+        name: None,
+        src: PathBuf::from("."),
+        target: "game".to_string(),
+    }])
+}
+
+impl RovueConfig {
+    pub fn default_project(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            version: "0.0.0".to_string(),
+            port: 7683,
+            place_id: 0,
+            sync_mode: SyncMode::Bidirectional,
+            priority: PriorityOption::Ask,
+            sync: default_sync_rules(),
+        }
+    }
+
+    pub fn minimal_project(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            version: "0.0.0".to_string(),
+            port: 7683,
+            place_id: 0,
+            sync_mode: SyncMode::Bidirectional,
+            priority: PriorityOption::Ask,
+            sync: Some(vec![SyncRule {
+                name: None,
+                src: PathBuf::from("src"),
+                target: "ReplicatedStorage".to_string(),
+            }]),
+        }
+    }
+
+    pub fn effective_sync_rules(&self) -> Vec<SyncRule> {
+        self.sync.clone().unwrap_or_default()
+    }
+
+    pub fn load_from_dir(dir: &Path) -> Result<Self> {
+        let config_path = dir.join("rovue.yaml");
+        if !config_path.exists() {
+            return Err(RovueError::ConfigNotFound(
+                config_path.display().to_string(),
+            ));
+        }
+        let content = fs::read_to_string(&config_path)?;
+        let config: RovueConfig = serde_yaml::from_str(&content)?;
+        Ok(config)
+    }
+
+    pub fn save_to_dir(&self, dir: &Path) -> Result<()> {
+        let config_path = dir.join("rovue.yaml");
+        let content = serde_yaml::to_string(self)?;
+        fs::write(config_path, content)?;
+        Ok(())
+    }
+}

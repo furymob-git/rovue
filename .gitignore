@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.tmp
+*.rbxl.lock
+sourcemap.json
+.DS_Store
+Thumbs.db
+node_modules/
+dist/
