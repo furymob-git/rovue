@@ -49,7 +49,7 @@ pub fn execute(
 
     config.save_to_dir(&target_dir)?;
 
-    for rule in &config.sync {
+    for rule in config.effective_sync_rules() {
         fs::create_dir_all(target_dir.join(&rule.src))?;
     }
 

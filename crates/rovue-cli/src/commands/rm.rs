@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 pub fn execute(
     path: PathBuf,
-    force: bool,
+    _force: bool,
     dry_run: bool,
     json_mode: bool,
 ) -> Result<()> {

@@ -71,20 +71,20 @@ fn build_tree_node(dir_path: &Path, current_depth: usize, max_depth: usize) -> R
     }
 
     Ok(json!({
-        "name": name,
-        "className": class_name,
-        "children": children
+        "Name": name,
+        "ClassName": class_name,
+        "Children": children
     }))
 }
 
 fn render_tree_ascii(node: &Value, prefix: &str, show_class: bool) {
-    if let Some(children) = node["children"].as_array() {
+    if let Some(children) = node["Children"].as_array() {
         let count = children.len();
         for (i, child) in children.iter().enumerate() {
             let is_last = i == count - 1;
             let connector = if is_last { "└── " } else { "├── " };
-            let child_name = child["name"].as_str().unwrap_or_default();
-            let class_name = child["className"].as_str().unwrap_or_default();
+            let child_name = child["Name"].as_str().unwrap_or_default();
+            let class_name = child["ClassName"].as_str().unwrap_or_default();
 
             if show_class {
                 println!("{}{}{} [{}]", prefix, connector, child_name.cyan(), class_name.dimmed());

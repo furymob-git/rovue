@@ -1,9 +1,8 @@
 use crate::dom::{RovueDom, RovueNode};
 use crate::yaml::MetaFile;
-use crate::{Result, RovueError};
-use std::collections::BTreeMap;
+use crate::Result;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use walkdir::WalkDir;
 
 pub struct ProjectParser;
@@ -28,7 +27,6 @@ impl ProjectParser {
             }
         }
 
-        // Sort paths by depth to ensure parents are inserted before children
         node_paths.sort_by_key(|p| p.components().count());
 
         for dir_path in node_paths {

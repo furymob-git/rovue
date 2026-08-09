@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub fn execute(
     output: PathBuf,
     watch: bool,
-    non_strict: bool,
+    _non_strict: bool,
     json_mode: bool,
 ) -> Result<()> {
     let current_dir = std::env::current_dir()?;

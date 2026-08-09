@@ -23,24 +23,30 @@ pub struct RovueServer {
     pub address: String,
     pub port: u16,
     pub watch_dir: PathBuf,
+    pub mode_override: Option<SyncMode>,
     pub enable_sourcemap: bool,
     pub verbose: bool,
 }
 
 impl RovueServer {
     pub fn new(
-        config: RovueConfig,
+        mut config: RovueConfig,
         address: &str,
         port: u16,
         watch_dir: &Path,
+        mode_override: Option<SyncMode>,
         enable_sourcemap: bool,
         verbose: bool,
     ) -> Self {
+        if let Some(mode) = mode_override {
+            config.sync_mode = mode;
+        }
         Self {
             config,
             address: address.to_string(),
             port,
             watch_dir: watch_dir.to_path_buf(),
+            mode_override,
             enable_sourcemap,
             verbose,
         }
@@ -79,7 +85,10 @@ impl RovueServer {
 
                 // Live config reload when rovue.yaml is edited
                 if filename == "rovue.yaml" {
-                    if let Ok(new_config) = RovueConfig::load_from_dir(&current_dir) {
+                    if let Ok(mut new_config) = RovueConfig::load_from_dir(&current_dir) {
+                        if let Some(mode) = self.mode_override {
+                            new_config.sync_mode = mode;
+                        }
                         info!("Reloaded rovue.yaml configuration!");
                         let mut cfg = config_state_clone.lock().await;
                         *cfg = new_config.clone();

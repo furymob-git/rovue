@@ -1,14 +1,13 @@
 use crate::yaml::MetaFile;
-use crate::{Result, RovueError};
+use crate::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 pub struct SourcemapNode {
     pub name: String,
-    #[serde(rename = "className")]
     pub class_name: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,

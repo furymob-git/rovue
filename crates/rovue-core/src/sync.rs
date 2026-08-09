@@ -1,6 +1,6 @@
 use crate::protocol::{SyncAction, SyncPayload};
 use crate::yaml::MetaFile;
-use crate::{Result, RovueError};
+use crate::Result;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;

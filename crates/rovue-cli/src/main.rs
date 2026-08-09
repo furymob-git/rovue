@@ -1,19 +1,25 @@
-mod commands;
-
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use colored::Colorize;
+use rovue_core::config::SyncMode;
 use std::path::PathBuf;
+
+mod commands;
 
 #[derive(Parser)]
 #[command(
     name = "rovue",
-    author,
+    author = "Rovue Contributors",
     version,
-    about = "High-performance Roblox Studio synchronization engine & CLI manager"
+    about = "Modern, high-performance Roblox filesystem sync tool",
+    long_about = "Rovue synchronizes Roblox Studio places with local disk files using minimal YAML metadata and WebSockets."
 )]
 struct Cli {
-    #[arg(global = true, long, help = "Output raw JSON format")]
+    #[arg(short, long, help = "Output response format as JSON")]
     json: bool,
+
+    #[arg(short, long, help = "Silence non-essential output logs")]
+    quiet: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -21,61 +27,64 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    #[command(alias = "in", about = "Initialize a new Rovue project")]
+    #[command(about = "Initialize a new Rovue project in current directory")]
     Init {
-        #[arg(help = "Directory to initialize project in")]
+        #[arg(help = "Target directory (default: current directory)")]
         path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Custom project name")]
+        #[arg(short, long, help = "Project folder name")]
         name: Option<String>,
 
-        #[arg(short, long, help = "Force overwrite if project exists")]
+        #[arg(short, long, help = "Overwrite existing configuration file")]
         force: bool,
 
-        #[arg(long, help = "Skip creating Git repository and .gitignore")]
+        #[arg(long, help = "Skip git repository initialization")]
         no_git: bool,
 
-        #[arg(short, long, help = "Template type (default, minimal)")]
+        #[arg(short, long, help = "Template type (default, place, plugin)")]
         template: Option<String>,
     },
 
-    #[command(alias = "up", alias = "s", about = "Start real-time WebSocket sync server")]
+    #[command(about = "Start sync server for Roblox Studio plugin")]
     Serve {
-        #[arg(short, long, default_value_t = 7683, help = "Port to listen on")]
-        port: u16,
+        #[arg(short, long, help = "Port to listen on (default: 7683)")]
+        port: Option<u16>,
 
-        #[arg(short, long, default_value = "127.0.0.1", help = "IP address to listen on")]
-        address: String,
+        #[arg(short, long, help = "Address to bind sync server")]
+        address: Option<String>,
 
-        #[arg(short, long, default_value = "src", help = "Source directory to observe")]
-        watch_dir: PathBuf,
+        #[arg(short, long, help = "Directory to watch (default: src)")]
+        watch_dir: Option<PathBuf>,
 
-        #[arg(long, help = "Disable automatic sourcemap update")]
+        #[arg(short, long, help = "Override sync direction mode (bidirectional, toStudio, toDisk, manual)")]
+        mode: Option<SyncMode>,
+
+        #[arg(long, help = "Disable automatic sourcemap generation")]
         no_sourcemap: bool,
 
-        #[arg(short, long, help = "Enable verbose WebSocket logging")]
+        #[arg(short, long, help = "Enable verbose debug logs")]
         verbose: bool,
     },
 
-    #[command(alias = "b", about = "Compile local tree into .rbxl or .rbxm file")]
+    #[command(about = "Build place file (.rbxl) or model file (.rbxm)")]
     Build {
-        #[arg(short, long, help = "Output file path (.rbxl or .rbxm)")]
+        #[arg(help = "Output target file path")]
         output: Option<PathBuf>,
 
-        #[arg(short, long, default_value = "src", help = "Source directory to compile")]
-        path: PathBuf,
+        #[arg(short, long, help = "Input root folder (default: src)")]
+        path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Forced target type (place, model)")]
+        #[arg(short, long, help = "Target build profile")]
         target: Option<String>,
 
-        #[arg(long, help = "Minify Luau code during build")]
+        #[arg(short, long, help = "Minify output binary/xml")]
         minify: bool,
     },
 
-    #[command(alias = "sm", about = "Generate or update sourcemap.json")]
+    #[command(about = "Generate Rojo-compatible sourcemap.json")]
     Sourcemap {
-        #[arg(short, long, default_value = "sourcemap.json", help = "Output filename")]
-        output: PathBuf,
+        #[arg(help = "Output path (default: sourcemap.json)")]
+        output: Option<PathBuf>,
 
         #[arg(short, long, help = "Keep process open and watch filesystem")]
         watch: bool,
@@ -89,16 +98,13 @@ enum Commands {
         #[arg(help = "Roblox ClassName (e.g. Script, Folder, Part)")]
         class_name: String,
 
-        #[arg(short, long, help = "Instance name (default: ClassName)")]
-        name: Option<String>,
-
-        #[arg(short, long, default_value = "src", help = "Parent folder path")]
-        path: PathBuf,
+        #[arg(allow_hyphen_values = true, help = "Target directory path or parent folder path")]
+        path: Option<PathBuf>,
 
         #[arg(short, long, help = "Code template type (default, module, server, client)")]
         template: Option<String>,
 
-        #[arg(long = "prop", help = "Initial property KEY=VALUE (repeatable)")]
+        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Initial properties (e.g. --Name YAY --Parent src --Source code)")]
         props: Vec<String>,
     },
 
@@ -176,7 +182,7 @@ enum Commands {
         #[arg(long, help = "Force raw string storage without conversion")]
         raw: bool,
 
-        #[arg(last = true, help = "KEY=VALUE property arguments")]
+        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "KEY=VALUE or --Property value arguments")]
         props: Vec<String>,
     },
 
@@ -184,9 +190,6 @@ enum Commands {
     Get {
         #[arg(help = "Target instance path")]
         path: PathBuf,
-
-        #[arg(short, long, help = "Specific property key to inspect")]
-        property: Option<String>,
 
         #[arg(short, long, help = "Display complete reflection schema with edited flags")]
         schema: bool,
@@ -196,6 +199,9 @@ enum Commands {
 
         #[arg(long, help = "Output as YAML format")]
         yaml: bool,
+
+        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Properties to query (e.g. --RunContext or Context)")]
+        extra_args: Vec<String>,
     },
 
     #[command(about = "Reset properties in meta.yaml back to Roblox defaults")]
@@ -244,30 +250,72 @@ async fn main() -> Result<()> {
             port,
             address,
             watch_dir,
+            mode,
             no_sourcemap,
             verbose,
-        } => commands::serve::execute(port, address, watch_dir, no_sourcemap, verbose, json).await?,
+        } => {
+            let p = port.unwrap_or(7683);
+            let addr = address.unwrap_or_else(|| "127.0.0.1".to_string());
+            let dir = watch_dir.unwrap_or_else(|| PathBuf::from("src"));
+            commands::serve::execute(p, addr, dir, mode, no_sourcemap, verbose, json).await?;
+        }
 
         Commands::Build {
             output,
             path,
             target,
             minify,
-        } => commands::build::execute(output, path, target, minify, json)?,
+        } => {
+            let input_path = path.unwrap_or_else(|| PathBuf::from("src"));
+            commands::build::execute(output, input_path, target, minify, json)?;
+        }
 
         Commands::Sourcemap {
             output,
             watch,
             non_strict,
-        } => commands::sourcemap::execute(output, watch, non_strict, json)?,
+        } => {
+            let out_path = output.unwrap_or_else(|| PathBuf::from("sourcemap.json"));
+            commands::sourcemap::execute(out_path, watch, non_strict, json)?;
+        }
 
         Commands::Mk {
             class_name,
-            name,
-            path,
+            mut path,
             template,
-            props,
-        } => commands::mk::execute(class_name, name, path, template, props, json)?,
+            mut props,
+        } => {
+            if let Some(ref p) = path {
+                let p_str = p.to_string_lossy();
+                if p_str.starts_with('-') {
+                    props.insert(0, p_str.to_string());
+                    path = None;
+                }
+            }
+            let mut parsed_props = Vec::new();
+            let mut iter = props.into_iter().peekable();
+            while let Some(arg) = iter.next() {
+                if arg.contains('=') {
+                    let mut parts = arg.splitn(2, '=');
+                    let k = parts.next().unwrap_or("").trim_start_matches('-').to_string();
+                    let v = parts.next().unwrap_or("").to_string();
+                    if !k.is_empty() {
+                        parsed_props.push((k, v));
+                    }
+                } else if arg.starts_with('-') {
+                    let k = arg.trim_start_matches('-').to_string();
+                    let v = if iter.peek().map_or(false, |next| !next.starts_with('-') && !next.contains('=')) {
+                        iter.next().unwrap()
+                    } else {
+                        "true".to_string()
+                    };
+                    if !k.is_empty() {
+                        parsed_props.push((k, v));
+                    }
+                }
+            }
+            commands::mk::execute(class_name, path, template, parsed_props, json)?;
+        }
 
         Commands::Rm {
             path,
@@ -298,23 +346,38 @@ async fn main() -> Result<()> {
             raw,
             props,
         } => {
-            let parsed_props = props
-                .into_iter()
-                .filter_map(|s| {
-                    let mut parts = s.splitn(2, '=');
-                    Some((parts.next()?.to_string(), parts.next()?.to_string()))
-                })
-                .collect();
+            let mut parsed_props = Vec::new();
+            let mut iter = props.into_iter().peekable();
+            while let Some(arg) = iter.next() {
+                if arg.contains('=') {
+                    let mut parts = arg.splitn(2, '=');
+                    let k = parts.next().unwrap_or("").trim_start_matches('-').to_string();
+                    let v = parts.next().unwrap_or("").to_string();
+                    if !k.is_empty() {
+                        parsed_props.push((k, v));
+                    }
+                } else if arg.starts_with('-') {
+                    let k = arg.trim_start_matches('-').to_string();
+                    let v = if iter.peek().map_or(false, |next| !next.starts_with('-') && !next.contains('=')) {
+                        iter.next().unwrap()
+                    } else {
+                        "true".to_string()
+                    };
+                    if !k.is_empty() {
+                        parsed_props.push((k, v));
+                    }
+                }
+            }
             commands::set::execute(path, file, raw, parsed_props, json)?;
         }
 
         Commands::Get {
             path,
-            property,
             schema,
             all,
             yaml,
-        } => commands::get::execute(path, property, schema, all, yaml, json)?,
+            extra_args,
+        } => commands::get::execute(path, schema, all, yaml, extra_args, json)?,
 
         Commands::Reset { path, properties } => commands::reset::execute(path, properties, json)?,
 

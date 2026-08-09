@@ -13,6 +13,34 @@ pub enum SyncMode {
     Manual,
 }
 
+impl std::str::FromStr for SyncMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_lowercase().replace('-', "").replace('_', "").as_str() {
+            "bidirectional" | "bi" | "both" => Ok(SyncMode::Bidirectional),
+            "tostudio" | "studio" => Ok(SyncMode::ToStudio),
+            "todisk" | "disk" => Ok(SyncMode::ToDisk),
+            "manual" => Ok(SyncMode::Manual),
+            _ => Err(format!(
+                "Unknown sync mode '{}'. Valid modes: bidirectional, toStudio, toDisk, manual",
+                s
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for SyncMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SyncMode::Bidirectional => write!(f, "bidirectional"),
+            SyncMode::ToStudio => write!(f, "toStudio"),
+            SyncMode::ToDisk => write!(f, "toDisk"),
+            SyncMode::Manual => write!(f, "manual"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum PriorityOption {

@@ -1,4 +1,3 @@
-use crate::{Result, RovueError};
 use rbx_dom_weak::types::Ref;
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use std::collections::HashMap;
@@ -25,8 +24,8 @@ pub struct RovueDom {
 
 impl RovueDom {
     pub fn new() -> Self {
-        let root = InstanceBuilder::new("DataModel").build();
-        let weak_dom = WeakDom::new(root);
+        let root_builder = InstanceBuilder::new("DataModel");
+        let weak_dom = WeakDom::new(root_builder);
         let root_ref = weak_dom.root_ref();
 
         let mut path_to_ref = HashMap::new();

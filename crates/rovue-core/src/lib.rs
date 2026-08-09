@@ -43,3 +43,53 @@ pub enum RovueError {
 }
 
 pub type Result<T> = std::result::Result<T, RovueError>;
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{RovueConfig, SyncMode};
+    use crate::reflection::ReflectionEngine;
+    use crate::yaml::MetaFile;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn test_metafile_line1_classname_and_alphabetical_keys() {
+        let mut meta = MetaFile::new("Script");
+        meta.properties.insert("Size".to_string(), serde_yaml::Value::String("10, 1, 10".to_string()));
+        meta.properties.insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
+
+        let yaml_str = meta.to_string().expect("Failed to serialize meta");
+        let first_line = yaml_str.lines().next().unwrap();
+
+        assert_eq!(first_line, "ClassName: Script");
+        assert!(yaml_str.contains("  Anchored: true"));
+        assert!(yaml_str.contains("  Size: 10, 1, 10"));
+
+        let parsed = MetaFile::parse(&yaml_str).expect("Failed to parse serialized meta");
+        assert_eq!(parsed.class_name, "Script");
+        assert_eq!(parsed.properties.get("Anchored"), Some(&serde_yaml::Value::Bool(true)));
+    }
+
+    #[test]
+    fn test_config_defaults() {
+        let config_yaml = "name: TestGame\n";
+        let config: RovueConfig = serde_yaml::from_str(config_yaml).expect("Failed to parse config");
+
+        assert_eq!(config.name, "TestGame");
+        assert_eq!(config.version, "0.0.0");
+        assert_eq!(config.port, 7683);
+        assert_eq!(config.sync_mode, SyncMode::Bidirectional);
+        assert_eq!(config.effective_sync_rules().len(), 1);
+        assert_eq!(config.effective_sync_rules()[0].target, "game");
+    }
+
+    #[test]
+    fn test_reflection_schema_output() {
+        let mut set_props = BTreeMap::new();
+        set_props.insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
+
+        let schema_json = ReflectionEngine::get_full_schema("Part", &set_props, false);
+        assert_eq!(schema_json["ClassName"], "Part");
+        assert_eq!(schema_json["Properties"]["Anchored"]["edited"], true);
+        assert_eq!(schema_json["Properties"]["Anchored"]["type"], "boolean");
+    }
+}

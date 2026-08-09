@@ -7,25 +7,72 @@ use std::path::PathBuf;
 
 pub fn execute(
     class_name: String,
-    name: Option<String>,
-    path: PathBuf,
+    path_arg: Option<PathBuf>,
     template: Option<String>,
-    props: Vec<String>,
+    props: Vec<(String, String)>,
     json_mode: bool,
 ) -> Result<()> {
-    let instance_name = name.unwrap_or_else(|| class_name.clone());
-    let target_dir = path.join(&instance_name);
+    let mut instance_name: Option<String> = None;
+    let mut parent_path = PathBuf::from("src");
+    let mut source_content: Option<String> = None;
+    let mut extra_properties = Vec::new();
+
+    if let Some(ref p) = path_arg {
+        parent_path = p.clone();
+    }
+
+    for (k, v) in props {
+        if k.eq_ignore_ascii_case("Name") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                instance_name = Some(trimmed.to_string());
+            }
+            continue;
+        }
+
+        if k.eq_ignore_ascii_case("Parent") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                parent_path = PathBuf::from(trimmed);
+            }
+            continue;
+        }
+
+        if k.eq_ignore_ascii_case("Source") {
+            source_content = Some(v);
+            continue;
+        }
+
+        extra_properties.push((k, v));
+    }
+
+    if instance_name.is_none() {
+        if let Some(ref p) = path_arg {
+            if p != &PathBuf::from("src") && p.file_name().is_some() {
+                if let Some(name_str) = p.file_name() {
+                    let name_s = name_str.to_string_lossy().to_string();
+                    if let Some(parent) = p.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            parent_path = parent.to_path_buf();
+                            instance_name = Some(name_s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let final_name = instance_name.unwrap_or_else(|| class_name.clone());
+    let target_dir = parent_path.join(&final_name);
 
     fs::create_dir_all(&target_dir)?;
 
     let meta_path = target_dir.join("meta.yaml");
     let mut meta = MetaFile::new(&class_name);
 
-    for p in props {
-        if let Some((k, v)) = p.split_once('=') {
-            let yaml_val = serde_yaml::from_str(v).unwrap_or(serde_yaml::Value::String(v.to_string()));
-            meta.properties.insert(k.trim().to_string(), yaml_val);
-        }
+    for (k, v) in extra_properties {
+        let yaml_val = serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v));
+        meta.properties.insert(k, yaml_val);
     }
 
     meta.save_atomic(&meta_path)?;
@@ -35,9 +82,11 @@ pub fn execute(
         "Script" | "LocalScript" | "ModuleScript"
     );
 
-    if is_executable {
+    if is_executable || source_content.is_some() {
         let init_path = target_dir.join("init.luau");
-        if !init_path.exists() {
+        if let Some(src) = source_content {
+            fs::write(init_path, src)?;
+        } else if !init_path.exists() {
             let code_template = match (class_name.as_str(), template.as_deref()) {
                 ("ModuleScript", _) => "local Module = {}\n\nreturn Module\n",
                 ("LocalScript", _) => "-- Client LocalScript\n",
@@ -53,7 +102,7 @@ pub fn execute(
             json!({
                 "status": "success",
                 "className": class_name,
-                "name": instance_name,
+                "name": final_name,
                 "path": target_dir.display().to_string()
             })
         );
@@ -62,7 +111,7 @@ pub fn execute(
             "{} Created instance [{}] {} at {}",
             "✓".green().bold(),
             class_name.cyan(),
-            instance_name.bold(),
+            final_name.bold(),
             target_dir.display()
         );
     }

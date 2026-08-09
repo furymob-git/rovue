@@ -1,8 +1,7 @@
 use crate::{Result, RovueError};
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
-use std::time::Duration;
+use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::path::PathBuf;
+use std::sync::mpsc::channel;
 use tokio::sync::mpsc as tokio_mpsc;
 
 #[derive(Debug, Clone)]

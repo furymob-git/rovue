@@ -7,3 +7,4 @@ sourcemap.json
 Thumbs.db
 node_modules/
 dist/
+graphify-out
