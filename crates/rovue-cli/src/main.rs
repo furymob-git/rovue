@@ -56,6 +56,9 @@ pub enum Commands {
 
     #[command(about = "Build place file (.rbxl) or model file (.rbxm)")]
     Build {
+        #[arg(help = "Output target file path")]
+        file: Option<PathBuf>,
+
         #[arg(short = 'o', long = "output", help = "Output target file path")]
         output: Option<PathBuf>,
 
@@ -275,14 +278,16 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
         }
 
         Commands::Build {
+            file,
             output,
             path,
             target,
             xml,
             minify,
         } => {
+            let out = output.or(file);
             let input_path = path.unwrap_or_else(|| PathBuf::from("src"));
-            commands::build::execute(output, input_path, target, xml, minify, json)?;
+            commands::build::execute(out, input_path, target, xml, minify, json)?;
         }
 
         Commands::Sourcemap {

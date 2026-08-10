@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use colored::Colorize;
 use rovue_core::builder::ProjectBuilder;
 use rovue_core::config::RovueConfig;
@@ -13,23 +13,18 @@ pub fn execute(
     minify: bool,
     json_mode: bool,
 ) -> Result<()> {
-    let mut explicit_output_file: Option<PathBuf> = output;
     let mut explicit_target_kind: Option<String> = None;
 
     if let Some(ref t_str) = target {
         let lower = t_str.to_lowercase();
-        if lower.ends_with(".rbxm") || lower.ends_with(".rbxmx") {
+        if lower == "model" || lower == "place" {
+            explicit_target_kind = Some(lower);
+        } else if lower.ends_with(".rbxm") || lower.ends_with(".rbxmx") {
             explicit_target_kind = Some("model".to_string());
-            if explicit_output_file.is_none() {
-                explicit_output_file = Some(PathBuf::from(t_str));
-            }
         } else if lower.ends_with(".rbxl") || lower.ends_with(".rbxlx") {
             explicit_target_kind = Some("place".to_string());
-            if explicit_output_file.is_none() {
-                explicit_output_file = Some(PathBuf::from(t_str));
-            }
-        } else if lower == "model" || lower == "place" {
-            explicit_target_kind = Some(lower);
+        } else {
+            bail!("Invalid target '{}'. Valid targets are 'place' or 'model'", t_str);
         }
     }
 
@@ -67,7 +62,7 @@ pub fn execute(
 
     let is_place = if let Some(ref k) = explicit_target_kind {
         k != "model"
-    } else if let Some(ref out) = explicit_output_file {
+    } else if let Some(ref out) = output {
         let ext = out.extension().and_then(|s| s.to_str()).unwrap_or("");
         !ext.eq_ignore_ascii_case("rbxm") && !ext.eq_ignore_ascii_case("rbxmx")
     } else if let Some(k) = inferred_kind {
@@ -85,7 +80,7 @@ pub fn execute(
     });
 
     let format_xml = use_xml
-        || explicit_output_file
+        || output
             .as_ref()
             .and_then(|p| p.extension())
             .map_or(false, |e| {
@@ -98,7 +93,7 @@ pub fn execute(
         if is_place { "rbxl" } else { "rbxm" }
     };
 
-    let output_file = explicit_output_file
+    let output_file = output
         .unwrap_or_else(|| PathBuf::from(format!("{}.{}", default_name, ext)));
 
     ProjectBuilder::build(&path, &output_file, is_place, format_xml)?;
