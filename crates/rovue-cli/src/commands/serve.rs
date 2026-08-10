@@ -16,7 +16,7 @@ pub async fn execute(
 ) -> Result<()> {
     let current_dir = std::env::current_dir()?;
     let mut config = RovueConfig::load_from_dir(&current_dir)
-        .unwrap_or_else(|_| RovueConfig::default_project("RovueGame"));
+        .unwrap_or_else(|_| RovueConfig::default_project("RovueProject"));
 
     if let Some(mode) = mode_override {
         config.sync_mode = mode;

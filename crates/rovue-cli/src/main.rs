@@ -77,11 +77,20 @@ pub enum Commands {
 
     #[command(about = "Generate sourcemap.json for Luau LSP / Rojo extension")]
     Sourcemap {
-        #[arg(short, long, help = "Output sourcemap path (default: sourcemap.json)")]
+        #[arg(help = "Output sourcemap file path")]
+        file: Option<PathBuf>,
+
+        #[arg(short = 'o', long = "output", help = "Output sourcemap path (default: sourcemap.json)")]
         output: Option<PathBuf>,
+
+        #[arg(short, long, help = "Source directory path (default: src)")]
+        path: Option<PathBuf>,
 
         #[arg(short, long, help = "Watch for changes and update sourcemap continuously")]
         watch: bool,
+
+        #[arg(long, help = "Pretty print JSON output (default: minified)")]
+        pretty: bool,
 
         #[arg(long, help = "Include non-strict mode warning details")]
         non_strict: bool,
@@ -291,12 +300,15 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
         }
 
         Commands::Sourcemap {
+            file,
             output,
+            path,
             watch,
+            pretty,
             non_strict,
         } => {
-            let out_path = output.unwrap_or_else(|| PathBuf::from("sourcemap.json"));
-            commands::sourcemap::execute(out_path, watch, non_strict, json)?;
+            let out_path = output.or(file).unwrap_or_else(|| PathBuf::from("sourcemap.json"));
+            commands::sourcemap::execute(out_path, path, watch, pretty, non_strict, json)?;
         }
 
         Commands::Mk {

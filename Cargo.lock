@@ -967,6 +967,7 @@ dependencies = [
  "clap",
  "colored",
  "dialoguer",
+ "notify",
  "rovue-core",
  "serde",
  "serde_json",
