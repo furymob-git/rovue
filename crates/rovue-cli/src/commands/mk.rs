@@ -1,17 +1,21 @@
 use anyhow::Result;
 use colored::Colorize;
+use rovue_core::reflection::ReflectionEngine;
+use rovue_core::types::RobloxTypeParser;
 use rovue_core::yaml::MetaFile;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 
 pub fn execute(
-    class_name: String,
+    raw_class_name: String,
     path_arg: Option<PathBuf>,
     template: Option<String>,
+    force: bool,
     props: Vec<(String, String)>,
     json_mode: bool,
 ) -> Result<()> {
+    let class_name = ReflectionEngine::validate_and_canonicalize_class_name(&raw_class_name, force)?;
     let mut instance_name: Option<String> = None;
     let mut parent_path = PathBuf::from("src");
     let mut source_content: Option<String> = None;
@@ -71,8 +75,13 @@ pub fn execute(
     let mut meta = MetaFile::new(&class_name);
 
     for (k, v) in extra_properties {
-        let yaml_val = serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v));
-        meta.properties.insert(k, yaml_val);
+        let canonical_key = ReflectionEngine::validate_and_canonicalize_property(&class_name, &k, false)?;
+        let yaml_val = if let Some(expected_type) = ReflectionEngine::get_property_type(&class_name, &canonical_key) {
+            RobloxTypeParser::parse_value(&expected_type, &v)?
+        } else {
+            serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v))
+        };
+        meta.properties.insert(canonical_key, yaml_val);
     }
 
     meta.save_atomic(&meta_path)?;

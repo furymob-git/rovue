@@ -7,6 +7,7 @@ pub mod reflection;
 pub mod server;
 pub mod sourcemap;
 pub mod sync;
+pub mod types;
 pub mod watcher;
 pub mod yaml;
 
@@ -38,7 +39,13 @@ pub enum RovueError {
     #[error("Build error: {0}")]
     BuildError(String),
 
-    #[error("Generic error: {0}")]
+    #[error("Property '{0}' is not valid for ClassName '{1}'")]
+    InvalidProperty(String, String),
+
+    #[error("ClassName '{0}' is not a valid Roblox ClassName. Use --force to override.")]
+    InvalidClassName(String),
+
+    #[error("{0}")]
     Generic(String),
 }
 

@@ -54,7 +54,9 @@ pub enum PriorityOption {
 pub struct SyncRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(alias = "path")]
     pub src: PathBuf,
+    #[serde(alias = "roblox")]
     pub target: String,
 }
 
@@ -130,15 +132,23 @@ impl RovueConfig {
     }
 
     pub fn load_from_dir(dir: &Path) -> Result<Self> {
-        let config_path = dir.join("rovue.yaml");
-        if !config_path.exists() {
-            return Err(RovueError::ConfigNotFound(
-                config_path.display().to_string(),
-            ));
+        let yaml_path = dir.join("rovue.yaml");
+        if yaml_path.exists() {
+            let content = fs::read_to_string(&yaml_path)?;
+            let config: RovueConfig = serde_yaml::from_str(&content)?;
+            return Ok(config);
         }
-        let content = fs::read_to_string(&config_path)?;
-        let config: RovueConfig = serde_yaml::from_str(&content)?;
-        Ok(config)
+
+        let json_path = dir.join("rovue.json");
+        if json_path.exists() {
+            let content = fs::read_to_string(&json_path)?;
+            let config: RovueConfig = serde_json::from_str(&content)?;
+            return Ok(config);
+        }
+
+        Err(RovueError::ConfigNotFound(
+            dir.display().to_string(),
+        ))
     }
 
     pub fn save_to_dir(&self, dir: &Path) -> Result<()> {

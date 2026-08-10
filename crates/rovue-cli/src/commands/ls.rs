@@ -9,20 +9,13 @@ pub fn execute(
     path: Option<PathBuf>,
     long: bool,
     all: bool,
+    show_class: bool,
     json_mode: bool,
 ) -> Result<()> {
     let target_dir = path.unwrap_or_else(|| PathBuf::from("src"));
 
     if !target_dir.exists() {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "Directory does not exist" })
-            );
-        } else {
-            eprintln!("{} Directory does not exist", "Error:".red().bold());
-        }
-        return Ok(());
+        anyhow::bail!("Directory '{}' does not exist", target_dir.display());
     }
 
     let mut items = Vec::new();
@@ -32,58 +25,104 @@ pub fn execute(
             let p = entry.path();
             let filename = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
 
-            if !all && filename.starts_with('.') {
+            if !all && (filename.starts_with('.') || filename == "meta.yaml") {
                 continue;
             }
 
-            if p.is_dir() {
-                let meta_path = p.join("meta.yaml");
-                let init_path = p.join("init.luau");
+            let is_dir = p.is_dir();
+            let meta_path = p.join("meta.yaml");
+            let init_path = p.join("init.luau");
 
-                let class_name = if meta_path.exists() {
+            let class_name = if is_dir {
+                if meta_path.exists() {
                     MetaFile::load_from_file(&meta_path)
                         .map(|m| m.class_name)
                         .unwrap_or_else(|_| "Folder".to_string())
                 } else {
                     "Folder".to_string()
-                };
+                }
+            } else if filename.ends_with(".luau") || filename.ends_with(".lua") {
+                "Script".to_string()
+            } else {
+                "File".to_string()
+            };
 
-                let child_count = fs::read_dir(&p)
+            let child_count = if is_dir {
+                fs::read_dir(&p)
                     .map(|r| r.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).count())
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+            } else {
+                0
+            };
 
-                items.push(json!({
-                    "name": filename,
-                    "className": class_name,
-                    "hasInitScript": init_path.exists(),
-                    "childCount": child_count,
-                    "path": p.display().to_string()
-                }));
-            }
+            items.push(json!({
+                "Name": filename,
+                "ClassName": class_name,
+                "IsDir": is_dir,
+                "HasInitScript": init_path.exists(),
+                "ChildCount": child_count,
+                "Path": p.display().to_string()
+            }));
         }
     }
 
+    items.sort_by(|a, b| {
+        let name_a = a["Name"].as_str().unwrap_or("").to_lowercase();
+        let name_b = b["Name"].as_str().unwrap_or("").to_lowercase();
+        name_a.cmp(&name_b)
+    });
+
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&items)?);
-    } else {
-        println!("{} Contents of {}", "📂".cyan(), target_dir.display());
-        for item in &items {
-            let name = item["name"].as_str().unwrap_or_default();
-            let class_name = item["className"].as_str().unwrap_or_default();
-            let has_script = item["hasInitScript"].as_bool().unwrap_or(false);
-            let children = item["childCount"].as_u64().unwrap_or(0);
+        return Ok(());
+    }
 
-            if long {
+    if long {
+        for item in &items {
+            let name = item["Name"].as_str().unwrap_or_default();
+            let class_name = item["ClassName"].as_str().unwrap_or_default();
+            let is_dir = item["IsDir"].as_bool().unwrap_or(false);
+            let has_script = item["HasInitScript"].as_bool().unwrap_or(false);
+            let children = item["ChildCount"].as_u64().unwrap_or(0);
+
+            let detail = if is_dir {
+                format!("({} children)", children).dimmed().to_string()
+            } else if has_script {
+                "(init.luau)".green().to_string()
+            } else {
+                "".to_string()
+            };
+
+            if show_class {
                 println!(
-                    "  {:20} [{}] {} {}",
-                    name.bold(),
-                    class_name.cyan(),
-                    if has_script { "(init.luau)".green() } else { "".normal() },
-                    format!("({} children)", children).dimmed()
+                    "{:25} [{}]  {}",
+                    name,
+                    class_name.dimmed(),
+                    detail
                 );
             } else {
-                println!("  {} [{}]", name.bold(), class_name.dimmed());
+                println!("{:25} {}", name, detail);
             }
+        }
+    } else {
+        let mut formatted_names = Vec::new();
+        for item in &items {
+            let name = item["Name"].as_str().unwrap_or_default();
+            let class_name = item["ClassName"].as_str().unwrap_or_default();
+
+            if show_class {
+                formatted_names.push(format!("{} [{}]", name, class_name.dimmed()));
+            } else {
+                formatted_names.push(name.to_string());
+            }
+        }
+
+        if show_class {
+            for formatted in formatted_names {
+                println!("{}", formatted);
+            }
+        } else {
+            println!("{}", formatted_names.join("  "));
         }
     }
 

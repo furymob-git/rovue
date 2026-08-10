@@ -6,42 +6,30 @@ use std::path::PathBuf;
 
 mod commands;
 
-#[derive(Parser)]
+#[derive(Parser, Debug)]
 #[command(
     name = "rovue",
-    author = "Rovue Contributors",
-    version,
-    about = "Modern, high-performance Roblox filesystem sync tool",
-    long_about = "Rovue synchronizes Roblox Studio places with local disk files using minimal YAML metadata and WebSockets."
+    author = "ELICRAFT",
+    version = "0.1.0",
+    about = "Rovue - High-Performance Two-Way Roblox Engine CLI",
+    long_about = "Rovue synchronizes, inspects, and manages Roblox engine files with strict reflection validation."
 )]
-struct Cli {
-    #[arg(short, long, help = "Output response format as JSON")]
-    json: bool,
-
-    #[arg(short, long, help = "Silence non-essential output logs")]
-    quiet: bool,
+pub struct Cli {
+    #[arg(global = true, long, help = "Output response formatted as JSON")]
+    pub json: bool,
 
     #[command(subcommand)]
-    command: Commands,
+    pub command: Commands,
 }
 
-#[derive(Subcommand)]
-enum Commands {
-    #[command(about = "Initialize a new Rovue project in current directory")]
-    Init {
-        #[arg(help = "Target directory (default: current directory)")]
-        path: Option<PathBuf>,
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    #[command(alias = "init", about = "Initialize a new Rovue project")]
+    New {
+        #[arg(help = "Project directory name")]
+        name: String,
 
-        #[arg(short, long, help = "Project folder name")]
-        name: Option<String>,
-
-        #[arg(short, long, help = "Overwrite existing configuration file")]
-        force: bool,
-
-        #[arg(long, help = "Skip git repository initialization")]
-        no_git: bool,
-
-        #[arg(short, long, help = "Template type (default, place, plugin)")]
+        #[arg(short, long, help = "Template type (default, minimal, plugin, model)")]
         template: Option<String>,
     },
 
@@ -68,28 +56,31 @@ enum Commands {
 
     #[command(about = "Build place file (.rbxl) or model file (.rbxm)")]
     Build {
-        #[arg(help = "Output target file path")]
+        #[arg(short = 'o', long = "output", help = "Output target file path")]
         output: Option<PathBuf>,
 
-        #[arg(short, long, help = "Input root folder (default: src)")]
+        #[arg(short, long, help = "Source directory path (default: src)")]
         path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Target build profile")]
+        #[arg(short, long, help = "Target output format (place, model)")]
         target: Option<String>,
 
-        #[arg(short, long, help = "Minify output binary/xml")]
+        #[arg(long, help = "Export in XML format (.rbxlx / .rbxmx) instead of binary")]
+        xml: bool,
+
+        #[arg(short, long, help = "Minify output Luau code")]
         minify: bool,
     },
 
-    #[command(about = "Generate Rojo-compatible sourcemap.json")]
+    #[command(about = "Generate sourcemap.json for Luau LSP / Rojo extension")]
     Sourcemap {
-        #[arg(help = "Output path (default: sourcemap.json)")]
+        #[arg(short, long, help = "Output sourcemap path (default: sourcemap.json)")]
         output: Option<PathBuf>,
 
-        #[arg(short, long, help = "Keep process open and watch filesystem")]
+        #[arg(short, long, help = "Watch for changes and update sourcemap continuously")]
         watch: bool,
 
-        #[arg(long, help = "Include unresolved files")]
+        #[arg(long, help = "Include non-strict mode warning details")]
         non_strict: bool,
     },
 
@@ -104,6 +95,9 @@ enum Commands {
         #[arg(short, long, help = "Code template type (default, module, server, client)")]
         template: Option<String>,
 
+        #[arg(short, long, help = "Force creation even if ClassName is not in reflection database")]
+        force: bool,
+
         #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Initial properties (e.g. --Name YAY --Parent src --Source code)")]
         props: Vec<String>,
     },
@@ -116,73 +110,79 @@ enum Commands {
         #[arg(short, long, help = "Delete without prompt confirmation")]
         force: bool,
 
-        #[arg(long, help = "Display actions without deleting files")]
+        #[arg(long, help = "Preview deletion without modifying disk")]
         dry_run: bool,
     },
 
-    #[command(alias = "ren", about = "Move or rename an instance")]
-    Mv {
-        #[arg(help = "Source instance path")]
-        src: PathBuf,
-
-        #[arg(help = "Destination path or new name")]
-        dst: PathBuf,
-
-        #[arg(short, long, help = "Force overwrite if destination exists")]
-        force: bool,
-    },
-
-    #[command(alias = "clone", about = "Copy an instance")]
+    #[command(alias = "copy", about = "Copy an instance folder to a new destination")]
     Cp {
         #[arg(help = "Source instance path")]
         src: PathBuf,
 
-        #[arg(help = "Destination directory path")]
+        #[arg(help = "Destination parent directory or new path")]
         dst: PathBuf,
 
-        #[arg(short, long, help = "Force overwrite if destination exists")]
+        #[arg(short, long, help = "Overwrite destination if it already exists")]
         force: bool,
 
-        #[arg(short, long, help = "Automatically rename copied instance")]
+        #[arg(short, long, help = "New instance name at destination")]
         name: Option<String>,
     },
 
-    #[command(alias = "dir", about = "List children of an instance")]
-    Ls {
-        #[arg(help = "Parent path to list children (default: src)")]
-        path: Option<PathBuf>,
+    #[command(alias = "move", about = "Move or rename an instance folder")]
+    Mv {
+        #[arg(help = "Source instance path")]
+        src: PathBuf,
 
-        #[arg(short, long, help = "Display detailed listing")]
-        long: bool,
+        #[arg(help = "Destination path")]
+        dst: PathBuf,
 
-        #[arg(short, long, help = "Include hidden system files")]
-        all: bool,
+        #[arg(short, long, help = "Overwrite destination if it already exists")]
+        force: bool,
     },
 
-    #[command(alias = "t", about = "Render directory tree layout")]
-    Tree {
-        #[arg(help = "Root tree path (default: src)")]
+    #[command(alias = "list", about = "List child instances in a directory")]
+    Ls {
+        #[arg(help = "Target directory path (default: src)")]
         path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Max subfolder depth to display")]
-        depth: Option<usize>,
+        #[arg(short, long, help = "Display detailed instance metadata")]
+        long: bool,
 
-        #[arg(short = 'c', long, help = "Display [ClassName] next to instance names")]
+        #[arg(short, long, help = "Include hidden dotfiles")]
+        all: bool,
+
+        #[arg(short = 'c', long, help = "Show Roblox ClassName next to instance names")]
         show_class: bool,
     },
 
-    #[command(alias = "s", about = "Set properties in meta.yaml")]
+    #[command(about = "Display tree hierarchy of instance directories")]
+    Tree {
+        #[arg(help = "Target directory path (default: src)")]
+        path: Option<PathBuf>,
+
+        #[arg(short, long, help = "Limit directory recursion depth")]
+        depth: Option<usize>,
+
+        #[arg(short = 'c', long, help = "Show Roblox ClassName next to instance names")]
+        show_class: bool,
+    },
+
+    #[command(alias = "s", about = "Set property metadata in meta.yaml")]
     Set {
         #[arg(help = "Target instance path")]
         path: PathBuf,
 
-        #[arg(short, long, help = "Apply properties from YAML/JSON file")]
+        #[arg(short, long, help = "Load properties from external YAML file")]
         file: Option<PathBuf>,
 
-        #[arg(long, help = "Force raw string storage without conversion")]
+        #[arg(short, long, help = "Force setting property even if not present in reflection database")]
+        force: bool,
+
+        #[arg(long, help = "Write raw string without YAML parsing")]
         raw: bool,
 
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "KEY=VALUE or --Property value arguments")]
+        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Properties to set (e.g. --Name YAY or --RunContext Server)")]
         props: Vec<String>,
     },
 
@@ -233,18 +233,32 @@ enum Commands {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
     let cli = Cli::parse();
     let json = cli.json;
 
+    if let Err(err) = run(cli, json).await {
+        if json {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "status": "error",
+                    "error": err.to_string()
+                })
+            );
+        } else {
+            eprintln!("{} {}", "✗".red().bold(), err);
+        }
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli, json: bool) -> Result<()> {
     match cli.command {
-        Commands::Init {
-            path,
-            name,
-            force,
-            no_git,
-            template,
-        } => commands::init::execute(path, name, force, no_git, template, json)?,
+        Commands::New { name, template } => {
+            let p = Some(PathBuf::from(name.clone()));
+            commands::init::execute(p, Some(name), false, false, template, json)?;
+        }
 
         Commands::Serve {
             port,
@@ -264,10 +278,11 @@ async fn main() -> Result<()> {
             output,
             path,
             target,
+            xml,
             minify,
         } => {
             let input_path = path.unwrap_or_else(|| PathBuf::from("src"));
-            commands::build::execute(output, input_path, target, minify, json)?;
+            commands::build::execute(output, input_path, target, xml, minify, json)?;
         }
 
         Commands::Sourcemap {
@@ -283,6 +298,7 @@ async fn main() -> Result<()> {
             class_name,
             mut path,
             template,
+            mut force,
             mut props,
         } => {
             if let Some(ref p) = path {
@@ -295,12 +311,20 @@ async fn main() -> Result<()> {
             let mut parsed_props = Vec::new();
             let mut iter = props.into_iter().peekable();
             while let Some(arg) = iter.next() {
+                if arg.eq_ignore_ascii_case("-f") || arg.eq_ignore_ascii_case("--force") {
+                    force = true;
+                    continue;
+                }
                 if arg.contains('=') {
                     let mut parts = arg.splitn(2, '=');
                     let k = parts.next().unwrap_or("").trim_start_matches('-').to_string();
                     let v = parts.next().unwrap_or("").to_string();
                     if !k.is_empty() {
-                        parsed_props.push((k, v));
+                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
+                            force = v.parse().unwrap_or(true);
+                        } else {
+                            parsed_props.push((k, v));
+                        }
                     }
                 } else if arg.starts_with('-') {
                     let k = arg.trim_start_matches('-').to_string();
@@ -310,11 +334,15 @@ async fn main() -> Result<()> {
                         "true".to_string()
                     };
                     if !k.is_empty() {
-                        parsed_props.push((k, v));
+                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
+                            force = v.parse().unwrap_or(true);
+                        } else {
+                            parsed_props.push((k, v));
+                        }
                     }
                 }
             }
-            commands::mk::execute(class_name, path, template, parsed_props, json)?;
+            commands::mk::execute(class_name, path, template, force, parsed_props, json)?;
         }
 
         Commands::Rm {
@@ -332,7 +360,12 @@ async fn main() -> Result<()> {
             name,
         } => commands::cp::execute(src, dst, force, name, json)?,
 
-        Commands::Ls { path, long, all } => commands::ls::execute(path, long, all, json)?,
+        Commands::Ls {
+            path,
+            long,
+            all,
+            show_class,
+        } => commands::ls::execute(path, long, all, show_class, json)?,
 
         Commands::Tree {
             path,
@@ -343,18 +376,27 @@ async fn main() -> Result<()> {
         Commands::Set {
             path,
             file,
+            mut force,
             raw,
             props,
         } => {
             let mut parsed_props = Vec::new();
             let mut iter = props.into_iter().peekable();
             while let Some(arg) = iter.next() {
+                if arg.eq_ignore_ascii_case("-f") || arg.eq_ignore_ascii_case("--force") {
+                    force = true;
+                    continue;
+                }
                 if arg.contains('=') {
                     let mut parts = arg.splitn(2, '=');
                     let k = parts.next().unwrap_or("").trim_start_matches('-').to_string();
                     let v = parts.next().unwrap_or("").to_string();
                     if !k.is_empty() {
-                        parsed_props.push((k, v));
+                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
+                            force = v.parse().unwrap_or(true);
+                        } else {
+                            parsed_props.push((k, v));
+                        }
                     }
                 } else if arg.starts_with('-') {
                     let k = arg.trim_start_matches('-').to_string();
@@ -364,11 +406,15 @@ async fn main() -> Result<()> {
                         "true".to_string()
                     };
                     if !k.is_empty() {
-                        parsed_props.push((k, v));
+                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
+                            force = v.parse().unwrap_or(true);
+                        } else {
+                            parsed_props.push((k, v));
+                        }
                     }
                 }
             }
-            commands::set::execute(path, file, raw, parsed_props, json)?;
+            commands::set::execute(path, file, force, raw, parsed_props, json)?;
         }
 
         Commands::Get {

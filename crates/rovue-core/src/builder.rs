@@ -1,5 +1,10 @@
+use crate::dom::RovueDom;
 use crate::parser::ProjectParser;
+use crate::reflection::ReflectionEngine;
 use crate::{Result, RovueError};
+use rbx_dom_weak::types::Variant;
+use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -7,14 +12,218 @@ use std::path::Path;
 pub struct ProjectBuilder;
 
 impl ProjectBuilder {
-    pub fn build(source_dir: &Path, output_file: &Path, _is_place: bool) -> Result<()> {
-        let dom = ProjectParser::parse_directory(source_dir)?;
+    pub fn build(
+        source_dir: &Path,
+        output_file: &Path,
+        is_place: bool,
+        use_xml: bool,
+    ) -> Result<()> {
+        let parsed_dom = ProjectParser::parse_directory(source_dir)?;
+
+        let (weak_dom, root_refs) = if is_place {
+            Self::build_place_dom(&parsed_dom, source_dir)?
+        } else {
+            Self::build_model_dom(&parsed_dom, source_dir, output_file)?
+        };
+
+        if let Some(parent) = output_file.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+
         let file = File::create(output_file)?;
         let mut writer = BufWriter::new(file);
 
-        rbx_xml::to_writer_default(&mut writer, &dom.weak_dom, &[dom.weak_dom.root_ref()])
-            .map_err(|e| RovueError::BuildError(format!("{:?}", e)))?;
+        let ext = output_file
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
 
+        let format_xml =
+            use_xml || ext.eq_ignore_ascii_case("rbxlx") || ext.eq_ignore_ascii_case("rbxmx");
+
+        if format_xml {
+            rbx_xml::to_writer_default(&mut writer, &weak_dom, &root_refs)
+                .map_err(|e| RovueError::BuildError(format!("XML export error: {:?}", e)))?;
+        } else {
+            rbx_binary::to_writer(&mut writer, &weak_dom, &root_refs)
+                .map_err(|e| RovueError::BuildError(format!("Binary export error: {:?}", e)))?;
+        }
+
+        Ok(())
+    }
+
+    fn build_place_dom(
+        parsed_dom: &RovueDom,
+        source_dir: &Path,
+    ) -> Result<(WeakDom, Vec<rbx_dom_weak::types::Ref>)> {
+        let root_builder = InstanceBuilder::new("DataModel");
+        let mut weak_dom = WeakDom::new(root_builder);
+        let data_model_ref = weak_dom.root_ref();
+
+        let standard_services = [
+            ("Workspace", "Workspace"),
+            ("ReplicatedStorage", "ReplicatedStorage"),
+            ("ServerScriptService", "ServerScriptService"),
+            ("ServerStorage", "ServerStorage"),
+            ("StarterPlayer", "StarterPlayer"),
+            ("StarterGui", "StarterGui"),
+            ("Lighting", "Lighting"),
+            ("SoundService", "SoundService"),
+            ("ReplicatedFirst", "ReplicatedFirst"),
+        ];
+
+        let mut service_refs = HashMap::new();
+        for (service_name, class_name) in standard_services {
+            let builder = InstanceBuilder::new(class_name).with_name(service_name);
+            let r = weak_dom.insert(data_model_ref, builder);
+            service_refs.insert(service_name.to_string(), r);
+        }
+
+        if let Some(&starter_player_ref) = service_refs.get("StarterPlayer") {
+            let sps = InstanceBuilder::new("StarterPlayerScripts").with_name("StarterPlayerScripts");
+            let sps_ref = weak_dom.insert(starter_player_ref, sps);
+            service_refs.insert("StarterPlayerScripts".to_string(), sps_ref);
+
+            let scs = InstanceBuilder::new("StarterCharacterScripts").with_name("StarterCharacterScripts");
+            let scs_ref = weak_dom.insert(starter_player_ref, scs);
+            service_refs.insert("StarterCharacterScripts".to_string(), scs_ref);
+        }
+
+        let default_target = service_refs
+            .get("ReplicatedStorage")
+            .copied()
+            .unwrap_or(data_model_ref);
+
+        Self::populate_dom_children(
+            parsed_dom,
+            source_dir,
+            &mut weak_dom,
+            data_model_ref,
+            &service_refs,
+            default_target,
+        )?;
+
+        let children = weak_dom
+            .get_by_ref(data_model_ref)
+            .map(|inst| inst.children().to_vec())
+            .unwrap_or_default();
+
+        Ok((weak_dom, children))
+    }
+
+    fn build_model_dom(
+        parsed_dom: &RovueDom,
+        source_dir: &Path,
+        output_file: &Path,
+    ) -> Result<(WeakDom, Vec<rbx_dom_weak::types::Ref>)> {
+        let container_name = source_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_else(|| {
+                output_file
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Model")
+            });
+
+        let root_builder = InstanceBuilder::new("Folder").with_name(container_name);
+        let mut weak_dom = WeakDom::new(root_builder);
+        let root_ref = weak_dom.root_ref();
+
+        let dummy_services = HashMap::new();
+
+        Self::populate_dom_children(
+            parsed_dom,
+            source_dir,
+            &mut weak_dom,
+            root_ref,
+            &dummy_services,
+            root_ref,
+        )?;
+
+        let children = weak_dom
+            .get_by_ref(root_ref)
+            .map(|inst| inst.children().to_vec())
+            .unwrap_or_default();
+        if children.len() == 1 {
+            Ok((weak_dom, vec![children[0]]))
+        } else {
+            Ok((weak_dom, vec![root_ref]))
+        }
+    }
+
+    fn populate_dom_children(
+        parsed_dom: &RovueDom,
+        current_dir: &Path,
+        weak_dom: &mut WeakDom,
+        parent_ref: rbx_dom_weak::types::Ref,
+        services: &HashMap<String, rbx_dom_weak::types::Ref>,
+        default_target: rbx_dom_weak::types::Ref,
+    ) -> Result<()> {
+        if let Ok(entries) = std::fs::read_dir(current_dir) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name.starts_with('.') {
+                    continue;
+                }
+
+                if let Some(node) = parsed_dom.get_node(&p) {
+                    let target_parent = if let Some(&svc_ref) = services.get(&node.name) {
+                        svc_ref
+                    } else if let Some(&svc_ref) = services.get(&node.class_name) {
+                        svc_ref
+                    } else if node.name.eq_ignore_ascii_case("server") {
+                        services.get("ServerScriptService").copied().unwrap_or(parent_ref)
+                    } else if node.name.eq_ignore_ascii_case("client") {
+                        services.get("StarterPlayerScripts").copied().unwrap_or(parent_ref)
+                    } else if node.name.eq_ignore_ascii_case("shared") {
+                        services.get("ReplicatedStorage").copied().unwrap_or(parent_ref)
+                    } else {
+                        parent_ref
+                    };
+
+                    let instance_parent = if target_parent == parent_ref && parent_ref == weak_dom.root_ref() {
+                        default_target
+                    } else {
+                        target_parent
+                    };
+
+                    let mut builder = InstanceBuilder::new(&node.class_name).with_name(&node.name);
+
+                    if let Some(ref source) = node.script_content {
+                        builder = builder.with_property("Source", Variant::String(source.clone()));
+                    }
+
+                    for (prop_name, prop_val) in &node.properties {
+                        if prop_name.eq_ignore_ascii_case("Name")
+                            || prop_name.eq_ignore_ascii_case("ClassName")
+                        {
+                            continue;
+                        }
+                        if let Some(variant) = ReflectionEngine::property_to_variant(&node.class_name, prop_name, prop_val) {
+                            builder = builder.with_property(prop_name, variant);
+                        }
+                    }
+
+                    let new_ref = weak_dom.insert(instance_parent, builder);
+
+                    Self::populate_dom_children(
+                        parsed_dom,
+                        &p,
+                        weak_dom,
+                        new_ref,
+                        services,
+                        new_ref,
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 }
