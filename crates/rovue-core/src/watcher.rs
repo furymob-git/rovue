@@ -27,8 +27,9 @@ impl CoreWatcher {
 
         for path in watch_paths {
             if path.exists() {
+                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
                 watcher
-                    .watch(path, RecursiveMode::Recursive)
+                    .watch(&canonical, RecursiveMode::Recursive)
                     .map_err(|e| RovueError::Generic(e.to_string()))?;
             }
         }
@@ -36,23 +37,38 @@ impl CoreWatcher {
         std::thread::spawn(move || loop {
             match rx.recv() {
                 Ok(Ok(event)) => {
-                    let should_process = event.paths.iter().any(|p| {
-                        let filename = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-                        filename == "meta.yaml" || filename == "init.luau" || filename == "rovue.yaml"
-                    });
-
-                    if !should_process {
-                        continue;
-                    }
-
                     for path in event.paths {
-                        let change_event = match event.kind {
-                            EventKind::Create(_) => FileChangeEvent::Created(path),
-                            EventKind::Modify(_) => FileChangeEvent::Modified(path),
-                            EventKind::Remove(_) => FileChangeEvent::Removed(path),
-                            _ => continue,
+                        let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+
+                        // Ignore all hidden files and atomic temporary files (e.g. .tmp_*, .git, .DS_Store)
+                        if filename.starts_with('.') {
+                            continue;
+                        }
+
+                        let is_relevant_file = filename == "meta.yaml" || filename == "init.luau" || filename == "rovue.yaml";
+                        let is_remove = matches!(event.kind, EventKind::Remove(_)) || !path.exists();
+
+                        let change_event = if is_remove {
+                            Some(FileChangeEvent::Removed(path.clone()))
+                        } else if matches!(event.kind, EventKind::Create(_)) {
+                            if is_relevant_file || path.is_dir() {
+                                Some(FileChangeEvent::Created(path.clone()))
+                            } else {
+                                None
+                            }
+                        } else if matches!(event.kind, EventKind::Modify(_)) {
+                            if is_relevant_file {
+                                Some(FileChangeEvent::Modified(path.clone()))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
                         };
-                        let _ = sender.send(change_event);
+
+                        if let Some(ev) = change_event {
+                            let _ = sender.send(ev);
+                        }
                     }
                 }
                 Ok(Err(_)) => {}

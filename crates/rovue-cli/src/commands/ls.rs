@@ -25,8 +25,10 @@ pub fn execute(
             let p = entry.path();
             let filename = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
 
-            if !all && (filename.starts_with('.') || filename == "meta.yaml") {
-                continue;
+            if !all {
+                if filename.starts_with('.') || filename == "meta.yaml" || filename == "init.luau" || filename == "init.lua" || !p.is_dir() {
+                    continue;
+                }
             }
 
             let is_dir = p.is_dir();
@@ -117,13 +119,7 @@ pub fn execute(
             }
         }
 
-        if show_class {
-            for formatted in formatted_names {
-                println!("{}", formatted);
-            }
-        } else {
-            println!("{}", formatted_names.join("  "));
-        }
+        println!("{}", formatted_names.join(" "));
     }
 
     Ok(())

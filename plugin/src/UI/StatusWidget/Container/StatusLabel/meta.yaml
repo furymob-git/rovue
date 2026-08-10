@@ -1,0 +1,10 @@
+ClassName: TextLabel
+Properties:
+  Size: 1, -20, 0, 40
+  Position: 0, 10, 0, 10
+  BackgroundTransparency: 1
+  Text: "Status: Disconnected"
+  TextColor3: "#DC5050"
+  Font: SourceSansBold
+  TextSize: 16
+  TextXAlignment: Left

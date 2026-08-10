@@ -1,0 +1,10 @@
+ClassName: TextLabel
+Properties:
+  Size: 1, 0, 0, 20
+  Position: 0, 0, 0, 26
+  BackgroundTransparency: 1
+  Text: "Differences found between disk and studio. Choose target state:"
+  TextColor3: "#CCCCCC"
+  Font: SourceSans
+  TextSize: 13
+  TextXAlignment: Left

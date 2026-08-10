@@ -1,36 +1,47 @@
 --!strict
-local plugin = script:FindFirstAncestorWhichIsA("Plugin") or plugin
+--[[
+	Main
+	Rovue Studio Plugin Entry Point with Trove Unload Cleanup
+--]]
+
+local plugin = script:FindFirstAncestorWhichIsA("Plugin") or (plugin :: any)
 if not plugin then
 	return
 end
 
+local Packages = script.Parent.Packages
+local Trove = require(Packages.Trove)
+local mainTrove = Trove.new()
+
 local Network = require(script.Parent.Network)
-local Applier = require(script.Parent.Applier)
-local TestRunner = require(script.Parent.TestRunner)
+local SyncClient = require(script.Parent.SyncClient)
 local StatusWidget = require(script.Parent.UI.StatusWidget)
+local DiffModal = require(script.Parent.UI.DiffModal)
 
 local toolbar = plugin:CreateToolbar("Rovue Sync")
 local button = toolbar:CreateButton("Toggle Sync", "Enable or disable real-time filesystem sync", "rbxassetid://6031097225")
 
 local isConnected = false
-local networkClient = Network.new("http://127.0.0.1:7683")
+local networkClient = Network.new("ws://127.0.0.1:7683")
+
+print("[Rovue Plugin] 🚀 Plugin initialized successfully!")
 
 button.Click:Connect(function()
+	print("[Rovue Plugin] 🔘 Toggle Sync clicked! Current state:", isConnected)
 	if isConnected then
 		networkClient:Disconnect()
 		button:SetActive(false)
 		isConnected = false
 	else
-		networkClient:Connect()
 		button:SetActive(true)
 		isConnected = true
+		networkClient:Connect()
 	end
 end)
 
-local DiffModal = require(script.Parent.UI.DiffModal)
-
-networkClient.OnMessage:Connect(function(payload)
+mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 	if payload.action == "SYNC_HANDSHAKE" then
+		print("[Rovue Plugin] 🤝 Received SYNC_HANDSHAKE from server!")
 		local data = payload.data or {}
 		local targetPlaceId = tonumber(data.placeId) or 0
 		if targetPlaceId ~= 0 and game.PlaceId ~= 0 and game.PlaceId ~= targetPlaceId then
@@ -42,7 +53,7 @@ networkClient.OnMessage:Connect(function(payload)
 		end
 
 		if data.diffs and #data.diffs > 0 then
-			DiffModal.show(data.diffs, function(choice)
+			DiffModal.show(plugin, data.diffs, function(choice)
 				if choice == "KEEP_STUDIO" then
 					networkClient:Send("FORCE_OVERWRITE_DISK", {})
 				else
@@ -51,14 +62,14 @@ networkClient.OnMessage:Connect(function(payload)
 			end)
 		end
 	end
-	Applier.handlePayload(payload)
 end)
 
-Applier.OnLocalMutation:Connect(function(action, data)
-	if isConnected then
-		networkClient:Send(action, data)
-	end
-end)
-
-TestRunner.init(networkClient)
+SyncClient.init(networkClient)
 StatusWidget.init(plugin, networkClient)
+
+plugin.Unloading:Connect(function()
+	networkClient:Disconnect()
+	SyncClient.stop()
+	mainTrove:Clean()
+	print("[Rovue Plugin] 🛑 Plugin unloaded.")
+end)

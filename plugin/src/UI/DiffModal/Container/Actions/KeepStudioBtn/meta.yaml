@@ -1,0 +1,9 @@
+ClassName: TextButton
+Properties:
+  Size: 0, 160, 1, 0
+  BackgroundColor3: "#22C55E"
+  Text: "Keep Studio Version"
+  TextColor3: "#FFFFFF"
+  Font: SourceSansBold
+  TextSize: 14
+  BorderSizePixel: 0

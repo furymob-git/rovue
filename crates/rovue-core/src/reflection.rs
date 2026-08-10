@@ -13,6 +13,7 @@ const FILTERED_PROPERTIES: &[&str] = &[
     "PredictionMode",
     "Capabilities",
     "IsInSandbox",
+    "Source",
     "AttributesReplicate",
     "AttributesSerialize",
 ];
@@ -50,6 +51,191 @@ fn clean_type_name(data_type: &impl std::fmt::Debug) -> String {
     } else {
         raw
     }
+}
+
+/// Extract all floats from a Debug string (e.g. "Color3 { r: 0.5, g: 0.3, b: 0.1 }" -> [0.5, 0.3, 0.1])
+fn extract_floats(s: &str) -> Vec<f64> {
+    let mut floats = Vec::new();
+    for part in s.split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-') {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            if let Ok(f) = trimmed.parse::<f64>() {
+                floats.push(f);
+            }
+        }
+    }
+    floats
+}
+
+/// Extract a quoted string value from Debug output (e.g. `family: "rbxasset://..."` -> "rbxasset://...")
+fn extract_quoted(s: &str, key: &str) -> Option<String> {
+    let pattern = format!("{}: \"", key);
+    if let Some(start) = s.find(&pattern) {
+        let after = &s[start + pattern.len()..];
+        if let Some(end) = after.find('"') {
+            return Some(after[..end].to_string());
+        }
+    }
+    None
+}
+
+pub fn parse_variant_debug_to_json(var: &impl std::fmt::Debug) -> Value {
+    parse_variant_debug_to_json_with_enum(var, None)
+}
+
+pub fn parse_variant_debug_to_json_with_enum(
+    var: &impl std::fmt::Debug,
+    enum_name: Option<&str>,
+) -> Value {
+    let s = format!("{:?}", var);
+
+    // Bool(true/false)
+    if let Some(inner) = s.strip_prefix("Bool(").and_then(|str| str.strip_suffix(')')) {
+        return Value::Bool(inner.trim() == "true");
+    }
+
+    // Int32(N) / Int64(N)
+    for prefix in &["Int32(", "Int64("] {
+        if let Some(inner) = s.strip_prefix(prefix).and_then(|str| str.strip_suffix(')')) {
+            if let Ok(i) = inner.trim().parse::<i64>() {
+                return Value::Number(i.into());
+            }
+        }
+    }
+
+    // Float32(N) / Float64(N)
+    for prefix in &["Float32(", "Float64("] {
+        if let Some(inner) = s.strip_prefix(prefix).and_then(|str| str.strip_suffix(')')) {
+            if let Ok(f) = inner.trim().parse::<f64>() {
+                return serde_json::Number::from_f64(f)
+                    .map(Value::Number)
+                    .unwrap_or(json!(f));
+            }
+        }
+    }
+
+    // String("...")
+    if let Some(inner) = s.strip_prefix("String(\"").and_then(|str| str.strip_suffix("\")")) {
+        return Value::String(inner.to_string());
+    }
+
+    // Color3(Color3 { r: R, g: G, b: B }) -> "#RRGGBB" (hex string)
+    if s.starts_with("Color3(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 3 {
+            let r = (floats[0] * 255.0).round() as u8;
+            let g = (floats[1] * 255.0).round() as u8;
+            let b = (floats[2] * 255.0).round() as u8;
+            return Value::String(format!("#{:02X}{:02X}{:02X}", r, g, b));
+        }
+    }
+
+    // Vector2(Vector2 { x: X, y: Y }) -> "X, Y"
+    if s.starts_with("Vector2(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 2 {
+            return Value::String(format!("{}, {}", floats[0], floats[1]));
+        }
+    }
+
+    // Vector3(Vector3 { x: X, y: Y, z: Z }) -> "X, Y, Z"
+    if s.starts_with("Vector3(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 3 {
+            return Value::String(format!("{}, {}, {}", floats[0], floats[1], floats[2]));
+        }
+    }
+
+    // UDim2(UDim2 { x: UDim { scale: SX, offset: OX }, y: UDim { scale: SY, offset: OY } })
+    // -> "{SX, OX}, {SY, OY}"
+    if s.starts_with("UDim2(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 4 {
+            return Value::String(format!(
+                "{{{}, {}}}, {{{}, {}}}",
+                floats[0], floats[1] as i32, floats[2], floats[3] as i32
+            ));
+        }
+    }
+
+    // UDim(UDim { scale: S, offset: O }) -> "{S, O}"
+    if s.starts_with("UDim(") && !s.starts_with("UDim2(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 2 {
+            return Value::String(format!("{{{}, {}}}", floats[0], floats[1] as i32));
+        }
+    }
+
+    // Rect(Rect { min: Vector2 { x: X1, y: Y1 }, max: Vector2 { x: X2, y: Y2 } })
+    if s.starts_with("Rect(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 4 {
+            return Value::String(format!("{}, {}, {}, {}", floats[0], floats[1], floats[2], floats[3]));
+        }
+    }
+
+    // NumberRange(NumberRange { min: MIN, max: MAX })
+    if s.starts_with("NumberRange(") {
+        let floats = extract_floats(&s);
+        if floats.len() >= 2 {
+            return Value::String(format!("{}, {}", floats[0], floats[1]));
+        }
+    }
+
+    // CFrame(...)
+    if s.starts_with("CFrame(") {
+        let floats = extract_floats(&s);
+        return Value::String(floats.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(", "));
+    }
+
+    // Enum(Enum { value: N }) -> resolve to enum item name if possible
+    if s.starts_with("Enum(") {
+        let floats = extract_floats(&s);
+        if let Some(&val) = floats.first() {
+            let enum_val = val as u32;
+            // Try to resolve enum name from database
+            if let Some(e_name) = enum_name {
+                if let Ok(db) = get_database() {
+                    if let Some(enum_desc) = db.enums.get(e_name) {
+                        if let Some((item_name, _)) = enum_desc.items.iter().find(|(_, &v)| v == enum_val) {
+                            return Value::String(item_name.to_string());
+                        }
+                    }
+                }
+            }
+            return Value::Number(enum_val.into());
+        }
+    }
+
+    // Font(Font { family: "...", weight: W, style: S, ... })
+    if s.starts_with("Font(") {
+        let family = extract_quoted(&s, "family").unwrap_or_default();
+        let weight = s.split("weight: ").nth(1)
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "Regular".to_string());
+        let style = s.split("style: ").nth(1)
+            .and_then(|s| s.split(',').next().or_else(|| s.split('}').next()))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "Normal".to_string());
+        return Value::String(format!("{}, {}, {}", family, weight, style));
+    }
+
+    // BrickColor(N)
+    if let Some(inner) = s.strip_prefix("BrickColor(").and_then(|str| str.strip_suffix(')')) {
+        if let Ok(n) = inner.trim().parse::<u32>() {
+            return Value::Number(n.into());
+        }
+        return Value::String(inner.to_string());
+    }
+
+    // Fallback: return raw Debug string
+    Value::String(s)
+}
+
+// Auto-generated at build time from the Roblox API dump — zero hardcoding.
+mod api_categories {
+    include!(concat!(env!("OUT_DIR"), "/api_categories.rs"));
 }
 
 impl ReflectionEngine {
@@ -141,6 +327,63 @@ impl ReflectionEngine {
             }
         }
         None
+    }
+
+    pub fn resolve_dynamic_default_value(
+        class_name: &str,
+        prop_name: &str,
+        prop_descriptor: &rbx_reflection::PropertyDescriptor,
+        db: &rbx_reflection::ReflectionDatabase,
+    ) -> Value {
+        // Resolve the enum name if this property is an Enum type (needed for Debug parsing)
+        let enum_name_opt = match &prop_descriptor.data_type {
+            rbx_reflection::DataType::Enum(e) => Some(e.to_string()),
+            _ => None,
+        };
+
+        // 1. Walk up the superclass hierarchy to find explicit default in default_properties
+        let mut current_class_name = Some(class_name);
+        while let Some(c_name) = current_class_name {
+            if let Some(class_descriptor) = db.classes.get(c_name) {
+                if let Some(default_var) = class_descriptor.default_properties.get(prop_name) {
+                    return parse_variant_debug_to_json_with_enum(
+                        default_var,
+                        enum_name_opt.as_deref(),
+                    );
+                }
+                current_class_name = class_descriptor.superclass.as_deref();
+            } else {
+                break;
+            }
+        }
+
+        // 2. Pure dynamic type fallback without hardcoded property names or class names
+        match &prop_descriptor.data_type {
+            rbx_reflection::DataType::Value(ptype) => match format!("{:?}", ptype).as_str() {
+                "Bool" => Value::Bool(false),
+                "Float32" | "Float64" | "Double" => Value::Number(serde_json::Number::from_f64(0.0).unwrap()),
+                "Int32" | "Int64" => Value::Number(0.into()),
+                "String" | "Content" | "ProtectedString" => Value::String("".to_string()),
+                "Color3" | "Color3uint8" => Value::String("255, 255, 255".to_string()),
+                "Vector2" => Value::String("0, 0".to_string()),
+                "Vector3" => Value::String("0, 0, 0".to_string()),
+                "UDim" => Value::String("{0, 0}".to_string()),
+                "UDim2" => Value::String("{0, 0}, {0, 0}".to_string()),
+                "CFrame" => Value::String("0, 0, 0, 0, 0, 0".to_string()),
+                "Rect" => Value::String("0, 0, 0, 0".to_string()),
+                "Font" => Value::String("rbxasset://fonts/families/Legacy.json, Regular, Normal".to_string()),
+                _ => Value::String("".to_string()),
+            },
+            rbx_reflection::DataType::Enum(enum_name) => {
+                if let Some(enum_desc) = db.enums.get(&**enum_name) {
+                    if let Some((item_name, _)) = enum_desc.items.iter().find(|(_, &val)| val == 0).or_else(|| enum_desc.items.iter().next()) {
+                        return Value::String(item_name.to_string());
+                    }
+                }
+                Value::String("".to_string())
+            }
+            _ => Value::String("".to_string()),
+        }
     }
 
     pub fn property_to_variant(
@@ -352,7 +595,7 @@ impl ReflectionEngine {
                         }
 
                         let datatype_str = clean_type_name(&prop_descriptor.data_type);
-                        let category_str = "Data".to_string();
+                        let category_str = api_categories::lookup_category(class_name, key_str);
 
                         let is_edited = set_props.contains_key(key_str);
 
@@ -361,12 +604,14 @@ impl ReflectionEngine {
                             serde_json::to_value(yaml_val).unwrap_or(Value::Null)
                         } else if key_str == "Name" && auto_name.is_some() {
                             Value::String(auto_name.clone().unwrap())
+                        } else if key_str == "ClassName" {
+                            Value::String(class_name.to_string())
                         } else if key_str == "Parent" && auto_parent.is_some() {
                             Value::String(auto_parent.clone().unwrap())
                         } else if key_str == "Source" && auto_source.is_some() {
                             Value::String(auto_source.clone().unwrap())
                         } else {
-                            Value::String("Default".to_string())
+                            Self::resolve_dynamic_default_value(class_name, key_str, prop_descriptor, db)
                         };
 
                         let prop_info = json!({
@@ -391,11 +636,12 @@ impl ReflectionEngine {
         for (k, v) in set_props {
             if !properties_map.contains_key(k) {
                 let prop_value = serde_json::to_value(v).unwrap_or(Value::Null);
+                let cat = api_categories::lookup_category(class_name, k);
                 properties_map.insert(
                     k.clone(),
                     json!({
                         "type": "Custom",
-                        "category": "Data",
+                        "category": cat,
                         "value": prop_value,
                         "edited": true,
                         "locked": false,
