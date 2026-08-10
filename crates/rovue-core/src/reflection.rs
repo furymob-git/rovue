@@ -1,4 +1,4 @@
-use rbx_reflection::PropertyTag;
+use rbx_reflection::{ClassTag, PropertyTag};
 use rbx_reflection_database::get as get_database;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -16,6 +16,7 @@ const FILTERED_PROPERTIES: &[&str] = &[
     "Source",
     "AttributesReplicate",
     "AttributesSerialize",
+    "Disabled",
 ];
 
 fn clean_type_name(data_type: &impl std::fmt::Debug) -> String {
@@ -262,7 +263,46 @@ mod api_categories {
     include!(concat!(env!("OUT_DIR"), "/api_categories.rs"));
 }
 
+mod explorer_orders {
+    include!(concat!(env!("OUT_DIR"), "/explorer_orders.rs"));
+}
+
 impl ReflectionEngine {
+    /// Returns the Studio Explorer priority for a ClassName.
+    pub fn explorer_order(class_name: &str) -> Option<i32> {
+        explorer_orders::all().get(class_name).copied()
+    }
+
+    pub fn all_explorer_orders() -> std::collections::BTreeMap<String, i32> {
+        explorer_orders::all()
+            .into_iter()
+            .map(|(class_name, order)| (class_name.to_string(), order))
+            .collect()
+    }
+
+    /// Returns Roblox classes that can be created as instance folders.
+    ///
+    /// The reflection database is the source of truth shared by `mk` and the
+    /// editor integrations, so the list cannot drift from CLI validation.
+    pub fn get_creatable_classes() -> crate::Result<Vec<String>> {
+        let db = get_database()
+            .map_err(|error| crate::RovueError::ReflectionError(error.to_string()))?;
+
+        let mut classes: Vec<String> = db
+            .classes
+            .values()
+            .filter(|class| {
+                !class.tags.contains(&ClassTag::NotCreatable)
+                    && !class.tags.contains(&ClassTag::Service)
+                    && !class.tags.contains(&ClassTag::Deprecated)
+            })
+            .map(|class| class.name.to_string())
+            .collect();
+        classes.sort();
+        classes.dedup();
+        Ok(classes)
+    }
+
     pub fn is_valid_class_name(class_name: &str) -> bool {
         if let Ok(db) = get_database() {
             db.classes
@@ -670,6 +710,12 @@ impl ReflectionEngine {
                         let prop_value = if is_edited {
                             let yaml_val = &set_props[key_str];
                             serde_json::to_value(yaml_val).unwrap_or(Value::Null)
+                        } else if key_str == "Enabled"
+                            && matches!(class_name, "Script" | "LocalScript" | "ModuleScript")
+                        {
+                            // Studio-created scripts are enabled unless the project
+                            // explicitly stores another value in meta.yaml.
+                            Value::Bool(true)
                         } else if key_str == "Name" && auto_name.is_some() {
                             Value::String(auto_name.clone().unwrap())
                         } else if key_str == "ClassName" {
@@ -687,6 +733,25 @@ impl ReflectionEngine {
                             )
                         };
 
+                        let enum_options = match &prop_descriptor.data_type {
+                            rbx_reflection::DataType::Enum(enum_name) => {
+                                let mut options = db
+                                    .enums
+                                    .get(&**enum_name)
+                                    .map(|descriptor| {
+                                        descriptor
+                                            .items
+                                            .keys()
+                                            .map(|item| item.to_string())
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default();
+                                options.sort();
+                                options
+                            }
+                            _ => Vec::new(),
+                        };
+
                         let prop_info = json!({
                             "type": datatype_str,
                             "category": category_str,
@@ -694,6 +759,7 @@ impl ReflectionEngine {
                             "edited": is_edited,
                             "locked": is_locked,
                             "tags": tags_vec,
+                            "options": enum_options,
                         });
 
                         properties_map.insert(key_str.to_string(), prop_info);

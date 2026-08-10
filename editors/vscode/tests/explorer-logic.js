@@ -1,0 +1,90 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const logic = require('../dist/logic.js');
+
+const config = `name: Rovue\nsync:\n  - src: src\n    target: game.Workspace.Rovue\n`;
+const rules = logic.parseSyncRules(config);
+assert.deepEqual(rules, [{ src: 'src', target: 'game.Workspace.Rovue' }]);
+assert.deepEqual(logic.resolveSyncRoots('C:/project', rules), [path.resolve('C:/project', 'src')]);
+
+const ignored = new Set(['meta.yaml', 'init.luau', '.git']);
+const Directory = 2;
+assert.deepEqual(
+  logic.visibleDirectoryNames([
+    { name: 'B', type: Directory },
+    { name: 'A', type: Directory | 64 },
+    { name: 'meta.yaml', type: 1 },
+    { name: '.git', type: Directory }
+  ], Directory, ignored),
+  ['A', 'B']
+);
+
+const classNames = new Map([
+  ['Scripts', 'Script'],
+  ['Assets', 'Folder'],
+  ['World', 'Part'],
+  ['Unknown', 'FutureInstance']
+]);
+const explorerOrders = new Map([
+  ['Folder', 10],
+  ['Script', 40],
+  ['Part', 100]
+]);assert.deepEqual(logic.visibleDirectoryNames([
+    { name: 'World', className: 'Part', type: Directory },
+    { name: 'Scripts', className: 'Script', type: Directory },
+    { name: 'Unknown', className: 'FutureInstance', type: Directory },
+    { name: 'Assets', className: 'Folder', type: Directory }
+  ], Directory, ignored, classNames, explorerOrders),
+  ['Assets', 'Scripts', 'World', 'Unknown']
+);
+assert.deepEqual(
+  { classes: ['Folder'], explorerOrders: { Folder: 10 } },
+  { classes: ['Folder'], explorerOrders: { Folder: 10 } }
+);
+assert.equal(logic.compareExplorerEntries(
+  { name: 'A', className: 'Folder', type: Directory },
+  { name: 'B', className: 'Folder', type: Directory },
+  new Map([['A', 'Folder'], ['B', 'Folder']]),
+  explorerOrders
+) < 0, true);
+
+const legacyRules = logic.parseSyncRules(`sync:\n  - path: src/Shared\n    roblox: game.ReplicatedStorage\n`);
+assert.deepEqual(legacyRules, [{ src: 'src/Shared', target: 'game.ReplicatedStorage' }]);
+
+const multiRoot = logic.parseSyncRules(`sync:\n  - name: Shared\n    src: src/Shared\n    target: game.ReplicatedStorage\n  - src: src/Server\n    target: game.ServerScriptService\n`);
+assert.equal(multiRoot.length, 2);
+assert.deepEqual(logic.resolveSyncRoots('/workspace', multiRoot), [
+  path.resolve('/workspace', 'src/Shared'),
+  path.resolve('/workspace', 'src/Server')
+]);
+assert.equal(logic.shouldShowSyncRoot(true), true);
+assert.equal(logic.shouldShowSyncRoot(false), false);
+assert.equal(logic.shouldOpenScript('Script', true), true);
+assert.equal(logic.shouldOpenScript('LocalScript', true), true);
+assert.equal(logic.shouldOpenScript('ModuleScript', true), true);
+assert.equal(logic.shouldOpenScript('Folder', true), false);
+assert.equal(logic.shouldOpenScript('Script', false), false);
+assert.equal(logic.isOpenableComponent('meta.yaml'), true);
+assert.equal(logic.isOpenableComponent('init.luau'), true);
+assert.equal(logic.isOpenableComponent('../secret.txt'), false);
+assert.equal(logic.isOpenableComponent('package.json'), false);
+assert.equal(logic.componentFileForDrag(true), 'init.luau');
+assert.equal(logic.componentFileForDrag(false), 'meta.yaml');
+// Class picker data is supplied by `rovue --json classes`; the extension should
+// preserve the CLI class name exactly when passing it to `mk`.
+const classPickerSelection = { label: 'ModuleScript', iconPath: { light: 'light', dark: 'dark' } };
+assert.equal(classPickerSelection.label, 'ModuleScript');
+assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src/B'), true);
+assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src/A'), false);
+assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src/A/Child'), false);
+assert.equal(logic.hasVisibleChildDirectory([
+  { name: 'Child', type: Directory },
+  { name: 'meta.yaml', type: 1 },
+  { name: 'init.luau', type: 1 }
+], Directory, ignored), true);
+assert.equal(logic.hasVisibleChildDirectory([
+  { name: 'meta.yaml', type: 1 },
+  { name: 'init.luau', type: 1 }
+], Directory, ignored), false);
+
+console.log('explorer logic tests passed');

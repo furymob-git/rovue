@@ -1,0 +1,168 @@
+import * as vscode from 'vscode';
+import { RovueCli } from './cli';
+import { WorkspaceConfig } from './config';
+import { RovueExplorer } from './explorer';
+import { RovuePropertyEditor } from './propertyEditor';
+import { RovueNode } from './model';
+import { shouldOpenScript } from './logic';
+
+let activeDisposables: vscode.Disposable[] = [];
+let activeExplorer: RovueExplorer | undefined;
+let activePropertyEditor: RovuePropertyEditor | undefined;
+
+export function activate(context: vscode.ExtensionContext): void {
+  const workspace = vscode.workspace.workspaceFolders?.[0];
+  if (!workspace) {
+    registerStandaloneCommands(context);
+    return;
+  }
+
+  const config = new WorkspaceConfig(workspace);
+  registerStandaloneCommands(context);
+  const activateProject = () => {
+    if (config.exists()) {
+      activateRovueProject(context, config);
+    } else {
+      void vscode.commands.executeCommand('setContext', 'rovue.active', false);
+    }
+  };
+
+  activateProject();
+  const configWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(workspace, 'rovue.yaml'));
+  let configActivationScheduled = false;
+  const scheduleProjectActivation = () => {
+    if (configActivationScheduled) return;
+    configActivationScheduled = true;
+    setTimeout(() => {
+      configActivationScheduled = false;
+      activateProject();
+    }, 150);
+  };
+  context.subscriptions.push(
+    configWatcher,
+    configWatcher.onDidCreate(scheduleProjectActivation),
+    configWatcher.onDidChange(scheduleProjectActivation),
+    configWatcher.onDidDelete(() => deactivateProject())
+  );
+}
+
+export function deactivate(): void {
+  deactivateProject();
+}
+
+function registerStandaloneCommands(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(
+    vscode.commands.registerCommand('rovue.init', async () => {
+      const workspace = vscode.workspace.workspaceFolders?.[0];
+      if (!workspace) {
+        void vscode.window.showWarningMessage('Open a folder before initializing a Rovue project.');
+        return;
+      }
+      const executable = new RovueCli({ cwd: workspace.uri.fsPath, executable: configuredExecutable() });
+      try {
+        await executable.runJson(['new', '.']);
+        void vscode.window.showInformationMessage('Rovue project initialized.');
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }),
+    vscode.commands.registerCommand('rovue.setExecutable', async () => {
+      const selected = await vscode.window.showOpenDialog({
+        canSelectFiles: true,
+        canSelectFolders: false,
+        canSelectMany: false,
+        openLabel: 'Use Rovue executable',
+        filters: process.platform === 'win32' ? { Executable: ['exe'] } : undefined
+      });
+      if (!selected?.[0]) return;
+      await vscode.workspace.getConfiguration('rovue').update('executablePath', selected[0].fsPath, vscode.ConfigurationTarget.Workspace);
+      void vscode.window.showInformationMessage(`Rovue executable set to ${selected[0].fsPath}`);
+    }),
+    vscode.commands.registerCommand('rovue.refresh', () => activeExplorer?.refresh()),
+    vscode.commands.registerCommand('rovue.selectNode', async (node: RovueNode) => {
+      if (activeExplorer?.isPickingParent()) {
+        const moved = await activeExplorer.movePickedNode(node);
+        if (moved) {
+          activeExplorer.select(moved);
+          activePropertyEditor?.setNode(moved);
+        } else {
+          activePropertyEditor?.refresh();
+        }
+        return;
+      }
+      activeExplorer?.select(node);
+      activePropertyEditor?.setNode(node);
+      if (shouldOpenScript(node.className, node.hasInitScript === true)) {
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.joinPath(vscode.Uri.parse(node.uri), 'init.luau'));
+      }
+    })
+  );
+}
+
+function activateRovueProject(context: vscode.ExtensionContext, config: WorkspaceConfig): void {
+  deactivateProject();
+  const cli = new RovueCli({ cwd: config.root, executable: configuredExecutable() });
+  void initializeRovueProject(context, config, cli);
+}
+
+async function initializeRovueProject(
+  context: vscode.ExtensionContext,
+  config: WorkspaceConfig,
+  cli: RovueCli
+): Promise<void> {
+  let info: { classes: string[]; explorerOrders: ReadonlyMap<string, number> };
+  try {
+    const editorInfo = await cli.getEditorInfo();
+    info = {
+      classes: editorInfo.classes,
+      explorerOrders: new Map(Object.entries(editorInfo.explorerOrders))
+    };
+  } catch (error) {
+    void vscode.window.showErrorMessage(
+      `Rovue: Could not load editor metadata. ${error instanceof Error ? error.message : String(error)}`
+    );
+    void vscode.commands.executeCommand('setContext', 'rovue.active', false);
+    return;
+  }
+
+  const explorer = new RovueExplorer(config, cli, info);
+  const propertyEditor = new RovuePropertyEditor(cli, explorer);
+  activeExplorer = explorer;
+  activePropertyEditor = propertyEditor;
+
+  const projectDisposables: vscode.Disposable[] = [
+    explorer,
+    vscode.window.createTreeView('rovueExplorer', {
+      treeDataProvider: explorer,
+      dragAndDropController: explorer,
+      canSelectMany: true
+    }),
+    vscode.window.registerWebviewViewProvider('rovuePropertyEditor', propertyEditor, {
+      webviewOptions: { retainContextWhenHidden: true }
+    }),
+    vscode.commands.registerCommand('rovue.createInstance', (node?: RovueNode) => explorer.createInstance(node || explorer.getSelectedNode())),
+    vscode.commands.registerCommand('rovue.renameInstance', (node?: RovueNode) => node && explorer.renameInstance(node)),
+    vscode.commands.registerCommand('rovue.moveInstance', (node?: RovueNode) => node && explorer.moveInstance(node)),
+    vscode.commands.registerCommand('rovue.deleteInstance', (node?: RovueNode) => node && explorer.deleteInstance(node)),
+    explorer.onDidChangeTreeData(() => propertyEditor.refresh()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('rovue.showClassNames')) explorer.refresh();
+    })
+  ];
+  projectDisposables.push(...explorer.watch());
+  activeDisposables = projectDisposables;
+  context.subscriptions.push(...projectDisposables);
+  void vscode.commands.executeCommand('setContext', 'rovue.active', true);
+}
+
+function deactivateProject(): void {
+  for (const disposable of activeDisposables.splice(0)) disposable.dispose();
+  activeExplorer = undefined;
+  activePropertyEditor = undefined;
+  void vscode.commands.executeCommand('setContext', 'rovue.active', false);
+}
+
+function configuredExecutable(): string | undefined {
+  const value = vscode.workspace.getConfiguration('rovue').get<string>('executablePath');
+  return value?.trim() || undefined;
+}

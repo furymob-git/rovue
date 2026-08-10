@@ -11,3 +11,5 @@ bin/
 graphify-out
 .gemini/
 GEMINI.md
+
+scripts/

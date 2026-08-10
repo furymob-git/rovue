@@ -122,6 +122,19 @@ pub enum Commands {
         non_strict: bool,
     },
 
+    #[command(about = "Get reflection information for editor integrations")]
+    Info {
+        #[arg(long, help = "Include creatable Roblox classes")]
+        classes: bool,
+
+        #[arg(
+            long,
+            alias = "orders",
+            help = "Include Roblox Explorer class ordering"
+        )]
+        explorer_orders: bool,
+    },
+
     #[command(alias = "create", about = "Create a new Roblox instance folder")]
     Mk {
         #[arg(help = "Roblox ClassName (e.g. Script, Folder, Part)")]
@@ -376,6 +389,58 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 .or(file)
                 .unwrap_or_else(|| PathBuf::from("sourcemap.json"));
             commands::sourcemap::execute(out_path, path, watch, pretty, non_strict, json)?;
+        }
+
+        Commands::Info {
+            classes,
+            explorer_orders,
+        } => {
+            if !classes && !explorer_orders {
+                return Err(anyhow::anyhow!(
+                    "info requires at least one flag: --classes or --explorer-orders"
+                ));
+            }
+
+            let mut response = serde_json::Map::new();
+            if classes {
+                response.insert(
+                    "classes".to_string(),
+                    serde_json::to_value(
+                        rovue_core::reflection::ReflectionEngine::get_creatable_classes()?,
+                    )?,
+                );
+            }
+            if explorer_orders {
+                response.insert(
+                    "explorerOrders".to_string(),
+                    serde_json::to_value(
+                        rovue_core::reflection::ReflectionEngine::all_explorer_orders(),
+                    )?,
+                );
+            }
+
+            if json {
+                println!("{}", serde_json::Value::Object(response));
+            } else if classes && explorer_orders {
+                println!(
+                    "Creatable classes: {}",
+                    response["classes"].as_array().map_or(0, Vec::len)
+                );
+                println!(
+                    "Explorer orders: {}",
+                    response["explorerOrders"]
+                        .as_object()
+                        .map_or(0, serde_json::Map::len)
+                );
+            } else if classes {
+                for class_name in response["classes"].as_array().into_iter().flatten() {
+                    println!("{}", class_name.as_str().unwrap_or_default());
+                }
+            } else if let Some(orders) = response["explorerOrders"].as_object() {
+                for (class_name, order) in orders {
+                    println!("{class_name}: {order}");
+                }
+            }
         }
 
         Commands::Mk {

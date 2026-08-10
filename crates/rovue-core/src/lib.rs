@@ -98,6 +98,19 @@ mod tests {
     }
 
     #[test]
+    fn test_creatable_classes_use_reflection_tags() {
+        let classes = ReflectionEngine::get_creatable_classes().expect("reflection database");
+        assert!(classes.iter().any(|class_name| class_name == "Folder"));
+        assert!(!classes.iter().any(|class_name| class_name == "Instance"));
+        assert_eq!(classes, {
+            let mut sorted = classes.clone();
+            sorted.sort();
+            sorted.dedup();
+            sorted
+        });
+    }
+
+    #[test]
     fn test_reflection_schema_output() {
         let mut set_props = BTreeMap::new();
         set_props.insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
@@ -106,5 +119,12 @@ mod tests {
         assert_eq!(schema_json["ClassName"], "Part");
         assert_eq!(schema_json["Properties"]["Anchored"]["edited"], true);
         assert_eq!(schema_json["Properties"]["Anchored"]["type"], "boolean");
+    }
+
+    #[test]
+    fn test_script_schema_uses_enabled_and_hides_legacy_disabled() {
+        let schema_json = ReflectionEngine::get_full_schema("Script", &BTreeMap::new(), false);
+        assert_eq!(schema_json["Properties"]["Enabled"]["value"], true);
+        assert!(schema_json["Properties"].get("Disabled").is_none());
     }
 }

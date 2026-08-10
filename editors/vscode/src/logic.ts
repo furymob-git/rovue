@@ -1,0 +1,129 @@
+import * as path from 'path';
+
+export interface SyncRuleData {
+  src: string;
+  target: string;
+  name?: string;
+}
+
+export interface DirectoryEntryData {
+  name: string;
+  type: number;
+  className?: string;
+}
+
+/** Parse the small sync portion the explorer needs without duplicating YAML semantics everywhere. */
+export function parseSyncRules(text: string): SyncRuleData[] {
+  const rules: SyncRuleData[] = [];
+  let current: Partial<SyncRuleData> | undefined;
+
+  for (const line of text.split(/\r?\n/)) {
+    const item = line.match(/^\s*-\s+(name|src|target|path|roblox):\s*(.*?)\s*$/);
+    const property = line.match(/^\s+(name|src|target|path|roblox):\s*(.*?)\s*$/);
+    const match = item || property;
+    if (!match) continue;
+
+    const key = normalizeKey(match[1]);
+    const value = unquote(match[2]);
+    if (item) {
+      if (current?.src && current.target) rules.push(current as SyncRuleData);
+      current = { [key]: value } as Partial<SyncRuleData>;
+    } else if (current) {
+      current[key] = value;
+    }
+  }
+
+  if (current?.src && current.target) rules.push(current as SyncRuleData);
+  return rules;
+}
+
+export function resolveSyncRoots(workspaceRoot: string, rules: readonly SyncRuleData[]): string[] {
+  return [...new Set(rules.map((rule) => path.resolve(workspaceRoot, rule.src)))];
+}
+
+/** A sync source with metadata is an actual Roblox instance, not a technical container. */
+export function shouldShowSyncRoot(hasMetadata: boolean): boolean {
+  return hasMetadata;
+}
+
+/** Only Roblox script instances have an init.luau source file to open. */
+export function shouldOpenScript(className: string, hasInitScript: boolean): boolean {
+  return hasInitScript && (className === 'Script' || className === 'LocalScript' || className === 'ModuleScript');
+}
+
+/** Keep component opening restricted to files owned by an instance. */
+export function isOpenableComponent(fileName: string): boolean {
+  return fileName === 'meta.yaml' || fileName === 'init.luau';
+}
+
+/** Drag scripts by source first; metadata is the fallback for every other instance. */
+export function componentFileForDrag(hasInitScript: boolean): 'init.luau' | 'meta.yaml' {
+  return hasInitScript ? 'init.luau' : 'meta.yaml';
+}
+
+/** Parent picking cannot move an instance into itself or one of its descendants. */
+export function canMoveToParent(sourcePath: string, targetPath: string): boolean {
+  const source = path.resolve(sourcePath);
+  const target = path.resolve(targetPath);
+  return source !== target && !target.startsWith(`${source}${path.sep}`);
+}
+
+/**
+ * Check whether an instance directory has at least one visible child
+ * directory. This is also used by tests and keeps chevron logic consistent.
+ */
+export function hasVisibleChildDirectory(
+  entries: readonly DirectoryEntryData[],
+  directoryType: number,
+  ignored: ReadonlySet<string>
+): boolean {
+  return entries.some((entry) => isDirectoryType(entry.type, directoryType) && !ignored.has(entry.name));
+}
+
+/** VS Code FileType is a bit field; Directory may be combined with SymbolicLink. */
+export function isDirectoryType(type: number, directoryType: number): boolean {
+  return (type & directoryType) !== 0;
+}
+
+export function visibleDirectoryNames(
+  entries: readonly DirectoryEntryData[],
+  directoryType: number,
+  ignored: ReadonlySet<string>,
+  classNames: ReadonlyMap<string, string> = new Map(),
+  explorerOrders: ReadonlyMap<string, number> = new Map()
+): string[] {
+  return entries
+    .filter((entry) => isDirectoryType(entry.type, directoryType) && !ignored.has(entry.name))
+    .sort((left, right) => compareExplorerEntries(left, right, classNames, explorerOrders))
+    .map((entry) => entry.name);
+}
+
+/**
+ * Mirror Studio's class-priority ordering without grouping instances. Known
+ * classes use ReflectionMetadata ExplorerOrder; unknown classes remain stable
+ * and sort by their display name.
+ */
+export function compareExplorerEntries(
+  left: DirectoryEntryData,
+  right: DirectoryEntryData,
+  classNames: ReadonlyMap<string, string>,
+  explorerOrders: ReadonlyMap<string, number>
+): number {
+  const leftClass = left.className || classNames.get(left.name) || '';
+  const rightClass = right.className || classNames.get(right.name) || '';
+  const leftOrder = explorerOrders.get(leftClass) ?? Number.MAX_SAFE_INTEGER;
+  const rightOrder = explorerOrders.get(rightClass) ?? Number.MAX_SAFE_INTEGER;
+  return leftOrder - rightOrder
+    || left.name.localeCompare(right.name)
+    || leftClass.localeCompare(rightClass);
+}
+
+function normalizeKey(key: string): keyof SyncRuleData {
+  if (key === 'path') return 'src';
+  if (key === 'roblox') return 'target';
+  return key as keyof SyncRuleData;
+}
+
+function unquote(value: string): string {
+  return value.trim().replace(/^['"]|['"]$/g, '');
+}

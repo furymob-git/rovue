@@ -1,0 +1,155 @@
+{
+  "name": "rovue-vscode",
+  "displayName": "Rovue",
+  "description": "A Rust-powered Roblox project workflow for VS Code.",
+  "version": "0.1.0",
+  "publisher": "furymob-git",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/furymob-git/rovue.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "activationEvents": [
+    "workspaceContains:rovue.yaml"
+  ],
+  "main": "./dist/extension.js",
+  "files": [
+    "dist/**",
+    "bin/**",
+    "resources/**",
+    "package.json"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Rovue",
+      "properties": {
+        "rovue.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the Rovue executable. Leave empty to let the extension discover it."
+        },
+        "rovue.showClassNames": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Roblox ClassName next to instances in the Rovue Explorer."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "rovue.init",
+        "title": "Rovue: Initialize Project"
+      },
+      {
+        "command": "rovue.refresh",
+        "title": "Rovue: Refresh Explorer",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "rovue.setExecutable",
+        "title": "Rovue: Select Executable"
+      },
+      {
+        "command": "rovue.createInstance",
+        "title": "Rovue: Create Instance",
+        "icon": "$(add)"
+      },
+      {
+        "command": "rovue.renameInstance",
+        "title": "Rovue: Rename Instance"
+      },
+      {
+        "command": "rovue.moveInstance",
+        "title": "Rovue: Move Instance"
+      },
+      {
+        "command": "rovue.deleteInstance",
+        "title": "Rovue: Delete Instance",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "rovue.selectNode",
+        "title": "Rovue: Select Instance"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "rovue",
+          "title": "Rovue",
+          "icon": "resources/rovue.svg"
+        }
+      ]
+    },
+    "views": {
+      "rovue": [
+        {
+          "id": "rovueExplorer",
+          "name": "Explorer",
+          "contextualTitle": "Rovue Explorer",
+          "when": "rovue.active"
+        },
+        {
+          "id": "rovuePropertyEditor",
+          "name": "Properties",
+          "type": "webview",
+          "when": "rovue.active"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "rovue.refresh",
+          "when": "view == rovueExplorer && rovue.active",
+          "group": "navigation"
+        },
+        {
+          "command": "rovue.createInstance",
+          "when": "view == rovueExplorer && rovue.active",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "rovue.createInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.root)",
+          "group": "inline"
+        },
+        {
+          "command": "rovue.renameInstance",
+          "when": "view == rovueExplorer && viewItem == rovue.instance",
+          "group": "1_instance"
+        },
+        {
+          "command": "rovue.moveInstance",
+          "when": "view == rovueExplorer && viewItem == rovue.instance",
+          "group": "1_instance"
+        },
+        {
+          "command": "rovue.deleteInstance",
+          "when": "view == rovueExplorer && viewItem == rovue.instance",
+          "group": "2_instance"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "check": "tsc --noEmit -p ./",
+    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.0"
+  }
+}

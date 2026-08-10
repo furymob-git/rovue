@@ -88,6 +88,72 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  package-vscode:
+    name: Build VS Code extension
+    needs: build-cli
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows CLI
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-rovue-windows-x64.zip
+          path: cli-package
+
+      - name: Prepare VS Code extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p editors/vscode/bin
+          unzip -q cli-package/rovue-windows-x64.zip -d cli-package/extracted
+          cp cli-package/extracted/rovue.exe editors/vscode/bin/rovue.exe
+
+      - name: Synchronize VS Code version with release tag
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          npm version "$version" --no-git-tag-version --allow-same-version
+
+      - name: Install Node dependencies
+        working-directory: editors/vscode
+        run: npm ci
+
+      - name: Check and compile extension
+        working-directory: editors/vscode
+        run: |
+          npm run check
+          npm run compile
+
+      - name: Add release documentation to VS Code package
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp ../../LICENSE LICENSE
+          cp ../../README.md README.md
+
+      - name: Package VSIX
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          npx --yes @vscode/vsce package --no-dependencies \
+            --out "../../rovue-vscode-windows-x64-${version}.vsix"
+
+      - name: Upload VS Code extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-vscode-windows-x64
+          path: rovue-vscode-windows-x64-*.vsix
+          if-no-files-found: error
+          retention-days: 14
+
   package-plugin:
     name: Build Roblox plugin
     needs: build-cli
@@ -126,6 +192,7 @@ jobs:
     name: Publish GitHub Release
     needs:
       - build-cli
+      - package-vscode
       - package-plugin
     runs-on: ubuntu-latest
 
@@ -141,6 +208,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: plugin-rovue-roblox-plugin
+          path: release-assets
+
+      - name: Download VS Code extension
+        uses: actions/download-artifact@v4
+        with:
+          name: editor-vscode-windows-x64
           path: release-assets
 
       - name: Create GitHub Release
