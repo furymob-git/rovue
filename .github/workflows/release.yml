@@ -135,7 +135,22 @@ jobs:
         run: |
           set -euo pipefail
           cp ../../LICENSE LICENSE
-          cp ../../README.md README.md
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          source = Path('../../README.md').read_text(encoding='utf-8')
+          # The VS Code Marketplace rejects SVG references in extension READMEs.
+          # Keep the project documentation, but remove its decorative SVG tags
+          # from the copy bundled into the VSIX.
+          sanitized = re.sub(r'<img[^>]*>', '', source, flags=re.IGNORECASE | re.DOTALL)
+          sanitized = re.sub(r'\n{3,}', '\n\n', sanitized)
+          Path('README.md').write_text(sanitized, encoding='utf-8')
+          PY
+          if grep -Eqi '\.svg' README.md; then
+            echo 'ERROR: sanitized VS Code README still contains an SVG reference.'
+            exit 1
+          fi
 
       - name: Package VSIX
         working-directory: editors/vscode
