@@ -22,6 +22,12 @@ pub struct RovueDom {
     pub nodes: HashMap<PathBuf, RovueNode>,
 }
 
+impl Default for RovueDom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RovueDom {
     pub fn new() -> Self {
         let root_builder = InstanceBuilder::new("DataModel");

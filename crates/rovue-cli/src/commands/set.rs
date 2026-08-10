@@ -30,7 +30,8 @@ pub fn execute(
         let content = fs::read_to_string(&file_path)?;
         let external_meta = MetaFile::parse(&content)?;
         for (k, v) in external_meta.properties {
-            let canonical_key = ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
+            let canonical_key =
+                ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
             meta.properties.insert(canonical_key, v);
         }
     }
@@ -39,7 +40,8 @@ pub fn execute(
         if k.eq_ignore_ascii_case("ClassName") {
             let raw_class = v.trim();
             if !raw_class.is_empty() {
-                let canonical_class = ReflectionEngine::validate_and_canonicalize_class_name(raw_class, force)?;
+                let canonical_class =
+                    ReflectionEngine::validate_and_canonicalize_class_name(raw_class, force)?;
                 meta.class_name = canonical_class.clone();
                 ReflectionEngine::purge_invalid_properties(&canonical_class, &mut meta.properties);
             }
@@ -49,7 +51,10 @@ pub fn execute(
         if k.eq_ignore_ascii_case("Name") {
             let new_name = v.trim();
             if !new_name.is_empty() {
-                let parent_dir = path.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+                let parent_dir = path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .to_path_buf();
                 let new_path = parent_dir.join(new_name);
                 if new_path != path {
                     fs::rename(&path, &new_path)?;
@@ -79,11 +84,14 @@ pub fn execute(
             continue;
         }
 
-        let canonical_key = ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
+        let canonical_key =
+            ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
 
         let val = if raw {
             serde_yaml::Value::String(v)
-        } else if let Some(expected_type) = ReflectionEngine::get_property_type(&meta.class_name, &canonical_key) {
+        } else if let Some(expected_type) =
+            ReflectionEngine::get_property_type(&meta.class_name, &canonical_key)
+        {
             RobloxTypeParser::parse_value(&expected_type, &v)?
         } else {
             serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v))

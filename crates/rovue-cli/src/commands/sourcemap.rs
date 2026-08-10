@@ -4,7 +4,7 @@ use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use rovue_core::config::RovueConfig;
 use rovue_core::sourcemap::SourcemapGenerator;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -80,8 +80,8 @@ pub fn execute(
 }
 
 fn generate_and_write(
-    root_src: &PathBuf,
-    output: &PathBuf,
+    root_src: &Path,
+    output: &Path,
     project_name: &str,
     pretty: bool,
     json_mode: bool,

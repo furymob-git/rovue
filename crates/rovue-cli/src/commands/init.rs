@@ -32,9 +32,8 @@ pub fn execute(
             );
         } else {
             eprintln!(
-                "{} {}",
-                "Error:".red().bold(),
-                "Project already initialized. Use --force to overwrite."
+                "{} Project already initialized. Use --force to overwrite.",
+                "Error:".red().bold()
             );
         }
         return Ok(());

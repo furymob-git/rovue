@@ -69,7 +69,11 @@ pub fn execute(
             }
 
             if prop_name.eq_ignore_ascii_case("Name") {
-                let name_val = meta.properties.get("Name").and_then(|v| v.as_str().map(String::from)).unwrap_or(auto_name);
+                let name_val = meta
+                    .properties
+                    .get("Name")
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or(auto_name);
                 if json_mode {
                     println!("{}", json!({ "Name": name_val }));
                 } else {
@@ -79,7 +83,11 @@ pub fn execute(
             }
 
             if prop_name.eq_ignore_ascii_case("Parent") {
-                let parent_val = meta.properties.get("Parent").and_then(|v| v.as_str().map(String::from)).unwrap_or(auto_parent);
+                let parent_val = meta
+                    .properties
+                    .get("Parent")
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or(auto_parent);
                 if json_mode {
                     println!("{}", json!({ "Parent": parent_val }));
                 } else {
@@ -115,7 +123,11 @@ pub fn execute(
                 };
                 println!("{}", str_val);
             } else {
-                eprintln!("{} Property '{}' is not set in meta.yaml", "Warning:".yellow().bold(), prop_name);
+                eprintln!(
+                    "{} Property '{}' is not set in meta.yaml",
+                    "Warning:".yellow().bold(),
+                    prop_name
+                );
             }
             return Ok(());
         }
@@ -123,16 +135,27 @@ pub fn execute(
         let mut res_map = Map::new();
         for prop_name in &requested_props {
             if prop_name.eq_ignore_ascii_case("ClassName") {
-                res_map.insert("ClassName".to_string(), Value::String(meta.class_name.clone()));
+                res_map.insert(
+                    "ClassName".to_string(),
+                    Value::String(meta.class_name.clone()),
+                );
                 continue;
             }
             if prop_name.eq_ignore_ascii_case("Name") {
-                let val = meta.properties.get("Name").and_then(|v| v.as_str().map(String::from)).unwrap_or(auto_name.clone());
+                let val = meta
+                    .properties
+                    .get("Name")
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or(auto_name.clone());
                 res_map.insert("Name".to_string(), Value::String(val));
                 continue;
             }
             if prop_name.eq_ignore_ascii_case("Parent") {
-                let val = meta.properties.get("Parent").and_then(|v| v.as_str().map(String::from)).unwrap_or(auto_parent.clone());
+                let val = meta
+                    .properties
+                    .get("Parent")
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or(auto_parent.clone());
                 res_map.insert("Parent".to_string(), Value::String(val));
                 continue;
             }
@@ -158,10 +181,14 @@ pub fn execute(
 
     let mut display_meta = meta.clone();
     if !display_meta.properties.contains_key("Name") {
-        display_meta.properties.insert("Name".to_string(), serde_yaml::Value::String(auto_name));
+        display_meta
+            .properties
+            .insert("Name".to_string(), serde_yaml::Value::String(auto_name));
     }
     if !display_meta.properties.contains_key("Parent") {
-        display_meta.properties.insert("Parent".to_string(), serde_yaml::Value::String(auto_parent));
+        display_meta
+            .properties
+            .insert("Parent".to_string(), serde_yaml::Value::String(auto_parent));
     }
 
     if json_mode {

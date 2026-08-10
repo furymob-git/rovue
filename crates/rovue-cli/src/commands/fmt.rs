@@ -5,11 +5,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use walkdir::WalkDir;
 
-pub fn execute(
-    path: Option<PathBuf>,
-    check: bool,
-    json_mode: bool,
-) -> Result<()> {
+pub fn execute(path: Option<PathBuf>, check: bool, json_mode: bool) -> Result<()> {
     let target_dir = path.unwrap_or_else(|| PathBuf::from("."));
     let mut formatted_count = 0;
     let mut misformatted_files = Vec::new();
@@ -44,7 +40,10 @@ pub fn execute(
         );
     } else if check {
         if misformatted_files.is_empty() {
-            println!("{} All meta.yaml files are properly formatted.", "✓".green().bold());
+            println!(
+                "{} All meta.yaml files are properly formatted.",
+                "✓".green().bold()
+            );
         } else {
             eprintln!("{} The following files are misformatted:", "✖".red().bold());
             for f in misformatted_files {

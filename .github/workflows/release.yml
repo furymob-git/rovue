@@ -5,34 +5,132 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
-  build-release:
-    name: Build Cross-Platform Release
+  build-cli:
+    name: Build ${{ matrix.target }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            asset_name: rovue-windows-x64.exe
+            archive_name: rovue-windows-x64.zip
+            binary: rovue.exe
+            archive_type: zip
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            asset_name: rovue-linux-x64
+            archive_name: rovue-linux-x64.tar.gz
+            binary: rovue
+            archive_type: tar
           - target: x86_64-apple-darwin
             os: macos-latest
-            asset_name: rovue-macos-x64
+            archive_name: rovue-macos-x64.tar.gz
+            binary: rovue
+            archive_type: tar
           - target: aarch64-apple-darwin
             os: macos-latest
-            asset_name: rovue-macos-arm64
+            archive_name: rovue-macos-arm64.tar.gz
+            binary: rovue
+            archive_type: tar
+
     runs-on: ${{ matrix.os }}
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
           target: ${{ matrix.target }}
-      - name: Build Release Binary
-        run: cargo build --release --target ${{ matrix.target }} --package rovue-cli
-      - name: Upload Artifact
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build CLI
+        run: cargo build --release --locked --target ${{ matrix.target }} --package rovue-cli
+
+      - name: Package Windows archive
+        if: matrix.archive_type == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "package/${{ matrix.binary }}"
+          Copy-Item LICENSE package/LICENSE
+          Copy-Item README.md package/README.md
+          Compress-Archive -Path package/* -DestinationPath "${{ matrix.archive_name }}"
+
+      - name: Package Unix archive
+        if: matrix.archive_type == 'tar'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p package
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "package/${{ matrix.binary }}"
+          cp LICENSE package/LICENSE
+          cp README.md package/README.md
+          tar -czf "${{ matrix.archive_name }}" -C package .
+
+      - name: Upload CLI archive
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset_name }}
-          path: target/${{ matrix.target }}/release/rovue*
+          name: cli-${{ matrix.archive_name }}
+          path: ${{ matrix.archive_name }}
+          if-no-files-found: error
+          retention-days: 14
+
+  package-plugin:
+    name: Package Roblox plugin
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload prebuilt plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: rovue-roblox-plugin.rbxm
+          path: plugin/Rovue.rbxm
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - build-cli
+      - package-plugin
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download CLI archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cli-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download plugin
+        uses: actions/download-artifact@v4
+        with:
+          name: rovue-roblox-plugin.rbxm
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Rovue ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: release-assets/*

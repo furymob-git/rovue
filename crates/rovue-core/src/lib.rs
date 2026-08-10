@@ -61,8 +61,12 @@ mod tests {
     #[test]
     fn test_metafile_line1_classname_and_alphabetical_keys() {
         let mut meta = MetaFile::new("Script");
-        meta.properties.insert("Size".to_string(), serde_yaml::Value::String("10, 1, 10".to_string()));
-        meta.properties.insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
+        meta.properties.insert(
+            "Size".to_string(),
+            serde_yaml::Value::String("10, 1, 10".to_string()),
+        );
+        meta.properties
+            .insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
 
         let yaml_str = meta.to_string().expect("Failed to serialize meta");
         let first_line = yaml_str.lines().next().unwrap();
@@ -73,13 +77,17 @@ mod tests {
 
         let parsed = MetaFile::parse(&yaml_str).expect("Failed to parse serialized meta");
         assert_eq!(parsed.class_name, "Script");
-        assert_eq!(parsed.properties.get("Anchored"), Some(&serde_yaml::Value::Bool(true)));
+        assert_eq!(
+            parsed.properties.get("Anchored"),
+            Some(&serde_yaml::Value::Bool(true))
+        );
     }
 
     #[test]
     fn test_config_defaults() {
         let config_yaml = "name: TestGame\n";
-        let config: RovueConfig = serde_yaml::from_str(config_yaml).expect("Failed to parse config");
+        let config: RovueConfig =
+            serde_yaml::from_str(config_yaml).expect("Failed to parse config");
 
         assert_eq!(config.name, "TestGame");
         assert_eq!(config.version, "0.0.0");

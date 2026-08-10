@@ -17,7 +17,7 @@ impl std::str::FromStr for SyncMode {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        match s.to_lowercase().replace('-', "").replace('_', "").as_str() {
+        match s.to_lowercase().replace(['-', '_'], "").as_str() {
             "bidirectional" | "bi" | "both" => Ok(SyncMode::Bidirectional),
             "tostudio" | "studio" => Ok(SyncMode::ToStudio),
             "todisk" | "disk" => Ok(SyncMode::ToDisk),
@@ -146,9 +146,7 @@ impl RovueConfig {
             return Ok(config);
         }
 
-        Err(RovueError::ConfigNotFound(
-            dir.display().to_string(),
-        ))
+        Err(RovueError::ConfigNotFound(dir.display().to_string()))
     }
 
     pub fn save_to_dir(&self, dir: &Path) -> Result<()> {

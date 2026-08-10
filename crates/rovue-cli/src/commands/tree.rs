@@ -87,7 +87,13 @@ fn render_tree_ascii(node: &Value, prefix: &str, show_class: bool) {
             let class_name = child["ClassName"].as_str().unwrap_or_default();
 
             if show_class {
-                println!("{}{}{} [{}]", prefix, connector, child_name.cyan(), class_name.dimmed());
+                println!(
+                    "{}{}{} [{}]",
+                    prefix,
+                    connector,
+                    child_name.cyan(),
+                    class_name.dimmed()
+                );
             } else {
                 println!("{}{}{}", prefix, connector, child_name);
             }

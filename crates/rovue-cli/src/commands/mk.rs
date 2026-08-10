@@ -15,7 +15,8 @@ pub fn execute(
     props: Vec<(String, String)>,
     json_mode: bool,
 ) -> Result<()> {
-    let class_name = ReflectionEngine::validate_and_canonicalize_class_name(&raw_class_name, force)?;
+    let class_name =
+        ReflectionEngine::validate_and_canonicalize_class_name(&raw_class_name, force)?;
     let mut instance_name: Option<String> = None;
     let mut parent_path = PathBuf::from("src");
     let mut source_content: Option<String> = None;
@@ -75,8 +76,11 @@ pub fn execute(
     let mut meta = MetaFile::new(&class_name);
 
     for (k, v) in extra_properties {
-        let canonical_key = ReflectionEngine::validate_and_canonicalize_property(&class_name, &k, false)?;
-        let yaml_val = if let Some(expected_type) = ReflectionEngine::get_property_type(&class_name, &canonical_key) {
+        let canonical_key =
+            ReflectionEngine::validate_and_canonicalize_property(&class_name, &k, false)?;
+        let yaml_val = if let Some(expected_type) =
+            ReflectionEngine::get_property_type(&class_name, &canonical_key)
+        {
             RobloxTypeParser::parse_value(&expected_type, &v)?
         } else {
             serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v))

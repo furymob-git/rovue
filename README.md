@@ -1,0 +1,291 @@
+<div align="center">
+  <img src="assets/rovue.svg" alt="Rovue" width="560" />
+  <h3>The bidirectional sync engine for Roblox projects.</h3>
+
+  <p>
+    <a href="https://github.com/furymob-git/rovue/blob/HEAD/LICENSE"><img src="https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGNsYXNzPSJsdWNpZGUgbHVjaWRlLXNjYWxlIj48cGF0aCBkPSJtMTYgMTYgMy04IDMgOGMtLjg3LjY1LTEuOTIgMS0zIDFzLTIuMTMtLjM1LTMtMVoiLz48cGF0aCBkPSJtMiAxNiAzLTggMyA4Yy0uODcuNjUtMS45MiAxLTMgMXMtMi4xMy0uMzUtMy0xWiIvPjxwYXRoIGQ9Ik03IDIxaDEwIi8+PHBhdGggZD0iTTEyIDN2MTgiLz48cGF0aCBkPSJNMyA3aDJjMiAwIDUtMSA3LTIgMiAxIDUgMiA3IDJoMiIvPjwvc3ZnPg==" alt="License" /></a>
+    <br />
+    <a href="https://github.com/furymob-git/rovue"><img src="https://img.shields.io/badge/Rust-2021-0F172A?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021" /></a>&nbsp;
+    <a href="https://github.com/furymob-git/rovue/tree/HEAD/plugin"><img src="https://img.shields.io/badge/Roblox%20Studio-Luau-38BDF8?style=for-the-badge&logo=roblox&logoColor=white" alt="Roblox Studio and Luau" /></a>
+  </p>
+
+  <p>
+    <b>Filesystem</b>&nbsp;&nbsp;↔&nbsp;&nbsp;<b>Rovue WebSocket Server</b>&nbsp;&nbsp;↔&nbsp;&nbsp;<b>Roblox Studio</b>
+  </p>
+
+  <p align="center">
+    Rovue turns folders, <code>meta.yaml</code>, and <code>init.luau</code> into a living Roblox project —<br />
+    with reflection-aware properties, path routing, initial sync, and a Studio companion plugin.
+  </p>
+</div>
+
+<br />
+
+> **Status:** early-stage development. The Rust workspace is formatted, linted, compiled, and tested in CI. The end-to-end Studio workflow is functional in development, while integration coverage and some CLI integrations are still evolving.
+
+## <img src="assets/icons/lightbulb.svg" width="28" height="28" align="top" /> Why Rovue?
+
+Rovue is built for developers who want Roblox projects to remain understandable outside of Studio.
+Instead of treating a place as one opaque binary file, Rovue gives the project a readable filesystem
+representation and a synchronization layer that can move changes in both directions.
+
+## <img src="assets/icons/rocket.svg" width="28" height="28" align="top" /> Quick start
+
+### 1. Build the CLI
+
+```bash
+cargo build --release --package rovue-cli
+```
+
+The executable is generated at `target/release/rovue` or `target/release/rovue.exe` on Windows.
+
+### 2. Import the Studio plugin
+
+Import [`plugin/Rovue.rbxm`](plugin/Rovue.rbxm) into Roblox Studio as a local plugin.
+The plugin connects to `ws://127.0.0.1:7683` by default.
+
+### 3. Create and serve a project
+
+```bash
+rovue new MyGame
+cd MyGame
+rovue serve --verbose
+```
+
+Then enable the Rovue plugin in Studio and click **Toggle Sync**.
+
+The default server configuration is:
+
+| Setting | Default |
+|---|---|
+| Address | `127.0.0.1` |
+| Port | `7683` |
+| Watch directory | `src` |
+| Sync mode | `bidirectional` |
+
+## <img src="assets/icons/git-pull-request.svg" width="28" height="28" align="top" /> How it works
+
+```text
+┌─────────────────────┐       JSON / WebSocket       ┌──────────────────────┐
+│  Project filesystem │ ◄─────────────────────────► │   Roblox Studio      │
+│                     │                             │   Rovue Plugin       │
+│  meta.yaml          │       RovueServer           │                      │
+│  init.luau          │ ◄────── SyncEngine ───────► │   Network             │
+│  child instances    │       Reflection            │   SyncClient          │
+└─────────────────────┘                             └──────────────────────┘
+```
+
+The runtime is split into four layers:
+
+- **CLI** — parses commands and starts the server.
+- **Core** — parses the instance tree, watches files, resolves Roblox properties, maps paths, and builds RBX DOM data.
+- **Transport** — sends `SyncPayload` messages, handles handshakes, and performs the initial disk-to-Studio sync.
+- **Studio plugin** — reconnects to the server, observes DataModel changes, serializes values, applies incoming updates, and cleans up listeners on unload.
+
+## <img src="assets/icons/package.svg" width="28" height="28" align="top" /> Project format
+
+A Rovue project is a directory tree. Every instance is represented by a folder containing metadata;
+script-like instances can also contain `init.luau`.
+
+```text
+MyGame/
+├── rovue.yaml
+└── src/
+    ├── meta.yaml
+    ├── Shared/
+    │   ├── meta.yaml
+    │   └── Utils/
+    │       ├── meta.yaml
+    │       └── init.luau
+    └── Server/
+        ├── meta.yaml
+        └── Main/
+            ├── meta.yaml
+            └── init.luau
+```
+
+### `rovue.yaml`
+
+```yaml
+name: MyGame
+version: 0.1.0
+port: 7683
+place_id: 0
+sync_mode: bidirectional
+priority: ask
+
+sync:
+  - name: Shared
+    src: src/Shared
+    target: game.ReplicatedStorage.Shared
+  - name: Server
+    src: src/Server
+    target: game.ServerScriptService
+```
+
+Supported sync modes are `bidirectional`, `toStudio`, `toDisk`, and `manual`.
+Rules are evaluated in order and can route source folders to Roblox dot paths.
+
+### `meta.yaml`
+
+```yaml
+ClassName: Part
+Properties:
+  Anchored: true
+  Size: 10, 1, 10
+Attributes:
+  GameplayRole: Spawn
+Tags:
+  - MapPart
+```
+
+`meta.yaml` supports:
+
+- `ClassName`
+- `Properties`
+- `Attributes`
+- `Tags`
+
+Reflection and conversion cover common Roblox values including booleans, numbers, colors,
+sequences, vectors, UDim values, CFrames, rectangles, rays, faces, axes, BrickColors, and fonts.
+
+## <img src="assets/icons/terminal.svg" width="28" height="28" align="top" /> CLI toolbox
+
+Run `rovue --help` or `rovue <command> --help` for the complete interface.
+
+| Command | What it does |
+|---|---|
+| `new <name>` / `init <name>` | Initialize a project and its sync directory |
+| `serve` | Start the WebSocket server and filesystem watcher |
+| `build` | Export a `.rbxl`, `.rbxlx`, `.rbxm`, or `.rbxmx` file |
+| `sourcemap` | Generate a sourcemap, optionally in watch mode |
+| `mk` / `create` | Create an instance folder with `meta.yaml` |
+| `rm` / `del` | Delete an instance directory |
+| `cp` / `copy` | Copy an instance directory |
+| `mv` / `move` | Move or rename an instance directory |
+| `ls` / `list` | List child instances |
+| `tree` | Display the instance hierarchy |
+| `set` / `s` | Set metadata properties |
+| `get` / `g` | Read metadata or inspect a reflection schema |
+| `reset` | Remove properties and restore defaults |
+| `fmt` | Validate and format `meta.yaml` files |
+| `push` | Send a push trigger to Studio |
+| `test` | Invoke the current Studio test integration entry point |
+
+Useful examples:
+
+```bash
+rovue tree src --show-class
+rovue get src/Shared --schema
+rovue set src/Spawn --Anchored true --Color "#00FF00"
+rovue fmt src --check
+rovue build --path src --output build/MyGame.rbxl --target place
+rovue build --path src --output build/Shared.rbxmx --target model --xml
+```
+
+Most commands also support the global `--json` option for machine-readable output.
+
+## <img src="assets/icons/cpu.svg" width="28" height="28" align="top" /> Protocol at a glance
+
+Messages exchanged between the server and plugin use a common JSON envelope:
+
+```json
+{
+  "transactionId": "uuid",
+  "source": "ROVUE_SERVER",
+  "action": "UPDATE_SCRIPT",
+  "data": {
+    "path": "game/ReplicatedStorage/Shared/Utils",
+    "content": "print('hello')"
+  }
+}
+```
+
+The Rust protocol defines actions for handshakes, instance creation, property updates,
+script updates, removals, renames, logs, test results, push triggers, and acknowledgements.
+The plugin also sends client messages such as `CLIENT_HELLO`.
+
+## <img src="assets/icons/wrench.svg" width="28" height="28" align="top" /> Development
+
+```bash
+# Format
+cargo fmt --all
+
+# Validate exactly like CI
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The `rovue-core` build script retrieves Roblox's API dump and generates property category data
+at build time. If the dump is unavailable, it falls back to generic categories so cached builds
+can still complete.
+
+### Continuous integration
+
+The CI workflow runs on pushes and pull requests targeting `main` or `master` and checks:
+
+- Rust formatting;
+- workspace compilation;
+- Clippy with warnings treated as errors;
+- workspace tests.
+
+Tagged builds (`v*`) compile the CLI for Windows x64, Linux x64, macOS Intel, and macOS ARM.
+The workflow packages each binary with the MIT license and this README, then creates a GitHub Release
+with the precompiled [`plugin/Rovue.rbxm`](plugin/Rovue.rbxm) attached as a separate asset.
+
+To publish a release, create and push a version tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin is currently shipped as
+the versioned precompiled file; it is not generated automatically by the CLI yet.
+
+## <img src="assets/icons/flag.svg" width="28" height="28" align="top" /> Project status
+
+### Solid foundations
+
+- Rust workspace with separated CLI and core crates.
+- Bidirectional WebSocket protocol and initial sync.
+- Filesystem watcher with path mapping and echo suppression.
+- Roblox reflection database integration with inheritance-aware lookup.
+- YAML metadata parsing and atomic writes.
+- Binary and XML place/model building.
+- Studio plugin with reconnect handling, buffering, serialization, UI, and cleanup.
+
+### Still evolving
+
+- End-to-end WebSocket and Roblox Studio integration tests.
+- Full Studio test protocol behind `rovue test`.
+- A complete Luau minification pass behind `build --minify`.
+- VS Code extension implementation, currently a scaffold.
+- Conflict priority policy beyond handshake metadata and UI foundations.
+
+## <img src="assets/icons/handshake.svg" width="28" height="28" align="top" /> Contributing
+
+Contributions are welcome. Before opening a pull request:
+
+1. Create a focused branch.
+2. Keep Rust formatted with `cargo fmt --all`.
+3. Run the complete CI command set locally.
+4. Update the README when changing the CLI, protocol, or project format.
+5. Explain behavior changes and include tests where possible.
+
+Please read [`LICENSE`](LICENSE) and keep changes focused on the architecture already present in Rovue.
+
+## <img src="assets/icons/scale.svg" width="28" height="28" align="top" /> License
+
+Rovue is distributed under the [MIT License](LICENSE).
+
+---
+
+<div align="center">
+  <p>
+    Built with <img src="assets/icons/heart.svg" width="16" height="16" align="top" /> for readable Roblox workflows.
+  </p>
+  <sub>Rovue · Midnight Slate palette · Rust + Luau</sub>
+</div>

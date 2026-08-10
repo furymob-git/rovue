@@ -82,11 +82,13 @@ impl ProjectBuilder {
         }
 
         if let Some(&starter_player_ref) = service_refs.get("StarterPlayer") {
-            let sps = InstanceBuilder::new("StarterPlayerScripts").with_name("StarterPlayerScripts");
+            let sps =
+                InstanceBuilder::new("StarterPlayerScripts").with_name("StarterPlayerScripts");
             let sps_ref = weak_dom.insert(starter_player_ref, sps);
             service_refs.insert("StarterPlayerScripts".to_string(), sps_ref);
 
-            let scs = InstanceBuilder::new("StarterCharacterScripts").with_name("StarterCharacterScripts");
+            let scs = InstanceBuilder::new("StarterCharacterScripts")
+                .with_name("StarterCharacterScripts");
             let scs_ref = weak_dom.insert(starter_player_ref, scs);
             service_refs.insert("StarterCharacterScripts".to_string(), scs_ref);
         }
@@ -179,20 +181,30 @@ impl ProjectBuilder {
                     } else if let Some(&svc_ref) = services.get(&node.class_name) {
                         svc_ref
                     } else if node.name.eq_ignore_ascii_case("server") {
-                        services.get("ServerScriptService").copied().unwrap_or(parent_ref)
+                        services
+                            .get("ServerScriptService")
+                            .copied()
+                            .unwrap_or(parent_ref)
                     } else if node.name.eq_ignore_ascii_case("client") {
-                        services.get("StarterPlayerScripts").copied().unwrap_or(parent_ref)
+                        services
+                            .get("StarterPlayerScripts")
+                            .copied()
+                            .unwrap_or(parent_ref)
                     } else if node.name.eq_ignore_ascii_case("shared") {
-                        services.get("ReplicatedStorage").copied().unwrap_or(parent_ref)
+                        services
+                            .get("ReplicatedStorage")
+                            .copied()
+                            .unwrap_or(parent_ref)
                     } else {
                         parent_ref
                     };
 
-                    let instance_parent = if target_parent == parent_ref && parent_ref == weak_dom.root_ref() {
-                        default_target
-                    } else {
-                        target_parent
-                    };
+                    let instance_parent =
+                        if target_parent == parent_ref && parent_ref == weak_dom.root_ref() {
+                            default_target
+                        } else {
+                            target_parent
+                        };
 
                     let mut builder = InstanceBuilder::new(&node.class_name).with_name(&node.name);
 
@@ -206,7 +218,11 @@ impl ProjectBuilder {
                         {
                             continue;
                         }
-                        if let Some(variant) = ReflectionEngine::property_to_variant(&node.class_name, prop_name, prop_val) {
+                        if let Some(variant) = ReflectionEngine::property_to_variant(
+                            &node.class_name,
+                            prop_name,
+                            prop_val,
+                        ) {
                             builder = builder.with_property(prop_name, variant);
                         }
                     }
@@ -214,12 +230,7 @@ impl ProjectBuilder {
                     let new_ref = weak_dom.insert(instance_parent, builder);
 
                     Self::populate_dom_children(
-                        parsed_dom,
-                        &p,
-                        weak_dom,
-                        new_ref,
-                        services,
-                        new_ref,
+                        parsed_dom, &p, weak_dom, new_ref, services, new_ref,
                     )?;
                 }
             }

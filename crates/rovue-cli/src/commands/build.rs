@@ -24,7 +24,10 @@ pub fn execute(
         } else if lower.ends_with(".rbxl") || lower.ends_with(".rbxlx") {
             explicit_target_kind = Some("place".to_string());
         } else {
-            bail!("Invalid target '{}'. Valid targets are 'place' or 'model'", t_str);
+            bail!(
+                "Invalid target '{}'. Valid targets are 'place' or 'model'",
+                t_str
+            );
         }
     }
 
@@ -83,18 +86,23 @@ pub fn execute(
         || output
             .as_ref()
             .and_then(|p| p.extension())
-            .map_or(false, |e| {
-                e.eq_ignore_ascii_case("rbxlx") || e.eq_ignore_ascii_case("rbxmx")
-            });
+            .is_some_and(|e| e.eq_ignore_ascii_case("rbxlx") || e.eq_ignore_ascii_case("rbxmx"));
 
     let ext = if format_xml {
-        if is_place { "rbxlx" } else { "rbxmx" }
+        if is_place {
+            "rbxlx"
+        } else {
+            "rbxmx"
+        }
     } else {
-        if is_place { "rbxl" } else { "rbxm" }
+        if is_place {
+            "rbxl"
+        } else {
+            "rbxm"
+        }
     };
 
-    let output_file = output
-        .unwrap_or_else(|| PathBuf::from(format!("{}.{}", default_name, ext)));
+    let output_file = output.unwrap_or_else(|| PathBuf::from(format!("{}.{}", default_name, ext)));
 
     ProjectBuilder::build(&path, &output_file, is_place, format_xml)?;
 

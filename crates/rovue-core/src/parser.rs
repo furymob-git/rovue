@@ -17,10 +17,7 @@ impl ProjectParser {
 
         let mut node_paths = Vec::new();
 
-        for entry in WalkDir::new(root_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
+        for entry in WalkDir::new(root_dir).into_iter().filter_map(|e| e.ok()) {
             let path = entry.path();
             if path.is_dir() {
                 node_paths.push(path.to_path_buf());

@@ -10,7 +10,11 @@ pub struct MetaFile {
     #[serde(rename = "ClassName")]
     pub class_name: String,
 
-    #[serde(rename = "Properties", default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        rename = "Properties",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub properties: BTreeMap<String, serde_yaml::Value>,
 
     #[serde(
@@ -36,9 +40,7 @@ impl MetaFile {
 
     pub fn load_from_file(path: &Path) -> Result<Self> {
         if !path.exists() {
-            return Err(RovueError::InvalidMetaFile(
-                path.display().to_string(),
-            ));
+            return Err(RovueError::InvalidMetaFile(path.display().to_string()));
         }
         let content = fs::read_to_string(path)?;
         Self::parse(&content)

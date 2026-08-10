@@ -25,10 +25,14 @@ pub fn execute(
             let p = entry.path();
             let filename = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
 
-            if !all {
-                if filename.starts_with('.') || filename == "meta.yaml" || filename == "init.luau" || filename == "init.lua" || !p.is_dir() {
-                    continue;
-                }
+            if !all
+                && (filename.starts_with('.')
+                    || filename == "meta.yaml"
+                    || filename == "init.luau"
+                    || filename == "init.lua"
+                    || !p.is_dir())
+            {
+                continue;
             }
 
             let is_dir = p.is_dir();
@@ -51,7 +55,11 @@ pub fn execute(
 
             let child_count = if is_dir {
                 fs::read_dir(&p)
-                    .map(|r| r.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).count())
+                    .map(|r| {
+                        r.filter_map(|e| e.ok())
+                            .filter(|e| e.path().is_dir())
+                            .count()
+                    })
                     .unwrap_or(0)
             } else {
                 0
@@ -96,12 +104,7 @@ pub fn execute(
             };
 
             if show_class {
-                println!(
-                    "{:25} [{}]  {}",
-                    name,
-                    class_name.dimmed(),
-                    detail
-                );
+                println!("{:25} [{}]  {}", name, class_name.dimmed(), detail);
             } else {
                 println!("{:25} {}", name, detail);
             }

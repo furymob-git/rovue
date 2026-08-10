@@ -101,7 +101,10 @@ impl RobloxTypeParser {
         }
 
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
 
         if parts.len() == 3 {
             let parsed_floats: std::result::Result<Vec<f64>, _> =
@@ -142,12 +145,19 @@ impl RobloxTypeParser {
     }
 
     fn parse_color_sequence(input: &str) -> Result<YamlValue> {
-        let parts: Vec<&str> = input.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = input
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
         let mut keypoints = Vec::new();
 
         if parts.len() == 1 {
             let col = Self::parse_color3(parts[0])?;
-            keypoints.push(YamlValue::Sequence(vec![YamlValue::Number(0.into()), col.clone()]));
+            keypoints.push(YamlValue::Sequence(vec![
+                YamlValue::Number(0.into()),
+                col.clone(),
+            ]));
             keypoints.push(YamlValue::Sequence(vec![YamlValue::Number(1.into()), col]));
         } else {
             let total = parts.len();
@@ -157,7 +167,8 @@ impl RobloxTypeParser {
                     if let Ok(time) = tokens[0].parse::<f64>() {
                         let col = Self::parse_color3(tokens[1])?;
                         keypoints.push(YamlValue::Sequence(vec![
-                            serde_yaml::from_str(tokens[0]).unwrap_or_else(|_| YamlValue::Number(time.into())),
+                            serde_yaml::from_str(tokens[0])
+                                .unwrap_or_else(|_| YamlValue::Number(time.into())),
                             col,
                         ]));
                         continue;
@@ -166,7 +177,8 @@ impl RobloxTypeParser {
                 let time = idx as f64 / (total - 1) as f64;
                 let col = Self::parse_color3(part)?;
                 keypoints.push(YamlValue::Sequence(vec![
-                    serde_yaml::from_str(&time.to_string()).unwrap_or_else(|_| YamlValue::Number(time.into())),
+                    serde_yaml::from_str(&time.to_string())
+                        .unwrap_or_else(|_| YamlValue::Number(time.into())),
                     col,
                 ]));
             }
@@ -176,14 +188,25 @@ impl RobloxTypeParser {
     }
 
     fn parse_number_sequence(input: &str) -> Result<YamlValue> {
-        let parts: Vec<&str> = input.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = input
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
         let mut keypoints = Vec::new();
 
         if parts.len() == 1 {
             if let Ok(val) = parts[0].parse::<f64>() {
-                let num_val = serde_yaml::from_str(parts[0]).unwrap_or_else(|_| YamlValue::Number(val.into()));
-                keypoints.push(YamlValue::Sequence(vec![YamlValue::Number(0.into()), num_val.clone()]));
-                keypoints.push(YamlValue::Sequence(vec![YamlValue::Number(1.into()), num_val]));
+                let num_val = serde_yaml::from_str(parts[0])
+                    .unwrap_or_else(|_| YamlValue::Number(val.into()));
+                keypoints.push(YamlValue::Sequence(vec![
+                    YamlValue::Number(0.into()),
+                    num_val.clone(),
+                ]));
+                keypoints.push(YamlValue::Sequence(vec![
+                    YamlValue::Number(1.into()),
+                    num_val,
+                ]));
                 return Ok(YamlValue::Sequence(keypoints));
             }
         }
@@ -192,12 +215,17 @@ impl RobloxTypeParser {
             let tokens: Vec<&str> = part.split_whitespace().collect();
             if tokens.len() >= 2 {
                 if let (Ok(time), Ok(val)) = (tokens[0].parse::<f64>(), tokens[1].parse::<f64>()) {
-                    let time_val = serde_yaml::from_str(tokens[0]).unwrap_or_else(|_| YamlValue::Number(time.into()));
-                    let num_val = serde_yaml::from_str(tokens[1]).unwrap_or_else(|_| YamlValue::Number(val.into()));
+                    let time_val = serde_yaml::from_str(tokens[0])
+                        .unwrap_or_else(|_| YamlValue::Number(time.into()));
+                    let num_val = serde_yaml::from_str(tokens[1])
+                        .unwrap_or_else(|_| YamlValue::Number(val.into()));
                     let mut kp = vec![time_val, num_val];
                     if tokens.len() >= 3 {
                         if let Ok(env) = tokens[2].parse::<f64>() {
-                            kp.push(serde_yaml::from_str(tokens[2]).unwrap_or_else(|_| YamlValue::Number(env.into())));
+                            kp.push(
+                                serde_yaml::from_str(tokens[2])
+                                    .unwrap_or_else(|_| YamlValue::Number(env.into())),
+                            );
                         }
                     }
                     keypoints.push(YamlValue::Sequence(kp));
@@ -207,7 +235,8 @@ impl RobloxTypeParser {
             if let Ok(val) = part.parse::<f64>() {
                 let time = idx as f64 / (parts.len() - 1).max(1) as f64;
                 keypoints.push(YamlValue::Sequence(vec![
-                    serde_yaml::from_str(&time.to_string()).unwrap_or_else(|_| YamlValue::Number(time.into())),
+                    serde_yaml::from_str(&time.to_string())
+                        .unwrap_or_else(|_| YamlValue::Number(time.into())),
                     serde_yaml::from_str(part).unwrap_or_else(|_| YamlValue::Number(val.into())),
                 ]));
             }
@@ -225,16 +254,22 @@ impl RobloxTypeParser {
 
     fn parse_number_range(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 1 {
             if let Ok(n) = parts[0].parse::<f64>() {
-                let val = serde_yaml::from_str(parts[0]).unwrap_or_else(|_| YamlValue::Number(n.into()));
+                let val =
+                    serde_yaml::from_str(parts[0]).unwrap_or_else(|_| YamlValue::Number(n.into()));
                 return Ok(YamlValue::Sequence(vec![val.clone(), val]));
             }
         } else if parts.len() == 2 {
             if let (Ok(min), Ok(max)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
-                let val_min = serde_yaml::from_str(parts[0]).unwrap_or_else(|_| YamlValue::Number(min.into()));
-                let val_max = serde_yaml::from_str(parts[1]).unwrap_or_else(|_| YamlValue::Number(max.into()));
+                let val_min = serde_yaml::from_str(parts[0])
+                    .unwrap_or_else(|_| YamlValue::Number(min.into()));
+                let val_max = serde_yaml::from_str(parts[1])
+                    .unwrap_or_else(|_| YamlValue::Number(max.into()));
                 return Ok(YamlValue::Sequence(vec![val_min, val_max]));
             }
         }
@@ -246,7 +281,10 @@ impl RobloxTypeParser {
 
     fn parse_vector2(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 2 {
             if let (Ok(x), Ok(y)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
                 let seq = vec![
@@ -264,7 +302,10 @@ impl RobloxTypeParser {
 
     fn parse_vector3(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 3 {
             if let (Ok(x), Ok(y), Ok(z)) = (
                 parts[0].parse::<f64>(),
@@ -287,7 +328,10 @@ impl RobloxTypeParser {
 
     fn parse_udim(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 2 {
             if let (Ok(s), Ok(o)) = (parts[0].parse::<f64>(), parts[1].parse::<i64>()) {
                 let seq = vec![
@@ -305,7 +349,10 @@ impl RobloxTypeParser {
 
     fn parse_udim2(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 4 {
             let parsed_nums: std::result::Result<Vec<f64>, _> =
                 parts.iter().map(|s| s.parse::<f64>()).collect();
@@ -332,7 +379,10 @@ impl RobloxTypeParser {
 
     fn parse_cframe(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 3 || parts.len() == 12 {
             let parsed_nums: std::result::Result<Vec<f64>, _> =
                 parts.iter().map(|s| s.parse::<f64>()).collect();
@@ -359,7 +409,10 @@ impl RobloxTypeParser {
 
     fn parse_rect(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 4 {
             let parsed_nums: std::result::Result<Vec<f64>, _> =
                 parts.iter().map(|s| s.parse::<f64>()).collect();
@@ -386,7 +439,10 @@ impl RobloxTypeParser {
 
     fn parse_ray(input: &str) -> Result<YamlValue> {
         let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
-        let parts: Vec<&str> = cleaned.split(&[',', ' '][..]).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 6 {
             let parsed_nums: std::result::Result<Vec<f64>, _> =
                 parts.iter().map(|s| s.parse::<f64>()).collect();
@@ -468,30 +524,48 @@ mod tests {
 
     #[test]
     fn test_color3_parsing() {
-        assert_eq!(RobloxTypeParser::parse_value("Color3", "0,0,0").unwrap(), YamlValue::String("#000000".to_string()));
-        assert_eq!(RobloxTypeParser::parse_value("Color3", "255, 255, 255").unwrap(), YamlValue::String("#FFFFFF".to_string()));
-        assert_eq!(RobloxTypeParser::parse_value("Color3", "red").unwrap(), YamlValue::String("#FF0000".to_string()));
-        assert_eq!(RobloxTypeParser::parse_value("Color3", "#00FF00").unwrap(), YamlValue::String("#00FF00".to_string()));
+        assert_eq!(
+            RobloxTypeParser::parse_value("Color3", "0,0,0").unwrap(),
+            YamlValue::String("#000000".to_string())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value("Color3", "255, 255, 255").unwrap(),
+            YamlValue::String("#FFFFFF".to_string())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value("Color3", "red").unwrap(),
+            YamlValue::String("#FF0000".to_string())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value("Color3", "#00FF00").unwrap(),
+            YamlValue::String("#00FF00".to_string())
+        );
     }
 
     #[test]
     fn test_udim2_parsing() {
         let val = RobloxTypeParser::parse_value("UDim2", "1, 0, 1, 0").unwrap();
-        assert_eq!(val, YamlValue::Sequence(vec![
-            YamlValue::Number(1.into()),
-            YamlValue::Number(0.into()),
-            YamlValue::Number(1.into()),
-            YamlValue::Number(0.into()),
-        ]));
+        assert_eq!(
+            val,
+            YamlValue::Sequence(vec![
+                YamlValue::Number(1.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
+                YamlValue::Number(0.into()),
+            ])
+        );
     }
 
     #[test]
     fn test_cframe_parsing() {
         let val = RobloxTypeParser::parse_value("CFrame", "0, 10, 0").unwrap();
-        assert_eq!(val, YamlValue::Sequence(vec![
-            YamlValue::Number(0.into()),
-            YamlValue::Number(10.into()),
-            YamlValue::Number(0.into()),
-        ]));
+        assert_eq!(
+            val,
+            YamlValue::Sequence(vec![
+                YamlValue::Number(0.into()),
+                YamlValue::Number(10.into()),
+                YamlValue::Number(0.into()),
+            ])
+        );
     }
 }

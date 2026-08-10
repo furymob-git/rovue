@@ -7,4 +7,7 @@ sourcemap.json
 Thumbs.db
 node_modules/
 dist/
+bin/
 graphify-out
+.gemini/
+GEMINI.md

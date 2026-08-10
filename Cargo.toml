@@ -8,9 +8,9 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["Nodeal Team"]
+authors = ["furymob-git"]
 license = "MIT"
-repository = "https://github.com/nodeal/rovue"
+repository = "https://github.com/furymob-git/rovue"
 
 [profile.release]
 opt-level = 3

@@ -37,10 +37,7 @@ pub fn execute(
                 json!({ "status": "error", "message": "Destination path already exists" })
             );
         } else {
-            eprintln!(
-                "{} Destination path already exists",
-                "Error:".red().bold()
-            );
+            eprintln!("{} Destination path already exists", "Error:".red().bold());
         }
         return Ok(());
     }

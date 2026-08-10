@@ -61,7 +61,12 @@ impl RovueServer {
             .map_err(|e: std::net::AddrParseError| RovueError::Generic(e.to_string()))?;
 
         let listener = TcpListener::bind(&addr).await?;
-        info!("🚀 Starting Rovue WebSocket server on {} [mode: {}] watching {}", addr_str, self.config.sync_mode, self.watch_dir.display());
+        info!(
+            "🚀 Starting Rovue WebSocket server on {} [mode: {}] watching {}",
+            addr_str,
+            self.config.sync_mode,
+            self.watch_dir.display()
+        );
 
         let clients: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
         let config_state = Arc::new(Mutex::new(self.config.clone()));
@@ -69,7 +74,8 @@ impl RovueServer {
 
         let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (file_tx, mut file_rx) = mpsc::unbounded_channel::<FileChangeEvent>();
-        let _watcher = CoreWatcher::start_watching(&[self.watch_dir.clone(), current_dir.clone()], file_tx)?;
+        let _watcher =
+            CoreWatcher::start_watching(&[self.watch_dir.clone(), current_dir.clone()], file_tx)?;
 
         let clients_clone = Arc::clone(&clients);
         let config_state_clone = Arc::clone(&config_state);
@@ -81,11 +87,16 @@ impl RovueServer {
         tokio::spawn(async move {
             while let Some(event) = file_rx.recv().await {
                 let (path, is_removed) = match event {
-                    FileChangeEvent::Created(ref p) | FileChangeEvent::Modified(ref p) => (p, false),
+                    FileChangeEvent::Created(ref p) | FileChangeEvent::Modified(ref p) => {
+                        (p, false)
+                    }
                     FileChangeEvent::Removed(ref p) => (p, true),
                 };
 
-                let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                let filename = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default();
 
                 if verbose_mode {
                     println!(
@@ -127,18 +138,33 @@ impl RovueServer {
                 }
 
                 let current_config = config_state_clone.lock().await.clone();
-                if matches!(current_config.sync_mode, SyncMode::ToDisk | SyncMode::Manual) {
+                if matches!(
+                    current_config.sync_mode,
+                    SyncMode::ToDisk | SyncMode::Manual
+                ) {
                     continue;
                 }
 
                 let payload_res = if is_removed {
-                    sync_engine_clone.process_file_remove_with_config(path, &watch_dir_clone, &current_config)
+                    sync_engine_clone.process_file_remove_with_config(
+                        path,
+                        &watch_dir_clone,
+                        &current_config,
+                    )
                 } else {
-                    sync_engine_clone.process_file_change_with_config(path, &watch_dir_clone, &current_config)
+                    sync_engine_clone.process_file_change_with_config(
+                        path,
+                        &watch_dir_clone,
+                        &current_config,
+                    )
                 };
 
                 if let Ok(Some(payload)) = payload_res {
-                    let path_desc = payload.data.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    let path_desc = payload
+                        .data
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     if verbose_mode {
                         println!(
                             "{} [Disk -> Studio] {}: {}",
@@ -164,7 +190,16 @@ impl RovueServer {
             let verbose = self.verbose;
 
             tokio::spawn(async move {
-                if let Err(e) = handle_connection(stream, clients_ref, sync_ref, current_cfg, watch_dir_ref, verbose).await {
+                if let Err(e) = handle_connection(
+                    stream,
+                    clients_ref,
+                    sync_ref,
+                    current_cfg,
+                    watch_dir_ref,
+                    verbose,
+                )
+                .await
+                {
                     warn!("Connection error: {}", e);
                 }
             });
@@ -192,7 +227,10 @@ async fn handle_connection(
     clients.lock().await.push(tx);
 
     if verbose {
-        println!("{} New Roblox Studio WebSocket client connected!", "🔌".green());
+        println!(
+            "{} New Roblox Studio WebSocket client connected!",
+            "🔌".green()
+        );
     }
 
     let handshake_payload = SyncPayload::new(
@@ -213,7 +251,7 @@ async fn handle_connection(
 
     // Initial sync: Send all current disk nodes to connecting Studio client
     if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir) {
-        for (_id, node) in parsed_dom.nodes.iter() {
+        for node in parsed_dom.nodes.values() {
             let roblox_path = SyncEngine::map_path_to_roblox(&node.path, &watch_dir, &config);
 
             let create_payload = SyncPayload::new(
@@ -261,7 +299,13 @@ async fn handle_connection(
                 if matches!(sync_mode, SyncMode::ToStudio | SyncMode::Manual) {
                     continue;
                 }
-                handle_incoming_payload(payload, &sync_engine, &watch_dir_clone, &config_clone, verbose)?;
+                handle_incoming_payload(
+                    payload,
+                    &sync_engine,
+                    &watch_dir_clone,
+                    &config_clone,
+                    verbose,
+                )?;
             }
         }
     }
@@ -276,7 +320,11 @@ fn handle_incoming_payload(
     config: &RovueConfig,
     verbose: bool,
 ) -> Result<()> {
-    let path_str = payload.data.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let path_str = payload
+        .data
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if verbose {
         println!(
             "{} [Studio -> Disk] {}: {}",
@@ -339,7 +387,11 @@ fn handle_incoming_payload(
                             attr_map.insert(k.clone(), yaml_val);
                         }
                     }
-                    meta.attributes = if attr_map.is_empty() { None } else { Some(attr_map) };
+                    meta.attributes = if attr_map.is_empty() {
+                        None
+                    } else {
+                        Some(attr_map)
+                    };
                 }
 
                 if let Some(tags) = payload.data.get("Tags").and_then(|v| v.as_array()) {
@@ -349,7 +401,11 @@ fn handle_incoming_payload(
                             tag_list.push(tag_str.to_string());
                         }
                     }
-                    meta.tags = if tag_list.is_empty() { None } else { Some(tag_list) };
+                    meta.tags = if tag_list.is_empty() {
+                        None
+                    } else {
+                        Some(tag_list)
+                    };
                 }
 
                 meta.save_atomic(&meta_path)?;

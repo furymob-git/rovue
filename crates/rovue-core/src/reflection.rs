@@ -90,7 +90,10 @@ pub fn parse_variant_debug_to_json_with_enum(
     let s = format!("{:?}", var);
 
     // Bool(true/false)
-    if let Some(inner) = s.strip_prefix("Bool(").and_then(|str| str.strip_suffix(')')) {
+    if let Some(inner) = s
+        .strip_prefix("Bool(")
+        .and_then(|str| str.strip_suffix(')'))
+    {
         return Value::Bool(inner.trim() == "true");
     }
 
@@ -115,7 +118,10 @@ pub fn parse_variant_debug_to_json_with_enum(
     }
 
     // String("...")
-    if let Some(inner) = s.strip_prefix("String(\"").and_then(|str| str.strip_suffix("\")")) {
+    if let Some(inner) = s
+        .strip_prefix("String(\"")
+        .and_then(|str| str.strip_suffix("\")"))
+    {
         return Value::String(inner.to_string());
     }
 
@@ -170,7 +176,10 @@ pub fn parse_variant_debug_to_json_with_enum(
     if s.starts_with("Rect(") {
         let floats = extract_floats(&s);
         if floats.len() >= 4 {
-            return Value::String(format!("{}, {}, {}, {}", floats[0], floats[1], floats[2], floats[3]));
+            return Value::String(format!(
+                "{}, {}, {}, {}",
+                floats[0], floats[1], floats[2], floats[3]
+            ));
         }
     }
 
@@ -185,7 +194,13 @@ pub fn parse_variant_debug_to_json_with_enum(
     // CFrame(...)
     if s.starts_with("CFrame(") {
         let floats = extract_floats(&s);
-        return Value::String(floats.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(", "));
+        return Value::String(
+            floats
+                .iter()
+                .map(|f| f.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     }
 
     // Enum(Enum { value: N }) -> resolve to enum item name if possible
@@ -197,7 +212,9 @@ pub fn parse_variant_debug_to_json_with_enum(
             if let Some(e_name) = enum_name {
                 if let Ok(db) = get_database() {
                     if let Some(enum_desc) = db.enums.get(e_name) {
-                        if let Some((item_name, _)) = enum_desc.items.iter().find(|(_, &v)| v == enum_val) {
+                        if let Some((item_name, _)) =
+                            enum_desc.items.iter().find(|(_, &v)| v == enum_val)
+                        {
                             return Value::String(item_name.to_string());
                         }
                     }
@@ -210,11 +227,15 @@ pub fn parse_variant_debug_to_json_with_enum(
     // Font(Font { family: "...", weight: W, style: S, ... })
     if s.starts_with("Font(") {
         let family = extract_quoted(&s, "family").unwrap_or_default();
-        let weight = s.split("weight: ").nth(1)
+        let weight = s
+            .split("weight: ")
+            .nth(1)
             .and_then(|s| s.split(',').next())
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "Regular".to_string());
-        let style = s.split("style: ").nth(1)
+        let style = s
+            .split("style: ")
+            .nth(1)
             .and_then(|s| s.split(',').next().or_else(|| s.split('}').next()))
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "Normal".to_string());
@@ -222,7 +243,10 @@ pub fn parse_variant_debug_to_json_with_enum(
     }
 
     // BrickColor(N)
-    if let Some(inner) = s.strip_prefix("BrickColor(").and_then(|str| str.strip_suffix(')')) {
+    if let Some(inner) = s
+        .strip_prefix("BrickColor(")
+        .and_then(|str| str.strip_suffix(')'))
+    {
         if let Ok(n) = inner.trim().parse::<u32>() {
             return Value::Number(n.into());
         }
@@ -241,7 +265,9 @@ mod api_categories {
 impl ReflectionEngine {
     pub fn is_valid_class_name(class_name: &str) -> bool {
         if let Ok(db) = get_database() {
-            db.classes.keys().any(|c| c.eq_ignore_ascii_case(class_name))
+            db.classes
+                .keys()
+                .any(|c| c.eq_ignore_ascii_case(class_name))
         } else {
             true
         }
@@ -252,7 +278,11 @@ impl ReflectionEngine {
         force: bool,
     ) -> crate::Result<String> {
         if let Ok(db) = get_database() {
-            if let Some((canonical, _)) = db.classes.iter().find(|(c, _)| c.eq_ignore_ascii_case(class_name)) {
+            if let Some((canonical, _)) = db
+                .classes
+                .iter()
+                .find(|(c, _)| c.eq_ignore_ascii_case(class_name))
+            {
                 return Ok(canonical.to_string());
             }
         }
@@ -269,10 +299,10 @@ impl ReflectionEngine {
             let mut current_class = Some(class_name);
             while let Some(c_name) = current_class {
                 if let Some(class_descriptor) = db.classes.get(c_name) {
-                    for (prop_name, _) in &class_descriptor.properties {
+                    for prop_name in class_descriptor.properties.keys() {
                         valid_props.insert(prop_name.to_string());
                     }
-                    current_class = class_descriptor.superclass.as_deref();
+                    current_class = class_descriptor.superclass;
                 } else {
                     break;
                 }
@@ -320,7 +350,7 @@ impl ReflectionEngine {
                             return Some(clean_type_name(&prop_descriptor.data_type));
                         }
                     }
-                    current_class = class_descriptor.superclass.as_deref();
+                    current_class = class_descriptor.superclass;
                 } else {
                     break;
                 }
@@ -351,7 +381,7 @@ impl ReflectionEngine {
                         enum_name_opt.as_deref(),
                     );
                 }
-                current_class_name = class_descriptor.superclass.as_deref();
+                current_class_name = class_descriptor.superclass;
             } else {
                 break;
             }
@@ -361,7 +391,9 @@ impl ReflectionEngine {
         match &prop_descriptor.data_type {
             rbx_reflection::DataType::Value(ptype) => match format!("{:?}", ptype).as_str() {
                 "Bool" => Value::Bool(false),
-                "Float32" | "Float64" | "Double" => Value::Number(serde_json::Number::from_f64(0.0).unwrap()),
+                "Float32" | "Float64" | "Double" => {
+                    Value::Number(serde_json::Number::from_f64(0.0).unwrap())
+                }
                 "Int32" | "Int64" => Value::Number(0.into()),
                 "String" | "Content" | "ProtectedString" => Value::String("".to_string()),
                 "Color3" | "Color3uint8" => Value::String("255, 255, 255".to_string()),
@@ -371,12 +403,19 @@ impl ReflectionEngine {
                 "UDim2" => Value::String("{0, 0}, {0, 0}".to_string()),
                 "CFrame" => Value::String("0, 0, 0, 0, 0, 0".to_string()),
                 "Rect" => Value::String("0, 0, 0, 0".to_string()),
-                "Font" => Value::String("rbxasset://fonts/families/Legacy.json, Regular, Normal".to_string()),
+                "Font" => Value::String(
+                    "rbxasset://fonts/families/Legacy.json, Regular, Normal".to_string(),
+                ),
                 _ => Value::String("".to_string()),
             },
             rbx_reflection::DataType::Enum(enum_name) => {
                 if let Some(enum_desc) = db.enums.get(&**enum_name) {
-                    if let Some((item_name, _)) = enum_desc.items.iter().find(|(_, &val)| val == 0).or_else(|| enum_desc.items.iter().next()) {
+                    if let Some((item_name, _)) = enum_desc
+                        .items
+                        .iter()
+                        .find(|(_, &val)| val == 0)
+                        .or_else(|| enum_desc.items.iter().next())
+                    {
                         return Value::String(item_name.to_string());
                     }
                 }
@@ -391,7 +430,9 @@ impl ReflectionEngine {
         prop_name: &str,
         val: &serde_yaml::Value,
     ) -> Option<rbx_dom_weak::types::Variant> {
-        use rbx_dom_weak::types::{Color3, Color3uint8, Enum, UDim, UDim2, Variant, Vector2, Vector3};
+        use rbx_dom_weak::types::{
+            Color3, Color3uint8, Enum, UDim, UDim2, Variant, Vector2, Vector3,
+        };
         use rbx_reflection::DataType;
 
         if let Ok(db) = get_database() {
@@ -405,7 +446,9 @@ impl ReflectionEngine {
                                     "Float32" => {
                                         let num = match val {
                                             serde_yaml::Value::Number(n) => n.as_f64()? as f32,
-                                            serde_yaml::Value::String(s) => s.parse::<f32>().ok()?,
+                                            serde_yaml::Value::String(s) => {
+                                                s.parse::<f32>().ok()?
+                                            }
                                             _ => return None,
                                         };
                                         return Some(Variant::Float32(num));
@@ -413,7 +456,9 @@ impl ReflectionEngine {
                                     "Float64" => {
                                         let num = match val {
                                             serde_yaml::Value::Number(n) => n.as_f64()?,
-                                            serde_yaml::Value::String(s) => s.parse::<f64>().ok()?,
+                                            serde_yaml::Value::String(s) => {
+                                                s.parse::<f64>().ok()?
+                                            }
                                             _ => return None,
                                         };
                                         return Some(Variant::Float64(num));
@@ -421,7 +466,9 @@ impl ReflectionEngine {
                                     "Int32" => {
                                         let num = match val {
                                             serde_yaml::Value::Number(n) => n.as_i64()? as i32,
-                                            serde_yaml::Value::String(s) => s.parse::<i32>().ok()?,
+                                            serde_yaml::Value::String(s) => {
+                                                s.parse::<i32>().ok()?
+                                            }
                                             _ => return None,
                                         };
                                         return Some(Variant::Int32(num));
@@ -429,7 +476,9 @@ impl ReflectionEngine {
                                     "Int64" => {
                                         let num = match val {
                                             serde_yaml::Value::Number(n) => n.as_i64()?,
-                                            serde_yaml::Value::String(s) => s.parse::<i64>().ok()?,
+                                            serde_yaml::Value::String(s) => {
+                                                s.parse::<i64>().ok()?
+                                            }
                                             _ => return None,
                                         };
                                         return Some(Variant::Int64(num));
@@ -437,7 +486,9 @@ impl ReflectionEngine {
                                     "Bool" => {
                                         let b = match val {
                                             serde_yaml::Value::Bool(b) => *b,
-                                            serde_yaml::Value::String(s) => s.eq_ignore_ascii_case("true") || s == "1",
+                                            serde_yaml::Value::String(s) => {
+                                                s.eq_ignore_ascii_case("true") || s == "1"
+                                            }
                                             _ => return None,
                                         };
                                         return Some(Variant::Bool(b));
@@ -452,33 +503,44 @@ impl ReflectionEngine {
                                     "Color3" => {
                                         if let serde_yaml::Value::String(s) = val {
                                             if let Ok(c) = parse_color3_components(s) {
-                                                return Some(Variant::Color3(Color3::new(c.0, c.1, c.2)));
+                                                return Some(Variant::Color3(Color3::new(
+                                                    c.0, c.1, c.2,
+                                                )));
                                             }
                                         }
                                     }
                                     "Color3uint8" => {
                                         if let serde_yaml::Value::String(s) = val {
                                             if let Ok(c) = parse_color3_bytes(s) {
-                                                return Some(Variant::Color3uint8(Color3uint8::new(c.0, c.1, c.2)));
+                                                return Some(Variant::Color3uint8(
+                                                    Color3uint8::new(c.0, c.1, c.2),
+                                                ));
                                             }
                                         }
                                     }
                                     "Vector2" => {
                                         let nums = parse_number_seq(val)?;
                                         if nums.len() == 2 {
-                                            return Some(Variant::Vector2(Vector2::new(nums[0], nums[1])));
+                                            return Some(Variant::Vector2(Vector2::new(
+                                                nums[0], nums[1],
+                                            )));
                                         }
                                     }
                                     "Vector3" => {
                                         let nums = parse_number_seq(val)?;
                                         if nums.len() == 3 {
-                                            return Some(Variant::Vector3(Vector3::new(nums[0], nums[1], nums[2])));
+                                            return Some(Variant::Vector3(Vector3::new(
+                                                nums[0], nums[1], nums[2],
+                                            )));
                                         }
                                     }
                                     "UDim" => {
                                         let nums = parse_number_seq(val)?;
                                         if nums.len() == 2 {
-                                            return Some(Variant::UDim(UDim::new(nums[0], nums[1] as i32)));
+                                            return Some(Variant::UDim(UDim::new(
+                                                nums[0],
+                                                nums[1] as i32,
+                                            )));
                                         }
                                     }
                                     "UDim2" => {
@@ -498,7 +560,9 @@ impl ReflectionEngine {
                                             serde_yaml::Value::String(s) => s.as_str(),
                                             serde_yaml::Value::Number(n) => {
                                                 if let Some(u) = n.as_u64() {
-                                                    return Some(Variant::Enum(Enum::from_u32(u as u32)));
+                                                    return Some(Variant::Enum(Enum::from_u32(
+                                                        u as u32,
+                                                    )));
                                                 } else {
                                                     ""
                                                 }
@@ -506,8 +570,11 @@ impl ReflectionEngine {
                                             _ => "",
                                         };
                                         if !str_val.is_empty() {
-                                            if let Some(&numeric_val) = enum_desc.items.get(str_val) {
-                                                return Some(Variant::Enum(Enum::from_u32(numeric_val as u32)));
+                                            if let Some(&numeric_val) = enum_desc.items.get(str_val)
+                                            {
+                                                return Some(Variant::Enum(Enum::from_u32(
+                                                    numeric_val,
+                                                )));
                                             }
                                         }
                                     }
@@ -516,7 +583,7 @@ impl ReflectionEngine {
                             }
                         }
                     }
-                    current_class = class_descriptor.superclass.as_deref();
+                    current_class = class_descriptor.superclass;
                 } else {
                     break;
                 }
@@ -578,10 +645,11 @@ impl ReflectionEngine {
 
                         let is_filtered_name = FILTERED_PROPERTIES.contains(&key_str);
 
-                        let is_hidden_or_internal = prop_descriptor.tags.contains(&PropertyTag::Hidden)
-                            || prop_descriptor.tags.contains(&PropertyTag::NotBrowsable)
-                            || prop_descriptor.tags.contains(&PropertyTag::Deprecated)
-                            || is_filtered_name;
+                        let is_hidden_or_internal =
+                            prop_descriptor.tags.contains(&PropertyTag::Hidden)
+                                || prop_descriptor.tags.contains(&PropertyTag::NotBrowsable)
+                                || prop_descriptor.tags.contains(&PropertyTag::Deprecated)
+                                || is_filtered_name;
 
                         if !all && is_hidden_or_internal {
                             continue;
@@ -611,7 +679,12 @@ impl ReflectionEngine {
                         } else if key_str == "Source" && auto_source.is_some() {
                             Value::String(auto_source.clone().unwrap())
                         } else {
-                            Self::resolve_dynamic_default_value(class_name, key_str, prop_descriptor, db)
+                            Self::resolve_dynamic_default_value(
+                                class_name,
+                                key_str,
+                                prop_descriptor,
+                                db,
+                            )
                         };
 
                         let prop_info = json!({
@@ -626,7 +699,7 @@ impl ReflectionEngine {
                         properties_map.insert(key_str.to_string(), prop_info);
                     }
 
-                    current_class_name = class_descriptor.superclass.as_deref();
+                    current_class_name = class_descriptor.superclass;
                 } else {
                     break;
                 }
@@ -658,19 +731,16 @@ impl ReflectionEngine {
     }
 }
 
-pub fn yaml_value_to_variant_fallback(val: &serde_yaml::Value) -> Option<rbx_dom_weak::types::Variant> {
+pub fn yaml_value_to_variant_fallback(
+    val: &serde_yaml::Value,
+) -> Option<rbx_dom_weak::types::Variant> {
     use rbx_dom_weak::types::Variant;
     match val {
         serde_yaml::Value::Bool(b) => Some(Variant::Bool(*b)),
-        serde_yaml::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Some(Variant::Int64(i))
-            } else if let Some(f) = n.as_f64() {
-                Some(Variant::Float64(f))
-            } else {
-                None
-            }
-        }
+        serde_yaml::Value::Number(n) => n
+            .as_i64()
+            .map(Variant::Int64)
+            .or_else(|| n.as_f64().map(Variant::Float64)),
         serde_yaml::Value::String(s) => Some(Variant::String(s.clone())),
         serde_yaml::Value::Sequence(seq) => {
             let float_vec: Vec<f32> = seq

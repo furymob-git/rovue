@@ -4,11 +4,7 @@ use rovue_core::yaml::MetaFile;
 use serde_json::json;
 use std::path::PathBuf;
 
-pub fn execute(
-    path: PathBuf,
-    properties: Vec<String>,
-    json_mode: bool,
-) -> Result<()> {
+pub fn execute(path: PathBuf, properties: Vec<String>, json_mode: bool) -> Result<()> {
     let meta_path = path.join("meta.yaml");
     if !meta_path.exists() {
         if json_mode {
@@ -17,7 +13,11 @@ pub fn execute(
                 json!({ "status": "error", "message": "meta.yaml not found" })
             );
         } else {
-            eprintln!("{} meta.yaml not found at {}", "Error:".red().bold(), path.display());
+            eprintln!(
+                "{} meta.yaml not found at {}",
+                "Error:".red().bold(),
+                path.display()
+            );
         }
         return Ok(());
     }

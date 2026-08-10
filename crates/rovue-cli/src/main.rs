@@ -44,7 +44,11 @@ pub enum Commands {
         #[arg(short, long, help = "Directory to watch (default: src)")]
         watch_dir: Option<PathBuf>,
 
-        #[arg(short, long, help = "Override sync direction mode (bidirectional, toStudio, toDisk, manual)")]
+        #[arg(
+            short,
+            long,
+            help = "Override sync direction mode (bidirectional, toStudio, toDisk, manual)"
+        )]
         mode: Option<SyncMode>,
 
         #[arg(long, help = "Disable automatic sourcemap generation")]
@@ -68,7 +72,10 @@ pub enum Commands {
         #[arg(short, long, help = "Target output format (place, model)")]
         target: Option<String>,
 
-        #[arg(long, help = "Export in XML format (.rbxlx / .rbxmx) instead of binary")]
+        #[arg(
+            long,
+            help = "Export in XML format (.rbxlx / .rbxmx) instead of binary"
+        )]
         xml: bool,
 
         #[arg(short, long, help = "Minify output Luau code")]
@@ -80,13 +87,21 @@ pub enum Commands {
         #[arg(help = "Output sourcemap file path")]
         file: Option<PathBuf>,
 
-        #[arg(short = 'o', long = "output", help = "Output sourcemap path (default: sourcemap.json)")]
+        #[arg(
+            short = 'o',
+            long = "output",
+            help = "Output sourcemap path (default: sourcemap.json)"
+        )]
         output: Option<PathBuf>,
 
         #[arg(short, long, help = "Source directory path (default: src)")]
         path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Watch for changes and update sourcemap continuously")]
+        #[arg(
+            short,
+            long,
+            help = "Watch for changes and update sourcemap continuously"
+        )]
         watch: bool,
 
         #[arg(long, help = "Pretty print JSON output (default: minified)")]
@@ -101,16 +116,31 @@ pub enum Commands {
         #[arg(help = "Roblox ClassName (e.g. Script, Folder, Part)")]
         class_name: String,
 
-        #[arg(allow_hyphen_values = true, help = "Target directory path or parent folder path")]
+        #[arg(
+            allow_hyphen_values = true,
+            help = "Target directory path or parent folder path"
+        )]
         path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Code template type (default, module, server, client)")]
+        #[arg(
+            short,
+            long,
+            help = "Code template type (default, module, server, client)"
+        )]
         template: Option<String>,
 
-        #[arg(short, long, help = "Force creation even if ClassName is not in reflection database")]
+        #[arg(
+            short,
+            long,
+            help = "Force creation even if ClassName is not in reflection database"
+        )]
         force: bool,
 
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Initial properties (e.g. --Name YAY --Parent src --Source code)")]
+        #[arg(
+            allow_hyphen_values = true,
+            trailing_var_arg = true,
+            help = "Initial properties (e.g. --Name YAY --Parent src --Source code)"
+        )]
         props: Vec<String>,
     },
 
@@ -164,7 +194,11 @@ pub enum Commands {
         #[arg(short, long, help = "Include hidden dotfiles")]
         all: bool,
 
-        #[arg(short = 'c', long, help = "Show Roblox ClassName next to instance names")]
+        #[arg(
+            short = 'c',
+            long,
+            help = "Show Roblox ClassName next to instance names"
+        )]
         show_class: bool,
     },
 
@@ -176,7 +210,11 @@ pub enum Commands {
         #[arg(short, long, help = "Limit directory recursion depth")]
         depth: Option<usize>,
 
-        #[arg(short = 'c', long, help = "Show Roblox ClassName next to instance names")]
+        #[arg(
+            short = 'c',
+            long,
+            help = "Show Roblox ClassName next to instance names"
+        )]
         show_class: bool,
     },
 
@@ -188,13 +226,21 @@ pub enum Commands {
         #[arg(short, long, help = "Load properties from external YAML file")]
         file: Option<PathBuf>,
 
-        #[arg(short, long, help = "Force setting property even if not present in reflection database")]
+        #[arg(
+            short,
+            long,
+            help = "Force setting property even if not present in reflection database"
+        )]
         force: bool,
 
         #[arg(long, help = "Write raw string without YAML parsing")]
         raw: bool,
 
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Properties to set (e.g. --Name YAY or --RunContext Server)")]
+        #[arg(
+            allow_hyphen_values = true,
+            trailing_var_arg = true,
+            help = "Properties to set (e.g. --Name YAY or --RunContext Server)"
+        )]
         props: Vec<String>,
     },
 
@@ -203,7 +249,11 @@ pub enum Commands {
         #[arg(help = "Target instance path")]
         path: PathBuf,
 
-        #[arg(short, long, help = "Display complete reflection schema with edited flags")]
+        #[arg(
+            short,
+            long,
+            help = "Display complete reflection schema with edited flags"
+        )]
         schema: bool,
 
         #[arg(short, long, help = "Display complete meta.yaml including metadata")]
@@ -212,7 +262,11 @@ pub enum Commands {
         #[arg(long, help = "Output as YAML format")]
         yaml: bool,
 
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true, help = "Properties to query (e.g. --RunContext or Context)")]
+        #[arg(
+            allow_hyphen_values = true,
+            trailing_var_arg = true,
+            help = "Properties to query (e.g. --RunContext or Context)"
+        )]
         extra_args: Vec<String>,
     },
 
@@ -307,7 +361,9 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             pretty,
             non_strict,
         } => {
-            let out_path = output.or(file).unwrap_or_else(|| PathBuf::from("sourcemap.json"));
+            let out_path = output
+                .or(file)
+                .unwrap_or_else(|| PathBuf::from("sourcemap.json"));
             commands::sourcemap::execute(out_path, path, watch, pretty, non_strict, json)?;
         }
 
@@ -334,7 +390,11 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 }
                 if arg.contains('=') {
                     let mut parts = arg.splitn(2, '=');
-                    let k = parts.next().unwrap_or("").trim_start_matches('-').to_string();
+                    let k = parts
+                        .next()
+                        .unwrap_or("")
+                        .trim_start_matches('-')
+                        .to_string();
                     let v = parts.next().unwrap_or("").to_string();
                     if !k.is_empty() {
                         if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
@@ -345,7 +405,10 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                     }
                 } else if arg.starts_with('-') {
                     let k = arg.trim_start_matches('-').to_string();
-                    let v = if iter.peek().map_or(false, |next| !next.starts_with('-') && !next.contains('=')) {
+                    let v = if iter
+                        .peek()
+                        .is_some_and(|next| !next.starts_with('-') && !next.contains('='))
+                    {
                         iter.next().unwrap()
                     } else {
                         "true".to_string()
@@ -406,7 +469,11 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 }
                 if arg.contains('=') {
                     let mut parts = arg.splitn(2, '=');
-                    let k = parts.next().unwrap_or("").trim_start_matches('-').to_string();
+                    let k = parts
+                        .next()
+                        .unwrap_or("")
+                        .trim_start_matches('-')
+                        .to_string();
                     let v = parts.next().unwrap_or("").to_string();
                     if !k.is_empty() {
                         if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
@@ -417,7 +484,10 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                     }
                 } else if arg.starts_with('-') {
                     let k = arg.trim_start_matches('-').to_string();
-                    let v = if iter.peek().map_or(false, |next| !next.starts_with('-') && !next.contains('=')) {
+                    let v = if iter
+                        .peek()
+                        .is_some_and(|next| !next.starts_with('-') && !next.contains('='))
+                    {
                         iter.next().unwrap()
                     } else {
                         "true".to_string()

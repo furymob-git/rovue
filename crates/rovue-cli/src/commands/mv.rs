@@ -4,12 +4,7 @@ use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 
-pub fn execute(
-    src: PathBuf,
-    dst: PathBuf,
-    force: bool,
-    json_mode: bool,
-) -> Result<()> {
+pub fn execute(src: PathBuf, dst: PathBuf, force: bool, json_mode: bool) -> Result<()> {
     if !src.exists() {
         if json_mode {
             println!(

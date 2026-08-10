@@ -38,15 +38,21 @@ impl CoreWatcher {
             match rx.recv() {
                 Ok(Ok(event)) => {
                     for path in event.paths {
-                        let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                        let filename = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
 
                         // Ignore all hidden files and atomic temporary files (e.g. .tmp_*, .git, .DS_Store)
                         if filename.starts_with('.') {
                             continue;
                         }
 
-                        let is_relevant_file = filename == "meta.yaml" || filename == "init.luau" || filename == "rovue.yaml";
-                        let is_remove = matches!(event.kind, EventKind::Remove(_)) || !path.exists();
+                        let is_relevant_file = filename == "meta.yaml"
+                            || filename == "init.luau"
+                            || filename == "rovue.yaml";
+                        let is_remove =
+                            matches!(event.kind, EventKind::Remove(_)) || !path.exists();
 
                         let change_event = if is_remove {
                             Some(FileChangeEvent::Removed(path.clone()))

@@ -14,6 +14,12 @@ pub struct SyncEngine {
     echo_suppression: Arc<Mutex<HashMap<PathBuf, Instant>>>,
 }
 
+impl Default for SyncEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SyncEngine {
     pub fn new() -> Self {
         Self {
@@ -45,13 +51,10 @@ impl SyncEngine {
 
     pub fn normalize_path_str(p: &Path) -> String {
         let s = p.display().to_string().replace('\\', "/");
-        let s = if s.starts_with("//?/") {
-            s[4..].to_string()
-        } else if s.starts_with("\\\\?\\") {
-            s[4..].to_string()
-        } else {
-            s
-        };
+        let s = s
+            .strip_prefix("//?/")
+            .or_else(|| s.strip_prefix("\\\\?\\"))
+            .unwrap_or(&s);
         s.trim_matches('/').to_string()
     }
 
@@ -65,9 +68,14 @@ impl SyncEngine {
         let rel_clean_str = if dir_norm == watch_norm {
             "".to_string()
         } else if dir_norm.starts_with(&format!("{}/", watch_norm)) {
-            dir_norm.strip_prefix(&format!("{}/", watch_norm)).unwrap_or("").to_string()
+            dir_norm
+                .strip_prefix(&format!("{}/", watch_norm))
+                .unwrap_or("")
+                .to_string()
         } else if dir_norm.starts_with(&format!("{}/", current_norm)) {
-            let sub = dir_norm.strip_prefix(&format!("{}/", current_norm)).unwrap_or("");
+            let sub = dir_norm
+                .strip_prefix(&format!("{}/", current_norm))
+                .unwrap_or("");
             sub.strip_prefix("src/").unwrap_or(sub).to_string()
         } else {
             dir_norm.clone()
@@ -87,8 +95,13 @@ impl SyncEngine {
                 } else {
                     return format!("{}/{}", target, rel_clean);
                 }
-            } else if rel_clean == rule_src_clean || rel_clean.starts_with(&format!("{}/", rule_src_clean)) {
-                let sub = rel_clean.strip_prefix(rule_src_clean).unwrap_or(rel_clean).trim_matches('/');
+            } else if rel_clean == rule_src_clean
+                || rel_clean.starts_with(&format!("{}/", rule_src_clean))
+            {
+                let sub = rel_clean
+                    .strip_prefix(rule_src_clean)
+                    .unwrap_or(rel_clean)
+                    .trim_matches('/');
                 if sub.is_empty() {
                     return target;
                 } else {
@@ -104,7 +117,11 @@ impl SyncEngine {
         }
     }
 
-    pub fn map_roblox_to_disk(roblox_path: &str, watch_dir: &Path, config: &RovueConfig) -> PathBuf {
+    pub fn map_roblox_to_disk(
+        roblox_path: &str,
+        watch_dir: &Path,
+        config: &RovueConfig,
+    ) -> PathBuf {
         let watch_abs = fs::canonicalize(watch_dir).unwrap_or_else(|_| watch_dir.to_path_buf());
 
         let norm_full = roblox_path.replace('.', "/");
@@ -126,7 +143,9 @@ impl SyncEngine {
             if norm_clean == target_clean {
                 return watch_abs.clone();
             } else if norm_clean.starts_with(&format!("{}/", target_clean)) {
-                let sub = norm_clean.strip_prefix(&format!("{}/", target_clean)).unwrap_or("");
+                let sub = norm_clean
+                    .strip_prefix(&format!("{}/", target_clean))
+                    .unwrap_or("");
                 return watch_abs.join(sub);
             }
         }
@@ -149,7 +168,10 @@ impl SyncEngine {
             return Ok(None);
         }
 
-        let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let roblox_path = Self::map_path_to_roblox(parent, base_dir, config);
 
@@ -194,7 +216,10 @@ impl SyncEngine {
             return Ok(None);
         }
 
-        let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
 
         if filename == "init.luau" {
             let parent = path.parent().unwrap_or_else(|| Path::new("."));
