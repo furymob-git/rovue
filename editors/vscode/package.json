@@ -22,7 +22,6 @@
   "main": "./dist/extension.js",
   "files": [
     "dist/**",
-    "bin/**",
     "resources/**",
     "package.json"
   ],
@@ -93,12 +92,14 @@
         {
           "id": "rovueExplorer",
           "name": "Explorer",
+          "icon": "resources/rovue.svg",
           "contextualTitle": "Rovue Explorer",
           "when": "rovue.active"
         },
         {
           "id": "rovuePropertyEditor",
           "name": "Properties",
+          "icon": "resources/rovue.svg",
           "type": "webview",
           "when": "rovue.active"
         }
@@ -145,7 +146,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "check": "tsc --noEmit -p ./",
-    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js"
+    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js && node tests/color.js"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

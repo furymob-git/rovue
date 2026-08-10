@@ -90,26 +90,11 @@ jobs:
 
   package-vscode:
     name: Build VS Code extension
-    needs: build-cli
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Download Windows CLI
-        uses: actions/download-artifact@v4
-        with:
-          name: cli-rovue-windows-x64.zip
-          path: cli-package
-
-      - name: Prepare VS Code extension
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p editors/vscode/bin
-          unzip -q cli-package/rovue-windows-x64.zip -d cli-package/extracted
-          cp cli-package/extracted/rovue.exe editors/vscode/bin/rovue.exe
 
       - name: Synchronize VS Code version with release tag
         working-directory: editors/vscode
@@ -159,13 +144,13 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           npx --yes @vscode/vsce package --no-dependencies \
-            --out "../../rovue-vscode-windows-x64-${version}.vsix"
+            --out "../../rovue-vscode-${version}.vsix"
 
       - name: Upload VS Code extension
         uses: actions/upload-artifact@v4
         with:
-          name: editor-vscode-windows-x64
-          path: rovue-vscode-windows-x64-*.vsix
+          name: editor-vscode
+          path: rovue-vscode-*.vsix
           if-no-files-found: error
           retention-days: 14
 
@@ -228,7 +213,7 @@ jobs:
       - name: Download VS Code extension
         uses: actions/download-artifact@v4
         with:
-          name: editor-vscode-windows-x64
+          name: editor-vscode
           path: release-assets
 
       - name: Create GitHub Release

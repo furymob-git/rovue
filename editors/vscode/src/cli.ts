@@ -2,7 +2,6 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import * as vscode from 'vscode';
 
 export interface CliErrorPayload {
   status?: string;
@@ -74,7 +73,7 @@ export class RovueCli {
     if (located) return located;
 
     throw new Error(
-      'Could not find Rovue. Build it with `cargo build --release --package rovue-cli`, add it to PATH, or configure rovue.executablePath.'
+      'Could not find Rovue. Install the CLI separately, add `rovue` to PATH, or configure rovue.executablePath. For development, build it with `cargo build --release --package rovue-cli`.'
     );
   }
 
@@ -82,15 +81,11 @@ export class RovueCli {
     const executableName = process.platform === 'win32' ? 'rovue.exe' : 'rovue';
     const home = os.homedir();
     const workspace = this.options.cwd;
-    const extensionRoot = vscode.extensions.getExtension('furymob-git.rovue-vscode')?.extensionPath;
-    const bundledRoot = extensionRoot || path.resolve(__dirname, '..');
-
     return [
       path.join(workspace, 'bin', executableName),
       path.join(workspace, 'target', 'release', executableName),
       path.join(workspace, 'target', 'debug', executableName),
-      path.join(home, '.cargo', 'bin', executableName),
-      path.join(bundledRoot, 'bin', executableName)
+      path.join(home, '.cargo', 'bin', executableName)
     ];
   }
 

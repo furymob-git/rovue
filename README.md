@@ -230,7 +230,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset and editor integrations are generated during the release workflow from their tracked source projects, so no prebuilt release artifacts are committed. Current release assets include the platform CLI archives, `rovue-roblox-plugin.rbxm`, and `rovue-vscode-windows-x64-<version>.vsix`. Future editor integrations should add their own `package-<editor>` job and publish a separate editor-specific asset.
+A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset and editor integrations are generated during the release workflow from their tracked source projects, so no prebuilt release artifacts are committed. Current release assets include the platform CLI archives, `rovue-roblox-plugin.rbxm`, and the universal `rovue-vscode-<version>.vsix`. The VS Code extension does not embed the CLI; install `rovue` separately and add it to `PATH`, or configure `rovue.executablePath`. Future editor integrations should add their own `package-<editor>` job and publish a separate editor-specific asset.
 
 ## <img src="assets/icons/flag.svg" width="28" height="28" align="top" /> Project status
 
