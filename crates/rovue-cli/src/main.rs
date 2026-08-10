@@ -9,7 +9,7 @@ mod commands;
 #[derive(Parser, Debug)]
 #[command(
     name = "rovue",
-    author = "ELICRAFT",
+    author = "furymob-git",
     version = "0.1.0",
     disable_version_flag = true,
     about = "Rovue - High-Performance Two-Way Roblox Engine CLI",
@@ -27,7 +27,7 @@ pub struct Cli {
         action = clap::ArgAction::Version,
         help = "Print version"
     )]
-    pub version: bool,
+    pub version: (),
 
     #[command(subcommand)]
     pub command: Commands,

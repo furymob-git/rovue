@@ -41,7 +41,12 @@ The executable is generated at `target/release/rovue` or `target/release/rovue.e
 
 ### 2. Import the Studio plugin
 
-Import [`plugin/Rovue.rbxm`](plugin/Rovue.rbxm) into Roblox Studio as a local plugin.
+Build the plugin from `plugin/src`, then import the generated `.rbxm` file into Roblox Studio as a local plugin:
+
+```bash
+rovue build --path plugin/src --output build/rovue-roblox-plugin.rbxm --target model
+```
+
 The plugin connects to `ws://127.0.0.1:7683` by default.
 
 ### 3. Create and serve a project
@@ -215,8 +220,8 @@ The CI workflow runs on pushes and pull requests targeting `main` or `master` an
 - workspace tests.
 
 Tagged builds (`v*`) compile the CLI for Windows x64, Linux x64, macOS Intel, and macOS ARM.
-The workflow packages each binary with the MIT license and this README, then creates a GitHub Release
-with the precompiled [`plugin/Rovue.rbxm`](plugin/Rovue.rbxm) attached as a separate asset.
+The workflow packages each binary with the MIT license and this README, builds the Studio plugin from
+`plugin/src` using the freshly compiled Linux CLI, and publishes it as `rovue-roblox-plugin.rbxm`.
 
 To publish a release, create and push a version tag:
 
@@ -225,8 +230,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin is currently shipped as
-the versioned precompiled file; it is not generated automatically by the CLI yet.
+A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset is generated during the
+release workflow from the tracked `plugin/src` project, so no prebuilt `.rbxm` file is committed.
 
 ## <img src="assets/icons/flag.svg" width="28" height="28" align="top" /> Project status
 

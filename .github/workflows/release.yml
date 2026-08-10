@@ -89,18 +89,36 @@ jobs:
           retention-days: 14
 
   package-plugin:
-    name: Package Roblox plugin
+    name: Build Roblox plugin
+    needs: build-cli
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Upload prebuilt plugin
+      - name: Download Linux CLI
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-rovue-linux-x64.tar.gz
+          path: cli-package
+
+      - name: Build plugin release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xzf cli-package/rovue-linux-x64.tar.gz -C cli-package
+          chmod +x cli-package/rovue
+          cli-package/rovue build \
+            --path plugin/src \
+            --output rovue-roblox-plugin.rbxm \
+            --target model
+
+      - name: Upload generated plugin
         uses: actions/upload-artifact@v4
         with:
-          name: rovue-roblox-plugin.rbxm
-          path: plugin/Rovue.rbxm
+          name: plugin-rovue-roblox-plugin
+          path: rovue-roblox-plugin.rbxm
           if-no-files-found: error
           retention-days: 14
 
@@ -122,7 +140,7 @@ jobs:
       - name: Download plugin
         uses: actions/download-artifact@v4
         with:
-          name: rovue-roblox-plugin.rbxm
+          name: plugin-rovue-roblox-plugin
           path: release-assets
 
       - name: Create GitHub Release
