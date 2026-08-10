@@ -11,12 +11,23 @@ mod commands;
     name = "rovue",
     author = "ELICRAFT",
     version = "0.1.0",
+    disable_version_flag = true,
     about = "Rovue - High-Performance Two-Way Roblox Engine CLI",
     long_about = "Rovue synchronizes, inspects, and manages Roblox engine files with strict reflection validation."
 )]
 pub struct Cli {
     #[arg(global = true, long, help = "Output response formatted as JSON")]
     pub json: bool,
+
+    #[arg(
+        global = true,
+        short = 'V',
+        short_alias = 'v',
+        long = "version",
+        action = clap::ArgAction::Version,
+        help = "Print version"
+    )]
+    pub version: bool,
 
     #[command(subcommand)]
     pub command: Commands,

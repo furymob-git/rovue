@@ -65,22 +65,25 @@ The default server configuration is:
 
 ## <img src="assets/icons/git-pull-request.svg" width="28" height="28" align="top" /> How it works
 
-```text
-┌─────────────────────┐       JSON / WebSocket       ┌──────────────────────┐
-│  Project filesystem │ ◄─────────────────────────► │   Roblox Studio      │
-│                     │                             │   Rovue Plugin       │
-│  meta.yaml          │       RovueServer           │                      │
-│  init.luau          │ ◄────── SyncEngine ───────► │   Network             │
-│  child instances    │       Reflection            │   SyncClient          │
-└─────────────────────┘                             └──────────────────────┘
-```
+Rovue keeps the filesystem and Roblox Studio synchronized through a small set of focused layers:
 
-The runtime is split into four layers:
+| Layer | Responsibility |
+|---|---|
+| **Project filesystem** | Folders, `meta.yaml`, and `init.luau` describe the Roblox instance tree in a readable format. |
+| **Rovue CLI** | Parses commands, starts the local server, formats metadata, and builds `.rbxl` / `.rbxm` files. |
+| **Core engine** | Watches files, parses YAML, resolves Roblox reflection data, converts property values, and routes project paths to Studio paths. |
+| **WebSocket transport** | Connects the local server to the Studio plugin, performs the handshake and initial sync, and carries updates in both directions. |
+| **Studio plugin** | Applies filesystem changes inside Studio, observes Studio changes, serializes them, and sends them back to the server. |
 
-- **CLI** — parses commands and starts the server.
-- **Core** — parses the instance tree, watches files, resolves Roblox properties, maps paths, and builds RBX DOM data.
-- **Transport** — sends `SyncPayload` messages, handles handshakes, and performs the initial disk-to-Studio sync.
-- **Studio plugin** — reconnects to the server, observes DataModel changes, serializes values, applies incoming updates, and cleans up listeners on unload.
+A typical change follows this flow:
+
+1. A file or Roblox instance changes on one side.
+2. The watcher or Studio listener turns that change into a sync event.
+3. The core engine resolves its path, class, properties, and direction rules.
+4. The WebSocket transport sends the update to the other side.
+5. Temporary locks and echo suppression prevent the same update from bouncing back indefinitely.
+
+This keeps the project readable on disk while allowing Studio to remain the live editing environment.
 
 ## <img src="assets/icons/package.svg" width="28" height="28" align="top" /> Project format
 
@@ -184,26 +187,6 @@ rovue build --path src --output build/Shared.rbxmx --target model --xml
 ```
 
 Most commands also support the global `--json` option for machine-readable output.
-
-## <img src="assets/icons/cpu.svg" width="28" height="28" align="top" /> Protocol at a glance
-
-Messages exchanged between the server and plugin use a common JSON envelope:
-
-```json
-{
-  "transactionId": "uuid",
-  "source": "ROVUE_SERVER",
-  "action": "UPDATE_SCRIPT",
-  "data": {
-    "path": "game/ReplicatedStorage/Shared/Utils",
-    "content": "print('hello')"
-  }
-}
-```
-
-The Rust protocol defines actions for handshakes, instance creation, property updates,
-script updates, removals, renames, logs, test results, push triggers, and acknowledgements.
-The plugin also sends client messages such as `CLIENT_HELLO`.
 
 ## <img src="assets/icons/wrench.svg" width="28" height="28" align="top" /> Development
 
