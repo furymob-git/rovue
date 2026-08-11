@@ -19,7 +19,7 @@ local StatusWidget = require(script.Parent.UI.StatusWidget)
 local DiffModal = require(script.Parent.UI.DiffModal)
 
 local toolbar = plugin:CreateToolbar("Rovue Sync")
-local button = toolbar:CreateButton("Toggle Sync", "Enable or disable real-time filesystem sync", "rbxassetid://6031097225")
+local button = toolbar:CreateButton("Toggle Sync", "Enable or disable real-time filesystem sync", "rbxassetid://133731501997225")
 
 local isConnected = false
 local networkClient = Network.new("ws://127.0.0.1:7683")
