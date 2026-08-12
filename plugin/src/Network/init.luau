@@ -11,6 +11,7 @@ local Trove = require(Packages.Trove)
 
 local Network = {}
 Network.__index = Network
+Network.PROTOCOL_VERSION = 1
 
 export type NetworkClient = {
 	url: string,
@@ -151,6 +152,7 @@ function Network:Send(action: string, data: any)
 	end
 
 	local payload = {
+		protocolVersion = Network.PROTOCOL_VERSION,
 		transactionId = HttpService:GenerateGUID(false),
 		source = "STUDIO",
 		action = action,

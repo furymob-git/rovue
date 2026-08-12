@@ -61,11 +61,14 @@ export function componentFileForDrag(hasInitScript: boolean): 'init.luau' | 'met
   return hasInitScript ? 'init.luau' : 'meta.yaml';
 }
 
-/** Parent picking cannot move an instance into itself or one of its descendants. */
+/** Parent picking cannot move an instance into itself, its descendants, or its current parent. */
 export function canMoveToParent(sourcePath: string, targetPath: string): boolean {
   const source = path.resolve(sourcePath);
   const target = path.resolve(targetPath);
-  return source !== target && !target.startsWith(`${source}${path.sep}`);
+  const relativeTarget = path.relative(source, target);
+  const isSourceOrDescendant = relativeTarget === ''
+    || (!relativeTarget.startsWith(`..${path.sep}`) && relativeTarget !== '..' && !path.isAbsolute(relativeTarget));
+  return !isSourceOrDescendant && path.dirname(source) !== target;
 }
 
 /**

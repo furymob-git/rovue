@@ -290,9 +290,30 @@ end
 
 function SyncClient.getStudioContainers(): { Instance }
 	local containers = {}
+	local seen = {}
+
+	-- Imported Rovue projects provide explicit sync targets. Prefer those targets
+	-- over a maintained service allowlist so custom scopes do not require code changes.
+	if #SyncClient.SyncRules > 0 then
+		for _, rule in ipairs(SyncClient.SyncRules) do
+			local targetPath = rule.target or rule.roblox
+			if targetPath then
+				local target = SyncClient.resolvePath(targetPath)
+				if target and not seen[target] then
+					seen[target] = true
+					table.insert(containers, target)
+				end
+			end
+		end
+		if #containers > 0 then
+			return containers
+		end
+	end
+
 	for _, serviceName in ipairs(DEFAULT_SERVICES) do
 		local service = game:GetService(serviceName) or game:FindFirstChild(serviceName)
-		if service then
+		if service and not seen[service] then
+			seen[service] = true
 			table.insert(containers, service)
 		end
 	end
@@ -509,6 +530,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 		local pathStr = data.path
 		local className = data.ClassName or "Folder"
 		local properties = data.Properties or data.properties or {}
+		local propertyTypes = data.PropertyTypes or data.propertyTypes or {}
 		local attributes = data.Attributes or data.attributes or {}
 		local tags = data.Tags or data.tags or {}
 
@@ -519,14 +541,16 @@ function SyncClient.handleIncomingPayload(payload: any)
 			for k, v in pairs(properties) do
 				if k ~= "ClassName" and k ~= "Name" and k ~= "Parent" then
 					pcall(function()
-						(instance :: any)[k] = v
+						local current = (instance :: any)[k]
+						(instance :: any)[k] = Serializer.deserializeValue(current, v, SyncClient.resolvePath, propertyTypes[k])
 					end)
 				end
 			end
 
 			for ak, av in pairs(attributes) do
 				pcall(function()
-					instance:SetAttribute(ak, av)
+					local current = instance:GetAttribute(ak)
+					instance:SetAttribute(ak, Serializer.deserializeValue(current, av))
 				end)
 			end
 

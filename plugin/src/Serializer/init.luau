@@ -1,39 +1,290 @@
 --!strict
 --[[
 	Serializer
-	Future-proof Luau Roblox Data Type & Instance Serializer for Rovue
+	Canonical Roblox value serialization for the Rovue sync protocol.
+
+	The wire format intentionally uses strings for scalar/structured values so it
+	remains compatible with the existing meta.yaml parser. Structured editors in
+	VS Code emit the same canonical formats.
 --]]
 
 local CollectionService = game:GetService("CollectionService")
 
 local Serializer = {}
 
--- Serialize any Roblox Data Type to clean, JSON/YAML compatible format
+local function numberString(value: number): string
+	return string.format("%g", value)
+end
+
+local function serializeContent(value: any): string
+	local uri: any = nil
+	pcall(function()
+		uri = value.Uri
+	end)
+	if uri == nil then
+		pcall(function()
+			uri = value.Value
+		end)
+	end
+	if uri == nil then
+		return ""
+	end
+	return tostring(uri)
+end
+
+local function serializeSequence(value: any, isColor: boolean): string
+	local keypoints = value.Keypoints or value.keypoints
+	if type(keypoints) ~= "table" then
+		return ""
+	end
+
+	local result = {}
+	for _, keypoint in ipairs(keypoints) do
+		local time = numberString(keypoint.Time or keypoint.time or 0)
+		if isColor then
+			local color = keypoint.Value or keypoint.value or keypoint.Color or keypoint.color
+			table.insert(result, time .. " " .. Serializer.serializeValue(color))
+		else
+			local itemValue = keypoint.Value or keypoint.value or 0
+			local envelope = keypoint.Envelope or keypoint.envelope or 0
+			table.insert(result, time .. " " .. numberString(itemValue) .. " " .. numberString(envelope))
+		end
+	end
+	return table.concat(result, ";")
+end
+
+local function numberParts(value: any): { number }
+	if type(value) == "table" then
+		local result = {}
+		for _, item in ipairs(value) do
+			table.insert(result, tonumber(item) or 0)
+		end
+		return result
+	end
+
+	local text = tostring(value or "")
+	text = string.gsub(text, "[(){}%[%]]", "")
+	local result = {}
+	for token in string.gmatch(text, "[^,;%s]+") do
+		local normalized = string.lower(token)
+		local number = if normalized == "inf" or normalized == "+inf" or normalized == "infinity" or normalized == "+infinity" then math.huge elseif normalized == "-inf" or normalized == "-infinity" then -math.huge else tonumber(token)
+		table.insert(result, number or 0)
+	end
+	return result
+end
+
+local function colorFromValue(value: any): Color3?
+	if typeof(value) == "Color3" then
+		return value
+	end
+	local text = tostring(value or "")
+	local hex = string.match(text, "^#?(%x%x)(%x%x)(%x%x)$")
+	if hex then
+		local red, green, blue = string.match(text, "^#?(%x%x)(%x%x)(%x%x)$")
+		return Color3.fromRGB(tonumber(red, 16) or 0, tonumber(green, 16) or 0, tonumber(blue, 16) or 0)
+	end
+	local parts = numberParts(value)
+	if #parts >= 3 then
+		if parts[1] <= 1 and parts[2] <= 1 and parts[3] <= 1 then
+			return Color3.new(parts[1], parts[2], parts[3])
+		end
+		return Color3.fromRGB(parts[1], parts[2], parts[3])
+	end
+	return nil
+end
+
+-- Convert the canonical disk representation back into the Roblox datatype
+-- expected by a property. This is deliberately driven by the current property
+-- value, not by a hardcoded property-name list.
+function Serializer.deserializeValue(current: any, value: any, resolveInstance: ((string) -> Instance?)?, declaredType: string?): any
+	if value == nil then return nil end
+	local valueType = declaredType or typeof(current)
+	if valueType == "Color3" or valueType == "Color3uint8" then
+		return colorFromValue(value) or value
+	elseif valueType == "Vector2" then
+		local parts = numberParts(value)
+		return Vector2.new(parts[1] or 0, parts[2] or 0)
+	elseif valueType == "Vector2int16" then
+		local parts = numberParts(value)
+		return Vector2int16.new(parts[1] or 0, parts[2] or 0)
+	elseif valueType == "Vector3" then
+		local parts = numberParts(value)
+		return Vector3.new(parts[1] or 0, parts[2] or 0, parts[3] or 0)
+	elseif valueType == "Vector3int16" then
+		local parts = numberParts(value)
+		return Vector3int16.new(parts[1] or 0, parts[2] or 0, parts[3] or 0)
+	elseif valueType == "UDim" then
+		local parts = numberParts(value)
+		return UDim.new(parts[1] or 0, parts[2] or 0)
+	elseif valueType == "UDim2" then
+		local parts = numberParts(value)
+		return UDim2.new(parts[1] or 0, parts[2] or 0, parts[3] or 0, parts[4] or 0)
+	elseif valueType == "CFrame" then
+		local parts = numberParts(value)
+		if #parts >= 12 then
+			return CFrame.new(parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8], parts[9], parts[10], parts[11], parts[12])
+		end
+		return CFrame.new(parts[1] or 0, parts[2] or 0, parts[3] or 0)
+	elseif valueType == "NumberRange" then
+		local parts = numberParts(value)
+		return NumberRange.new(parts[1] or 0, parts[2] or parts[1] or 0)
+	elseif valueType == "Rect" then
+		local parts = numberParts(value)
+		return Rect.new(Vector2.new(parts[1] or 0, parts[2] or 0), Vector2.new(parts[3] or 0, parts[4] or 0))
+	elseif valueType == "Ray" then
+		local parts = numberParts(value)
+		return Ray.new(Vector3.new(parts[1] or 0, parts[2] or 0, parts[3] or 0), Vector3.new(parts[4] or 0, parts[5] or 0, parts[6] or 0))
+	elseif valueType == "Region3" then
+		local parts = numberParts(value)
+		return Region3.new(Vector3.new(parts[1] or 0, parts[2] or 0, parts[3] or 0), Vector3.new(parts[4] or 0, parts[5] or 0, parts[6] or 0))
+	elseif valueType == "Instance" then
+		local reference = tostring(value or "")
+		if reference == "" then
+			return nil
+		end
+		return if resolveInstance then resolveInstance(reference) else value
+	elseif valueType == "EnumItem" then
+		local enumType = current.EnumType
+		return enumType and enumType[tostring(value)] or value
+	elseif valueType == "BrickColor" then
+		return BrickColor.new(value)
+	elseif valueType == "NumberSequence" then
+		local points = {}
+		for segment in string.gmatch(tostring(value), "[^;]+") do
+			local parts = numberParts(segment)
+			if #parts >= 2 then
+				table.insert(points, NumberSequenceKeypoint.new(parts[1], parts[2], parts[3] or 0))
+			end
+		end
+		return if #points > 0 then NumberSequence.new(points) else value
+	elseif valueType == "ColorSequence" then
+		local points = {}
+		for segment in string.gmatch(tostring(value), "[^;]+") do
+			local timeText, colorText = string.match(segment, "^%s*([^%s]+)%s+(.+)%s*$")
+			local color = colorFromValue(colorText)
+			if timeText and color then
+				table.insert(points, ColorSequenceKeypoint.new(tonumber(timeText) or 0, color))
+			end
+		end
+		return if #points > 0 then ColorSequence.new(points) else value
+	elseif valueType == "Faces" then
+		local text = string.lower(tostring(value))
+		return Faces.new(
+			string.find(text, "top", 1, true) ~= nil,
+			string.find(text, "bottom", 1, true) ~= nil,
+			string.find(text, "left", 1, true) ~= nil,
+			string.find(text, "right", 1, true) ~= nil,
+			string.find(text, "front", 1, true) ~= nil,
+			string.find(text, "back", 1, true) ~= nil
+		)
+	elseif valueType == "Axes" then
+		local text = string.upper(tostring(value))
+		return Axes.new(
+			string.find(text, "X", 1, true) ~= nil,
+			string.find(text, "Y", 1, true) ~= nil,
+			string.find(text, "Z", 1, true) ~= nil
+		)
+	elseif valueType == "Font" then
+		local family, weight, style = string.match(tostring(value), "^%s*(.-)%s*,%s*(.-)%s*,%s*(.-)%s*$")
+		if family then
+			local weightEnum = Enum.FontWeight[weight] or Enum.FontWeight.Regular
+			local styleEnum = Enum.FontStyle[style] or Enum.FontStyle.Normal
+			return Font.new(family, weightEnum, styleEnum)
+		end
+		return value
+	elseif valueType == "PhysicalProperties" then
+		local parts = numberParts(value)
+		if #parts >= 5 then
+			return PhysicalProperties.new(parts[1], parts[2], parts[3], parts[4], parts[5])
+		end
+		return PhysicalProperties.new()
+	else
+		return value
+	end
+end
+
+-- Serialize Roblox values into formats accepted by RobloxTypeParser.
 function Serializer.serializeValue(val: any): any
 	local valType = typeof(val)
 
 	if valType == "Color3" then
 		return string.format("#%02X%02X%02X", math.floor(val.R * 255 + 0.5), math.floor(val.G * 255 + 0.5), math.floor(val.B * 255 + 0.5))
-	elseif valType == "Vector3" then
-		return string.format("%g, %g, %g", val.X, val.Y, val.Z)
-	elseif valType == "Vector2" then
-		return string.format("%g, %g", val.X, val.Y)
+	elseif valType == "Vector3" or valType == "Vector3int16" then
+		return string.format("%s, %s, %s", numberString(val.X), numberString(val.Y), numberString(val.Z))
+	elseif valType == "Vector2" or valType == "Vector2int16" then
+		return string.format("%s, %s", numberString(val.X), numberString(val.Y))
 	elseif valType == "UDim2" then
-		return string.format("{%g, %d}, {%g, %d}", val.X.Scale, val.X.Offset, val.Y.Scale, val.Y.Offset)
+		return string.format("%s, %d, %s, %d", val.X.Scale, val.X.Offset, val.Y.Scale, val.Y.Offset)
 	elseif valType == "UDim" then
-		return string.format("{%g, %d}", val.Scale, val.Offset)
+		return string.format("%s, %d", val.Scale, val.Offset)
 	elseif valType == "CFrame" then
-		local pos = val.Position
-		local rx, ry, rz = val:ToOrientation()
-		return string.format("%g, %g, %g, %g, %g, %g", pos.X, pos.Y, pos.Z, math.deg(rx), math.deg(ry), math.deg(rz))
+		-- Preserve the complete rotation matrix. Euler angles are lossy.
+		local components = { val:GetComponents() }
+		local formatted = {}
+		for _, component in ipairs(components) do
+			table.insert(formatted, numberString(component))
+		end
+		return table.concat(formatted, ", ")
 	elseif valType == "NumberRange" then
-		return string.format("%g, %g", val.Min, val.Max)
+		return string.format("%s, %s", numberString(val.Min), numberString(val.Max))
 	elseif valType == "Rect" then
-		return string.format("%g, %g, %g, %g", val.Min.X, val.Min.Y, val.Max.X, val.Max.Y)
+		return string.format("%s, %s, %s, %s", numberString(val.Min.X), numberString(val.Min.Y), numberString(val.Max.X), numberString(val.Max.Y))
+	elseif valType == "Ray" then
+		return string.format(
+			"%s, %s, %s, %s, %s, %s",
+			numberString(val.Origin.X), numberString(val.Origin.Y), numberString(val.Origin.Z),
+			numberString(val.Direction.X), numberString(val.Direction.Y), numberString(val.Direction.Z)
+		)
+	elseif valType == "Region3" then
+		local half = val.Size / 2
+		local center = val.CFrame.Position
+		return string.format(
+			"%s, %s, %s, %s, %s, %s",
+			numberString(center.X - half.X), numberString(center.Y - half.Y), numberString(center.Z - half.Z),
+			numberString(center.X + half.X), numberString(center.Y + half.Y), numberString(center.Z + half.Z)
+		)
+	elseif valType == "Region3int16" then
+		return string.format(
+			"%s, %s, %s, %s, %s, %s",
+			numberString(val.Min.X), numberString(val.Min.Y), numberString(val.Min.Z),
+			numberString(val.Max.X), numberString(val.Max.Y), numberString(val.Max.Z)
+		)
+	elseif valType == "Instance" then
+		return val:GetFullName()
 	elseif valType == "EnumItem" then
 		return val.Name
+	elseif valType == "BrickColor" then
+		return val.Name
 	elseif valType == "Font" then
-		return val.Family
+		local weight = val.Weight and (val.Weight.Name or tostring(val.Weight)) or "Regular"
+		local style = val.Style and (val.Style.Name or tostring(val.Style)) or "Normal"
+		return string.format("%s, %s, %s", val.Family, weight, style)
+	elseif valType == "Content" or valType == "ContentId" then
+		return serializeContent(val)
+	elseif valType == "NumberSequence" then
+		return serializeSequence(val, false)
+	elseif valType == "ColorSequence" then
+		return serializeSequence(val, true)
+	elseif valType == "PhysicalProperties" then
+		local ok, result = pcall(function()
+			if val.Density then
+				return string.format("%s, %s, %s, %s, %s, %s", val.Density, val.Friction, val.Elasticity, val.FrictionWeight, val.ElasticityWeight, val.AcousticAbsorption or 0)
+			end
+			return "Default"
+		end)
+		return if ok then result else "Default"
+	elseif valType == "Faces" then
+		local names = {}
+		for _, name in ipairs({ "Top", "Bottom", "Left", "Right", "Front", "Back" }) do
+			if val[name] then table.insert(names, name) end
+		end
+		return table.concat(names, ", ")
+	elseif valType == "Axes" then
+		local names = {}
+		for _, name in ipairs({ "X", "Y", "Z" }) do
+			if val[name] then table.insert(names, name) end
+		end
+		return table.concat(names, ", ")
 	elseif valType == "table" then
 		local result = {}
 		for k, v in pairs(val) do
@@ -45,23 +296,21 @@ function Serializer.serializeValue(val: any): any
 	end
 end
 
--- Extract properties, attributes, and tags from a Roblox Instance
+-- Extract properties, attributes, and tags from a Roblox Instance.
 function Serializer.serializeInstance(inst: Instance, changedProperties: { [string]: any }?): { [string]: any }
 	local result = {
 		name = inst.Name,
 		className = inst.ClassName,
 		properties = {},
 		attributes = {},
-		tags = CollectionService:GetTags(inst)
+		tags = CollectionService:GetTags(inst),
 	}
 
-	-- Serialize attributes
 	local rawAttrs = inst:GetAttributes()
 	for k, v in pairs(rawAttrs) do
 		result.attributes[k] = Serializer.serializeValue(v)
 	end
 
-	-- Serialize provided changed properties
 	if changedProperties then
 		for propName, propValue in pairs(changedProperties) do
 			if propName ~= "Parent" and propName ~= "Name" and propName ~= "ClassName" then

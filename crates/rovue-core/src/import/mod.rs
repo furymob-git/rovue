@@ -1,0 +1,843 @@
+use crate::config::{RovueConfig, SyncMode};
+use crate::reflection::ReflectionEngine;
+use crate::yaml::MetaFile;
+use crate::{Result, RovueError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+use serde_yaml::Value as YamlValue;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
+
+const ROVUE_SOURCE_DIR: &str = "src";
+const IMPORT_REPORT_FILE: &str = ".rovue-import-report.json";
+
+#[derive(Debug, Clone)]
+pub struct RojoImportOptions {
+    pub project_path: PathBuf,
+    pub output_dir: PathBuf,
+    pub dry_run: bool,
+    pub allow_lossy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub status: String,
+    pub format: String,
+    pub project: PathBuf,
+    pub output: PathBuf,
+    pub converted_files: usize,
+    pub converted_instances: usize,
+    pub converted_scripts: usize,
+    pub unsupported_files: Vec<ImportIssue>,
+    pub warnings: Vec<ImportIssue>,
+    pub dry_run: bool,
+    pub lossy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportIssue {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+struct PlannedFile {
+    relative_path: PathBuf,
+    content: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct NodeSpec {
+    name: String,
+    class_name: String,
+    properties: BTreeMap<String, YamlValue>,
+    tags: Option<Vec<String>>,
+    explicit_class: bool,
+}
+
+#[derive(Debug, Default)]
+struct ImportState {
+    files: Vec<PlannedFile>,
+    file_paths: BTreeSet<PathBuf>,
+    converted_instances: usize,
+    converted_scripts: usize,
+    unsupported_files: Vec<ImportIssue>,
+    unsupported_sources: Vec<PathBuf>,
+    warnings: Vec<ImportIssue>,
+}
+
+pub fn import_rojo(options: &RojoImportOptions) -> Result<ImportReport> {
+    let project_path = normalize_existing_file(&options.project_path)?;
+    let output_dir = normalize_output_path(&options.output_dir);
+
+    if project_path == output_dir || project_path.starts_with(&output_dir) {
+        return Err(RovueError::Generic(
+            "Rojo project and Rovue output must be different paths".to_string(),
+        ));
+    }
+
+    if output_dir.exists() {
+        let mut entries = fs::read_dir(&output_dir)?;
+        if entries.next().is_some() {
+            return Err(RovueError::Generic(format!(
+                "Output directory '{}' already exists and is not empty",
+                output_dir.display()
+            )));
+        }
+        return Err(RovueError::Generic(format!(
+            "Output directory '{}' already exists; choose a new output path",
+            output_dir.display()
+        )));
+    }
+
+    let content = fs::read_to_string(&project_path)?;
+    let project: JsonValue = serde_json::from_str(&content).map_err(|error| {
+        RovueError::Generic(format!(
+            "Invalid Rojo project JSON '{}': {}",
+            project_path.display(),
+            error
+        ))
+    })?;
+
+    let tree = project
+        .get("tree")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| {
+            RovueError::Generic(format!(
+                "Rojo project '{}' does not contain an object-valued 'tree'",
+                project_path.display()
+            ))
+        })?;
+
+    let project_root = project_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut state = ImportState::default();
+    let mut root_children = Vec::new();
+
+    for (name, value) in tree {
+        if name.starts_with('$') {
+            continue;
+        }
+        let node_path = PathBuf::from(ROVUE_SOURCE_DIR).join(name);
+        let node = node_from_json(name, value, &node_path)?;
+        root_children.push(node.name.clone());
+        import_node(project_root, value, node, &node_path, &mut state)?;
+    }
+
+    if root_children.is_empty() {
+        state.warnings.push(ImportIssue {
+            path: project_path.clone(),
+            reason: "Rojo tree contains no instance children".to_string(),
+        });
+    }
+
+    if !state.unsupported_files.is_empty() && !options.allow_lossy {
+        return Err(RovueError::Generic(format!(
+            "Import would be lossy: {} unsupported file(s). Re-run with --allow-lossy to continue",
+            state.unsupported_files.len()
+        )));
+    }
+
+    if options.allow_lossy {
+        for source_file in state.unsupported_sources.clone() {
+            let relative_source = source_file.strip_prefix(project_root).map_err(|_| {
+                RovueError::Generic(format!(
+                    "Unsupported source '{}' is outside the project root",
+                    source_file.display()
+                ))
+            })?;
+            add_file(
+                &mut state,
+                PathBuf::from("unconverted").join(relative_source),
+                fs::read(&source_file)?,
+            )?;
+        }
+    }
+
+    let config = RovueConfig {
+        name: project
+            .get("name")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("RovueProject")
+            .to_string(),
+        version: "0.1.0".to_string(),
+        port: 7683,
+        place_id: 0,
+        sync_mode: SyncMode::Bidirectional,
+        priority: Default::default(),
+        sync: Some(vec![crate::config::SyncRule {
+            name: Some("Rojo imported tree".to_string()),
+            src: PathBuf::from("."),
+            target: "game".to_string(),
+        }]),
+    };
+
+    let config_content = serde_yaml::to_string(&config)?;
+    add_file(
+        &mut state,
+        PathBuf::from("rovue.yaml"),
+        config_content.into_bytes(),
+    )?;
+
+    let unsupported = state.unsupported_files.clone();
+    let warnings = state.warnings.clone();
+    let report = ImportReport {
+        status: if options.dry_run {
+            "dry-run".to_string()
+        } else {
+            "success".to_string()
+        },
+        format: "rojo".to_string(),
+        project: project_path.clone(),
+        output: output_dir.clone(),
+        converted_files: state.files.len(),
+        converted_instances: state.converted_instances,
+        converted_scripts: state.converted_scripts,
+        unsupported_files: unsupported,
+        warnings,
+        dry_run: options.dry_run,
+        lossy: options.allow_lossy && !state.unsupported_files.is_empty(),
+    };
+
+    if !options.dry_run {
+        write_plan(&output_dir, &state.files, &report)?;
+    }
+
+    Ok(report)
+}
+
+fn normalize_existing_file(path: &Path) -> Result<PathBuf> {
+    if !path.exists() {
+        return Err(RovueError::Generic(format!(
+            "Rojo project file '{}' does not exist",
+            path.display()
+        )));
+    }
+    if !path.is_file() {
+        return Err(RovueError::Generic(format!(
+            "Rojo project path '{}' is not a file",
+            path.display()
+        )));
+    }
+    fs::canonicalize(path).map_err(Into::into)
+}
+
+fn normalize_output_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    }
+}
+
+fn node_from_json(name: &str, value: &JsonValue, relative_path: &Path) -> Result<NodeSpec> {
+    let object = value.as_object().ok_or_else(|| {
+        RovueError::Generic(format!(
+            "Rojo node '{}' must be a JSON object",
+            relative_path.display()
+        ))
+    })?;
+
+    let explicit_class = object.get("$className").is_some();
+    let class_name = object
+        .get("$className")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("Folder");
+    let class_name = ReflectionEngine::validate_and_canonicalize_class_name(class_name, false)
+        .map_err(|error| {
+            RovueError::Generic(format!(
+                "Invalid Roblox class '{}' at '{}': {}",
+                class_name,
+                relative_path.display(),
+                error
+            ))
+        })?;
+
+    let mut properties = BTreeMap::new();
+    if let Some(property_object) = object.get("$properties").and_then(JsonValue::as_object) {
+        for (key, value) in property_object {
+            let canonical =
+                ReflectionEngine::validate_and_canonicalize_property(&class_name, key, false)
+                    .map_err(|error| {
+                        RovueError::Generic(format!(
+                            "Invalid property '{}' for '{}' at '{}': {}",
+                            key,
+                            class_name,
+                            relative_path.display(),
+                            error
+                        ))
+                    })?;
+            properties.insert(canonical, json_to_yaml(value)?);
+        }
+    }
+
+    let tags = object
+        .get("$tags")
+        .and_then(JsonValue::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(JsonValue::as_str)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        });
+
+    Ok(NodeSpec {
+        name: name.to_string(),
+        class_name,
+        properties,
+        tags,
+        explicit_class,
+    })
+}
+
+fn import_node(
+    project_root: &Path,
+    value: &JsonValue,
+    mut node: NodeSpec,
+    relative_path: &Path,
+    state: &mut ImportState,
+) -> Result<()> {
+    let object = value.as_object().ok_or_else(|| {
+        RovueError::Generic(format!(
+            "Rojo node '{}' must be an object",
+            relative_path.display()
+        ))
+    })?;
+
+    if let Some(source_path) = object.get("$path").and_then(JsonValue::as_str) {
+        let source = safe_source_path(project_root, source_path)?;
+        if source.is_dir() {
+            import_source_directory(&source, relative_path, &mut node, state)?;
+        } else if source.is_file() {
+            import_source_file(&source, relative_path, &mut node, state)?;
+        } else {
+            return Err(RovueError::Generic(format!(
+                "Rojo source path '{}' at '{}' does not exist",
+                source_path,
+                relative_path.display()
+            )));
+        }
+    }
+
+    add_meta_file(state, relative_path, &node)?;
+    state.converted_instances += 1;
+
+    for (child_name, child_value) in object {
+        if child_name.starts_with('$') {
+            continue;
+        }
+        let child_path = relative_path.join(child_name);
+        let child_node = node_from_json(child_name, child_value, &child_path)?;
+        import_node(project_root, child_value, child_node, &child_path, state)?;
+    }
+
+    Ok(())
+}
+
+fn import_source_directory(
+    source_dir: &Path,
+    relative_path: &Path,
+    node: &mut NodeSpec,
+    state: &mut ImportState,
+) -> Result<()> {
+    let mut entries = fs::read_dir(source_dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+
+    for entry in &entries {
+        let source_path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "init.meta.json" {
+            apply_rojo_meta_file(&source_path, node, state, relative_path)?;
+        } else if name.ends_with(".meta.json") {
+            mark_unsupported_meta_file(&source_path, state);
+        } else if is_init_script(&name) && !node.explicit_class {
+            node.class_name = script_class_name(&name);
+        }
+    }
+
+    for entry in entries {
+        let source_path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "default.project.json" || name == "rovue.yaml" || name.ends_with(".meta.json") {
+            continue;
+        }
+
+        if is_init_script(&name) {
+            add_file(
+                state,
+                relative_path.join("init.luau"),
+                fs::read(source_path)?,
+            )?;
+            state.converted_scripts += 1;
+        } else if source_path.is_dir() {
+            let child_path = relative_path.join(&name);
+            let child_node = NodeSpec {
+                name: name.clone(),
+                class_name: "Folder".to_string(),
+                properties: BTreeMap::new(),
+                tags: None,
+                explicit_class: false,
+            };
+            import_node_from_source_directory(&source_path, child_path, child_node, state)?;
+        } else {
+            import_source_file(&source_path, relative_path, node, state)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn import_node_from_source_directory(
+    source_dir: &Path,
+    relative_path: PathBuf,
+    mut node: NodeSpec,
+    state: &mut ImportState,
+) -> Result<()> {
+    let mut entries = fs::read_dir(source_dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+
+    let mut init_script = None;
+    for entry in &entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_init_script(&name) {
+            init_script = Some(entry.path());
+            break;
+        }
+    }
+
+    if let Some(script) = init_script {
+        if !node.explicit_class {
+            node.class_name = script_class_name(
+                script
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("init.lua"),
+            );
+        }
+    }
+
+    for entry in &entries {
+        let source_path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "init.meta.json" {
+            apply_rojo_meta_file(&source_path, &mut node, state, &relative_path)?;
+        } else if name.ends_with(".meta.json") {
+            mark_unsupported_meta_file(&source_path, state);
+        }
+    }
+
+    add_meta_file(state, &relative_path, &node)?;
+    state.converted_instances += 1;
+
+    for entry in entries {
+        let source_path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".meta.json") {
+            continue;
+        }
+        if is_init_script(&name) {
+            let content = fs::read(&source_path)?;
+            add_file(state, relative_path.join("init.luau"), content)?;
+            state.converted_scripts += 1;
+        } else if source_path.is_dir() {
+            let child_path = relative_path.join(&name);
+            let child_node = NodeSpec {
+                name: name.clone(),
+                class_name: "Folder".to_string(),
+                properties: BTreeMap::new(),
+                tags: None,
+                explicit_class: false,
+            };
+            import_node_from_source_directory(&source_path, child_path, child_node, state)?;
+        } else {
+            import_source_file(&source_path, &relative_path, &mut node, state)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn import_source_file(
+    source_file: &Path,
+    parent_relative_path: &Path,
+    parent: &mut NodeSpec,
+    state: &mut ImportState,
+) -> Result<()> {
+    let name = source_file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+
+    if is_init_script(name) {
+        if !parent.explicit_class {
+            parent.class_name = script_class_name(name);
+        }
+        add_file(
+            state,
+            parent_relative_path.join("init.luau"),
+            fs::read(source_file)?,
+        )?;
+        state.converted_scripts += 1;
+        return Ok(());
+    }
+
+    if is_script(name) {
+        let (instance_name, class_name) = script_instance(name);
+        let child_path = parent_relative_path.join(instance_name);
+        let child = NodeSpec {
+            name: instance_name.to_string(),
+            class_name,
+            properties: BTreeMap::new(),
+            tags: None,
+            explicit_class: true,
+        };
+        add_meta_file(state, &child_path, &child)?;
+        add_file(state, child_path.join("init.luau"), fs::read(source_file)?)?;
+        state.converted_instances += 1;
+        state.converted_scripts += 1;
+        return Ok(());
+    }
+
+    state.unsupported_files.push(ImportIssue {
+        path: source_file.to_path_buf(),
+        reason: format!(
+            "File type '{}' is outside the initial Rovue import subset",
+            name
+        ),
+    });
+    state.unsupported_sources.push(source_file.to_path_buf());
+    Ok(())
+}
+
+fn mark_unsupported_meta_file(path: &Path, state: &mut ImportState) {
+    state.unsupported_files.push(ImportIssue {
+        path: path.to_path_buf(),
+        reason: "Per-file Rojo meta sidecars are not converted yet".to_string(),
+    });
+    state.unsupported_sources.push(path.to_path_buf());
+}
+
+fn apply_rojo_meta_file(
+    path: &Path,
+    node: &mut NodeSpec,
+    state: &mut ImportState,
+    relative_path: &Path,
+) -> Result<()> {
+    let content = fs::read_to_string(path)?;
+    let value: JsonValue = serde_json::from_str(&content).map_err(|error| {
+        RovueError::Generic(format!(
+            "Invalid Rojo meta file '{}': {}",
+            path.display(),
+            error
+        ))
+    })?;
+
+    if let Some(class_name) = value.get("className").and_then(JsonValue::as_str) {
+        node.class_name = ReflectionEngine::validate_and_canonicalize_class_name(class_name, false)
+            .map_err(|error| RovueError::Generic(error.to_string()))?;
+        node.explicit_class = true;
+    }
+    if let Some(properties) = value.get("properties").and_then(JsonValue::as_object) {
+        for (key, value) in properties {
+            let canonical =
+                ReflectionEngine::validate_and_canonicalize_property(&node.class_name, key, false)?;
+            node.properties.insert(canonical, json_to_yaml(value)?);
+        }
+    }
+    if value.get("ignoreUnknownInstances").is_some() {
+        state.warnings.push(ImportIssue {
+            path: relative_path.to_path_buf(),
+            reason: "Rojo ignoreUnknownInstances has no direct Rovue equivalent".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn add_meta_file(state: &mut ImportState, relative_path: &Path, node: &NodeSpec) -> Result<()> {
+    let meta = MetaFile {
+        class_name: node.class_name.clone(),
+        properties: node.properties.clone(),
+        attributes: None,
+        tags: node.tags.clone(),
+    };
+    add_file(
+        state,
+        relative_path.join("meta.yaml"),
+        meta.to_string()?.into_bytes(),
+    )
+}
+
+fn add_file(state: &mut ImportState, relative_path: PathBuf, content: Vec<u8>) -> Result<()> {
+    if relative_path.is_absolute()
+        || relative_path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(RovueError::Generic(format!(
+            "Importer produced an unsafe relative path '{}'",
+            relative_path.display()
+        )));
+    }
+    if !state.file_paths.insert(relative_path.clone()) {
+        return Err(RovueError::Generic(format!(
+            "Importer produced duplicate output path '{}'",
+            relative_path.display()
+        )));
+    }
+    state.files.push(PlannedFile {
+        relative_path,
+        content,
+    });
+    Ok(())
+}
+
+fn write_plan(output_dir: &Path, files: &[PlannedFile], report: &ImportReport) -> Result<()> {
+    let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let staging = parent.join(format!(".rovue-import-{}", Uuid::new_v4()));
+    fs::create_dir(&staging)?;
+
+    let result = (|| {
+        for file in files {
+            let destination = staging.join(&file.relative_path);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(destination, &file.content)?;
+        }
+
+        let report_path = staging.join(IMPORT_REPORT_FILE);
+        fs::write(report_path, serde_json::to_vec_pretty(report)?)?;
+        fs::rename(&staging, output_dir)?;
+        Ok::<(), RovueError>(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+fn safe_source_path(project_root: &Path, source_path: &str) -> Result<PathBuf> {
+    let source = Path::new(source_path);
+    if source.is_absolute()
+        || source
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(RovueError::Generic(format!(
+            "Rojo source path '{}' is absolute or escapes the project root",
+            source_path
+        )));
+    }
+
+    let candidate = project_root.join(source);
+    let canonical_root = fs::canonicalize(project_root)?;
+    let canonical_candidate = fs::canonicalize(&candidate).map_err(|error| {
+        RovueError::Generic(format!(
+            "Rojo source path '{}' cannot be resolved: {}",
+            source_path, error
+        ))
+    })?;
+    if !canonical_candidate.starts_with(&canonical_root) {
+        return Err(RovueError::Generic(format!(
+            "Rojo source path '{}' escapes the project root",
+            source_path
+        )));
+    }
+    Ok(canonical_candidate)
+}
+
+fn json_to_yaml(value: &JsonValue) -> Result<YamlValue> {
+    serde_yaml::to_value(value).map_err(Into::into)
+}
+
+fn is_script(name: &str) -> bool {
+    [".lua", ".luau", ".server.lua", ".client.lua"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+fn is_init_script(name: &str) -> bool {
+    matches!(
+        name,
+        "init.lua" | "init.luau" | "init.server.lua" | "init.client.lua"
+    )
+}
+
+fn script_class_name(name: &str) -> String {
+    if name.ends_with(".server.lua") {
+        "Script".to_string()
+    } else if name.ends_with(".client.lua") {
+        "LocalScript".to_string()
+    } else {
+        "ModuleScript".to_string()
+    }
+}
+
+fn script_instance(name: &str) -> (&str, String) {
+    if let Some(name) = name.strip_suffix(".server.lua") {
+        (name, "Script".to_string())
+    } else if let Some(name) = name.strip_suffix(".client.lua") {
+        (name, "LocalScript".to_string())
+    } else if let Some(name) = name.strip_suffix(".luau") {
+        (name, "ModuleScript".to_string())
+    } else if let Some(name) = name.strip_suffix(".lua") {
+        (name, "ModuleScript".to_string())
+    } else {
+        (name, "ModuleScript".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn imports_basic_rojo_tree_without_touching_source() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+                "name": "Demo",
+                "tree": {
+                    "ReplicatedStorage": {
+                        "$className": "ReplicatedStorage",
+                        "$path": "src"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/hello.server.lua"), "print('hi')").unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .unwrap();
+
+        assert_eq!(report.status, "success");
+        assert!(output.join("rovue.yaml").exists());
+        assert!(output
+            .join("src/ReplicatedStorage/hello/meta.yaml")
+            .exists());
+        assert!(output
+            .join("src/ReplicatedStorage/hello/init.luau")
+            .exists());
+        let config = RovueConfig::load_from_dir(&output).unwrap();
+        assert_eq!(config.effective_sync_rules()[0].src, PathBuf::from("."));
+        assert_eq!(config.effective_sync_rules()[0].target, "game");
+        assert!(root.path().join("default.project.json").exists());
+    }
+
+    #[test]
+    fn dry_run_does_not_create_output() {
+        let root = tempdir().unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"Folder":{"$className":"Folder"}}}"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: true,
+            allow_lossy: false,
+        })
+        .unwrap();
+
+        assert_eq!(report.status, "dry-run");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn rejects_unsupported_files_without_explicit_lossy_mode() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"Folder":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/data.bin"), [1_u8, 2, 3]).unwrap();
+
+        let error = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: root.path().join("out"),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .unwrap_err();
+
+        assert!(error.to_string().contains("unsupported file"));
+    }
+
+    #[test]
+    fn allow_lossy_preserves_unsupported_files_in_reported_area() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"Folder":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/data.bin"), [1_u8, 2, 3]).unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: true,
+        })
+        .unwrap();
+
+        assert!(report.lossy);
+        assert_eq!(
+            fs::read(output.join("unconverted/src/data.bin")).unwrap(),
+            [1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn imports_init_server_script_as_script_instance() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ServerScriptService":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/init.server.lua"), "print('server')").unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .unwrap();
+
+        let meta = fs::read_to_string(output.join("src/ServerScriptService/meta.yaml")).unwrap();
+        assert!(meta.contains("ClassName: Script"));
+        assert_eq!(
+            fs::read_to_string(output.join("src/ServerScriptService/init.luau")).unwrap(),
+            "print('server')"
+        );
+    }
+}

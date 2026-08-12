@@ -80,6 +80,10 @@ function registerStandaloneCommands(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('rovue.refresh', () => activeExplorer?.refresh()),
     vscode.commands.registerCommand('rovue.selectNode', async (node: RovueNode) => {
+      if (activePropertyEditor?.isPickingInstance()) {
+        const applied = await activePropertyEditor.applyPickedInstance(node);
+        if (applied) return;
+      }
       if (activeExplorer?.isPickingParent()) {
         const moved = await activeExplorer.movePickedNode(node);
         if (moved) {

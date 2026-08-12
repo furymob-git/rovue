@@ -30,9 +30,13 @@ pub fn execute(
         let content = fs::read_to_string(&file_path)?;
         let external_meta = MetaFile::parse(&content)?;
         for (k, v) in external_meta.properties {
-            let canonical_key =
-                ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
-            meta.properties.insert(canonical_key, v);
+            ReflectionEngine::upsert_property(
+                &meta.class_name,
+                &mut meta.properties,
+                &k,
+                v,
+                force,
+            )?;
         }
     }
 
@@ -96,7 +100,13 @@ pub fn execute(
         } else {
             serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v))
         };
-        meta.properties.insert(canonical_key, val);
+        ReflectionEngine::upsert_property(
+            &meta.class_name,
+            &mut meta.properties,
+            &canonical_key,
+            val,
+            true,
+        )?;
     }
 
     let meta_path = path.join("meta.yaml");

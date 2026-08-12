@@ -10,7 +10,8 @@ impl RobloxTypeParser {
         match expected_type {
             "boolean" | "bool" => Self::parse_boolean(trimmed),
             "number" | "float" | "double" | "int" | "int64" => Self::parse_number(trimmed),
-            "Color3" => Self::parse_color3(trimmed),
+            "Color3" | "Color3uint8" => Self::parse_color3(trimmed),
+            "Content" | "ContentId" => Self::parse_content(trimmed),
             "ColorSequence" => Self::parse_color_sequence(trimmed),
             "NumberSequence" => Self::parse_number_sequence(trimmed),
             "NumberRange" => Self::parse_number_range(trimmed),
@@ -25,7 +26,10 @@ impl RobloxTypeParser {
             "Axes" => Self::parse_axes(trimmed),
             "BrickColor" => Self::parse_brick_color(trimmed),
             "Font" => Self::parse_font(trimmed),
-            "string" => Ok(YamlValue::String(trimmed.to_string())),
+            "PhysicalProperties" => Self::parse_physical_properties(trimmed),
+            "BinaryString" | "SharedString" | "ProtectedString" | "Instance" | "string" => {
+                Ok(YamlValue::String(trimmed.to_string()))
+            }
             _ => {
                 if let Ok(val) = serde_yaml::from_str(trimmed) {
                     Ok(val)
@@ -34,6 +38,41 @@ impl RobloxTypeParser {
                 }
             }
         }
+    }
+
+    fn parse_content(input: &str) -> Result<YamlValue> {
+        let trimmed = input.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("none")
+            || trimmed.eq_ignore_ascii_case("null")
+            || trimmed.contains("Content(None)")
+            || trimmed.contains("ContentId { url: \"\" }")
+        {
+            return Ok(YamlValue::String(String::new()));
+        }
+
+        let unwrapped = trimmed
+            .strip_prefix("ContentId(")
+            .and_then(|value| value.strip_suffix(')'))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix("Content(")
+                    .and_then(|value| value.strip_suffix(')'))
+            })
+            .unwrap_or(trimmed)
+            .trim_matches('"');
+
+        if unwrapped.contains("url:") {
+            if let Some(start) = unwrapped.find('"') {
+                if let Some(end) = unwrapped[start + 1..].find('"') {
+                    return Ok(YamlValue::String(
+                        unwrapped[start + 1..start + 1 + end].to_string(),
+                    ));
+                }
+            }
+        }
+
+        Ok(YamlValue::String(unwrapped.to_string()))
     }
 
     fn parse_boolean(input: &str) -> Result<YamlValue> {
@@ -145,11 +184,19 @@ impl RobloxTypeParser {
     }
 
     fn parse_color_sequence(input: &str) -> Result<YamlValue> {
-        let parts: Vec<&str> = input
-            .split(',')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let parts: Vec<&str> = if input.contains(';') {
+            input
+                .split(';')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            input
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
         let mut keypoints = Vec::new();
 
         if parts.len() == 1 {
@@ -188,11 +235,19 @@ impl RobloxTypeParser {
     }
 
     fn parse_number_sequence(input: &str) -> Result<YamlValue> {
-        let parts: Vec<&str> = input
-            .split(',')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let parts: Vec<&str> = if input.contains(';') {
+            input
+                .split(';')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            input
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
         let mut keypoints = Vec::new();
 
         if parts.len() == 1 {
@@ -510,11 +565,38 @@ impl RobloxTypeParser {
     }
 
     fn parse_font(input: &str) -> Result<YamlValue> {
-        if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(input) {
-            Ok(val)
-        } else {
-            Ok(YamlValue::String(input.trim().to_string()))
+        Ok(YamlValue::String(input.trim().to_string()))
+    }
+
+    fn parse_physical_properties(input: &str) -> Result<YamlValue> {
+        if input.eq_ignore_ascii_case("default") {
+            return Ok(YamlValue::String("Default".to_string()));
         }
+
+        let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.len() == 5 || parts.len() == 6 {
+            let values: std::result::Result<Vec<YamlValue>, _> = parts
+                .iter()
+                .map(|part| {
+                    part.parse::<f64>().map(|number| {
+                        serde_yaml::from_str(part)
+                            .unwrap_or_else(|_| YamlValue::Number(number.into()))
+                    })
+                })
+                .collect();
+            return values.map(YamlValue::Sequence).map_err(|_| {
+                RovueError::Generic(format!("Invalid PhysicalProperties value '{}'", input))
+            });
+        }
+
+        Err(RovueError::Generic(format!(
+            "Invalid PhysicalProperties value '{}'. Expected Default or 5/6 numeric components",
+            input
+        )))
     }
 }
 
@@ -539,6 +621,22 @@ mod tests {
         assert_eq!(
             RobloxTypeParser::parse_value("Color3", "#00FF00").unwrap(),
             YamlValue::String("#00FF00".to_string())
+        );
+    }
+
+    #[test]
+    fn test_content_defaults_are_normalized() {
+        assert_eq!(
+            RobloxTypeParser::parse_value("ContentId", "Content(Content(None))").unwrap(),
+            YamlValue::String(String::new())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value(
+                "ContentId",
+                "ContentId(ContentId { url: \"rbxassetid://42\" })"
+            )
+            .unwrap(),
+            YamlValue::String("rbxassetid://42".to_string())
         );
     }
 

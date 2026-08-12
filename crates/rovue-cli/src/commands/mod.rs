@@ -2,6 +2,7 @@ pub mod build;
 pub mod cp;
 pub mod fmt;
 pub mod get;
+pub mod import;
 pub mod init;
 pub mod ls;
 pub mod mk;

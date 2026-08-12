@@ -20,7 +20,6 @@ pub struct Cli {
     pub json: bool,
 
     #[arg(
-        global = true,
         short = 'V',
         short_alias = 'v',
         long = "version",
@@ -34,9 +33,43 @@ pub struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ImportFormat {
+    #[command(about = "Convert a Rojo project into a Rovue project")]
+    Rojo {
+        #[arg(value_name = "PROJECT", help = "Rojo project file or directory")]
+        project: Option<PathBuf>,
+
+        #[arg(
+            long = "project",
+            value_name = "PROJECT",
+            conflicts_with = "project",
+            help = "Rojo project file or directory (named form)"
+        )]
+        project_flag: Option<PathBuf>,
+
+        #[arg(
+            short,
+            long,
+            default_value = "rovue-import",
+            help = "Dedicated output directory (must not already contain files)"
+        )]
+        output: PathBuf,
+
+        #[arg(long, help = "Validate and report without writing files")]
+        dry_run: bool,
+
+        #[arg(
+            long,
+            help = "Continue when files cannot be represented by the initial Rovue subset"
+        )]
+        allow_lossy: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum Commands {
-    #[command(alias = "init", about = "Initialize a new Rovue project")]
-    New {
+    #[command(alias = "new", about = "Initialize a new Rovue project")]
+    Init {
         #[arg(help = "Project directory name")]
         name: String,
 
@@ -93,6 +126,12 @@ pub enum Commands {
         minify: bool,
     },
 
+    #[command(about = "Import an existing project into Rovue")]
+    Import {
+        #[command(subcommand)]
+        format: ImportFormat,
+    },
+
     #[command(about = "Generate sourcemap.json for Luau LSP / Rojo extension")]
     Sourcemap {
         #[arg(help = "Output sourcemap file path")]
@@ -133,6 +172,12 @@ pub enum Commands {
             help = "Include Roblox Explorer class ordering"
         )]
         explorer_orders: bool,
+
+        #[arg(
+            long,
+            help = "Audit default-value normalization and editor coverage for every reflected property"
+        )]
+        value_compatibility: bool,
     },
 
     #[command(alias = "create", about = "Create a new Roblox instance folder")]
@@ -345,7 +390,7 @@ async fn main() {
 
 async fn run(cli: Cli, json: bool) -> Result<()> {
     match cli.command {
-        Commands::New { name, template } => {
+        Commands::Init { name, template } => {
             let p = Some(PathBuf::from(name.clone()));
             commands::init::execute(p, Some(name), false, false, template, json)?;
         }
@@ -377,6 +422,22 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             commands::build::execute(out, input_path, target, xml, minify, json)?;
         }
 
+        Commands::Import { format } => match format {
+            ImportFormat::Rojo {
+                project,
+                project_flag,
+                output,
+                dry_run,
+                allow_lossy,
+            } => commands::import::execute_rojo(
+                project.or(project_flag),
+                output,
+                dry_run,
+                allow_lossy,
+                json,
+            )?,
+        },
+
         Commands::Sourcemap {
             file,
             output,
@@ -394,14 +455,21 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
         Commands::Info {
             classes,
             explorer_orders,
+            value_compatibility,
         } => {
-            if !classes && !explorer_orders {
+            if !classes && !explorer_orders && !value_compatibility {
                 return Err(anyhow::anyhow!(
-                    "info requires at least one flag: --classes or --explorer-orders"
+                    "info requires at least one flag: --classes, --explorer-orders, or --value-compatibility"
                 ));
             }
 
             let mut response = serde_json::Map::new();
+            if value_compatibility {
+                response.insert(
+                    "valueCompatibility".to_string(),
+                    rovue_core::reflection::ReflectionEngine::audit_value_compatibility()?,
+                );
+            }
             if classes {
                 response.insert(
                     "classes".to_string(),
@@ -421,24 +489,42 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
 
             if json {
                 println!("{}", serde_json::Value::Object(response));
-            } else if classes && explorer_orders {
-                println!(
-                    "Creatable classes: {}",
-                    response["classes"].as_array().map_or(0, Vec::len)
-                );
-                println!(
-                    "Explorer orders: {}",
-                    response["explorerOrders"]
-                        .as_object()
-                        .map_or(0, serde_json::Map::len)
-                );
-            } else if classes {
-                for class_name in response["classes"].as_array().into_iter().flatten() {
-                    println!("{}", class_name.as_str().unwrap_or_default());
+            } else {
+                let only_classes = classes && !explorer_orders && !value_compatibility;
+                let only_explorer_orders = explorer_orders && !classes && !value_compatibility;
+
+                if classes && !only_classes {
+                    if let Some(items) = response["classes"].as_array() {
+                        println!("Creatable classes: {}", items.len());
+                    }
                 }
-            } else if let Some(orders) = response["explorerOrders"].as_object() {
-                for (class_name, order) in orders {
-                    println!("{class_name}: {order}");
+                if explorer_orders && !only_explorer_orders {
+                    println!(
+                        "Explorer orders: {}",
+                        response["explorerOrders"]
+                            .as_object()
+                            .map_or(0, serde_json::Map::len)
+                    );
+                }
+                if value_compatibility {
+                    let audit = &response["valueCompatibility"];
+                    println!(
+                        "Value audit: {} classes, {} properties, {} raw-debug issue(s)",
+                        audit["classes"],
+                        audit["properties"],
+                        audit["issues"].as_array().map_or(0, Vec::len)
+                    );
+                }
+                if only_classes {
+                    for class_name in response["classes"].as_array().into_iter().flatten() {
+                        println!("{}", class_name.as_str().unwrap_or_default());
+                    }
+                } else if only_explorer_orders {
+                    if let Some(orders) = response["explorerOrders"].as_object() {
+                        for (class_name, order) in orders {
+                            println!("{class_name} {order}");
+                        }
+                    }
                 }
             }
         }

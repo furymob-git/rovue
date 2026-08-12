@@ -77,6 +77,7 @@ assert.equal(classPickerSelection.label, 'ModuleScript');
 assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src/B'), true);
 assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src/A'), false);
 assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src/A/Child'), false);
+assert.equal(logic.canMoveToParent('/workspace/src/A', '/workspace/src'), false);
 assert.equal(logic.hasVisibleChildDirectory([
   { name: 'Child', type: Directory },
   { name: 'meta.yaml', type: 1 },

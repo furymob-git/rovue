@@ -1,3 +1,8 @@
+.gemini/
+.freebuff/
+
+GEMINI.md
+
 /target
 **/*.rs.bk
 *.tmp
@@ -9,8 +14,6 @@ node_modules/
 dist/
 bin/
 graphify-out
-.gemini/
-GEMINI.md
 
 scripts/
 *.vsix

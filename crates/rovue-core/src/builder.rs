@@ -2,8 +2,9 @@ use crate::dom::RovueDom;
 use crate::parser::ProjectParser;
 use crate::reflection::ReflectionEngine;
 use crate::{Result, RovueError};
-use rbx_dom_weak::types::Variant;
+use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use serde_yaml::Value as YamlValue;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
@@ -97,6 +98,7 @@ impl ProjectBuilder {
             .get("ReplicatedStorage")
             .copied()
             .unwrap_or(data_model_ref);
+        let mut path_refs = HashMap::new();
 
         Self::populate_dom_children(
             parsed_dom,
@@ -105,7 +107,9 @@ impl ProjectBuilder {
             data_model_ref,
             &service_refs,
             default_target,
+            &mut path_refs,
         )?;
+        Self::apply_instance_references(parsed_dom, source_dir, &mut weak_dom, &path_refs)?;
 
         let children = weak_dom
             .get_by_ref(data_model_ref)
@@ -135,6 +139,7 @@ impl ProjectBuilder {
         let root_ref = weak_dom.root_ref();
 
         let dummy_services = HashMap::new();
+        let mut path_refs = HashMap::new();
 
         Self::populate_dom_children(
             parsed_dom,
@@ -143,7 +148,9 @@ impl ProjectBuilder {
             root_ref,
             &dummy_services,
             root_ref,
+            &mut path_refs,
         )?;
+        Self::apply_instance_references(parsed_dom, source_dir, &mut weak_dom, &path_refs)?;
 
         let children = weak_dom
             .get_by_ref(root_ref)
@@ -163,6 +170,7 @@ impl ProjectBuilder {
         parent_ref: rbx_dom_weak::types::Ref,
         services: &HashMap<String, rbx_dom_weak::types::Ref>,
         default_target: rbx_dom_weak::types::Ref,
+        path_refs: &mut HashMap<std::path::PathBuf, Ref>,
     ) -> Result<()> {
         if let Ok(entries) = std::fs::read_dir(current_dir) {
             for entry in entries.filter_map(|e| e.ok()) {
@@ -228,13 +236,66 @@ impl ProjectBuilder {
                     }
 
                     let new_ref = weak_dom.insert(instance_parent, builder);
+                    path_refs.insert(Self::canonical_path(&p), new_ref);
 
                     Self::populate_dom_children(
-                        parsed_dom, &p, weak_dom, new_ref, services, new_ref,
+                        parsed_dom, &p, weak_dom, new_ref, services, new_ref, path_refs,
                     )?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn apply_instance_references(
+        parsed_dom: &RovueDom,
+        source_dir: &Path,
+        weak_dom: &mut WeakDom,
+        path_refs: &HashMap<std::path::PathBuf, Ref>,
+    ) -> Result<()> {
+        let workspace_root = source_dir.parent().unwrap_or_else(|| Path::new("."));
+        for (node_path, node) in &parsed_dom.nodes {
+            let Some(&node_ref) = path_refs.get(&Self::canonical_path(node_path)) else {
+                continue;
+            };
+            for (property, value) in &node.properties {
+                if ReflectionEngine::get_property_type(&node.class_name, property).as_deref()
+                    != Some("Instance")
+                {
+                    continue;
+                }
+                let YamlValue::String(reference) = value else {
+                    continue;
+                };
+                let target_ref = if reference.trim().is_empty() {
+                    Ref::none()
+                } else {
+                    let workspace_path = Self::canonical_path(&workspace_root.join(reference));
+                    let source_path = Self::canonical_path(&source_dir.join(reference));
+                    path_refs
+                        .get(&workspace_path)
+                        .or_else(|| path_refs.get(&source_path))
+                        .copied()
+                        .ok_or_else(|| {
+                            RovueError::BuildError(format!(
+                                "Instance property '{}' on '{}' references unknown path '{}'",
+                                property,
+                                node_path.display(),
+                                reference
+                            ))
+                        })?
+                };
+                if let Some(instance) = weak_dom.get_by_ref_mut(node_ref) {
+                    instance
+                        .properties
+                        .insert(property.as_str().into(), Variant::Ref(target_ref));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn canonical_path(path: &Path) -> std::path::PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 }

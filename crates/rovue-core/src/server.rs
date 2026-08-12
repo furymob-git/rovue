@@ -1,6 +1,7 @@
 use crate::config::{RovueConfig, SyncMode};
 use crate::parser::ProjectParser;
 use crate::protocol::{SyncAction, SyncPayload};
+use crate::reflection::ReflectionEngine;
 use crate::sync::SyncEngine;
 use crate::watcher::{CoreWatcher, FileChangeEvent};
 use crate::yaml::MetaFile;
@@ -259,7 +260,16 @@ async fn handle_connection(
                 json!({
                     "path": roblox_path,
                     "ClassName": node.class_name,
-                    "Properties": node.properties,
+                    "Properties": SyncEngine::map_instance_properties_to_roblox(
+                        &node.properties,
+                        &node.class_name,
+                        &watch_dir,
+                        &config,
+                    ),
+                    "PropertyTypes": SyncEngine::instance_property_types(
+                        &node.properties,
+                        &node.class_name,
+                    ),
                     "Attributes": node.attributes,
                     "Tags": node.tags
                 }),
@@ -373,9 +383,24 @@ fn handle_incoming_payload(
                 meta.class_name = class_name.to_string();
 
                 if let Some(props) = payload.data.get("Properties").and_then(|v| v.as_object()) {
-                    for (k, v) in props {
+                    let mut mapped_props = props.clone();
+                    SyncEngine::map_instance_properties_to_workspace(
+                        &mut mapped_props,
+                        &meta.class_name,
+                        watch_dir,
+                        config,
+                    );
+                    for (k, v) in &mapped_props {
                         if let Ok(yaml_val) = serde_yaml::to_value(v) {
-                            meta.properties.insert(k.clone(), yaml_val);
+                            let canonical_key =
+                                ReflectionEngine::canonicalize_property_name(&meta.class_name, k);
+                            ReflectionEngine::upsert_property(
+                                &meta.class_name,
+                                &mut meta.properties,
+                                &canonical_key,
+                                yaml_val,
+                                true,
+                            )?;
                         }
                     }
                 }

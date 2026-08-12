@@ -1,6 +1,7 @@
 pub mod builder;
 pub mod config;
 pub mod dom;
+pub mod import;
 pub mod parser;
 pub mod protocol;
 pub mod reflection;
@@ -84,6 +85,58 @@ mod tests {
     }
 
     #[test]
+    fn test_metafile_serializes_sequences_inline() {
+        let mut meta = MetaFile::new("Frame");
+        meta.properties.insert(
+            "Size".to_string(),
+            serde_yaml::Value::Sequence(vec![
+                serde_yaml::Value::Number(0.into()),
+                serde_yaml::Value::Number(0.into()),
+                serde_yaml::Value::Number(1.into()),
+                serde_yaml::Value::Number(0.into()),
+            ]),
+        );
+
+        let yaml_str = meta.to_string().expect("Failed to serialize sequence");
+        assert!(yaml_str.lines().any(|line| line == "  Size: [0, 0, 1, 0]"));
+
+        let parsed = MetaFile::parse(&yaml_str).expect("Failed to parse inline sequence");
+        assert_eq!(parsed.properties.get("Size"), meta.properties.get("Size"));
+    }
+
+    #[test]
+    fn test_metafile_parse_canonicalizes_property_case() {
+        let parsed =
+            MetaFile::parse("ClassName: Script\nProperties:\n  enabled: false\n  Enabled: true\n")
+                .expect("metadata should parse");
+
+        assert_eq!(parsed.properties.len(), 1);
+        assert_eq!(
+            parsed.properties.get("Enabled"),
+            Some(&serde_yaml::Value::Bool(true))
+        );
+        assert!(parsed.properties.get("enabled").is_none());
+    }
+
+    #[test]
+    fn test_metafile_parse_canonicalizes_inherited_archivable_property() {
+        let parsed = MetaFile::parse(
+            "ClassName: Decal\nProperties:\n  archivable: false\n  ColorMap: rbxassetid://7072716775\n",
+        )
+        .expect("metadata should parse");
+
+        assert_eq!(
+            ReflectionEngine::canonicalize_property_name("Decal", "archivable"),
+            "Archivable"
+        );
+        assert_eq!(
+            parsed.properties.get("Archivable"),
+            Some(&serde_yaml::Value::Bool(false))
+        );
+        assert!(parsed.properties.get("archivable").is_none());
+    }
+
+    #[test]
     fn test_config_defaults() {
         let config_yaml = "name: TestGame\n";
         let config: RovueConfig =
@@ -122,9 +175,52 @@ mod tests {
     }
 
     #[test]
+    fn test_property_upsert_removes_case_only_duplicates() {
+        let mut properties = BTreeMap::new();
+        properties.insert("Enabled".to_string(), serde_yaml::Value::Bool(true));
+        properties.insert("enabled".to_string(), serde_yaml::Value::Bool(true));
+
+        ReflectionEngine::upsert_property(
+            "Script",
+            &mut properties,
+            "ENABLED",
+            serde_yaml::Value::Bool(false),
+            false,
+        )
+        .expect("Enabled should be canonicalized from reflection");
+
+        assert_eq!(properties.len(), 1);
+        assert_eq!(
+            properties.get("Enabled"),
+            Some(&serde_yaml::Value::Bool(false))
+        );
+        assert!(properties.get("enabled").is_none());
+    }
+
+    #[test]
     fn test_script_schema_uses_enabled_and_hides_legacy_disabled() {
         let schema_json = ReflectionEngine::get_full_schema("Script", &BTreeMap::new(), false);
         assert_eq!(schema_json["Properties"]["Enabled"]["value"], true);
         assert!(schema_json["Properties"].get("Disabled").is_none());
+    }
+
+    #[test]
+    fn test_decal_schema_uses_editable_content_and_vector_types() {
+        let schema_json = ReflectionEngine::get_full_schema("Decal", &BTreeMap::new(), false);
+        let properties = &schema_json["Properties"];
+
+        assert_eq!(properties["ColorMap"]["type"], "ContentId");
+        assert_eq!(properties["ColorMapContent"]["type"], "ContentId");
+        assert_eq!(properties["UVOffset"]["type"], "Vector2");
+        assert_eq!(properties["UVScale"]["type"], "Vector2");
+        assert_eq!(properties["Color3"]["value"], "#FFFFFF");
+        assert_eq!(properties["ColorMapContent"]["value"], "");
+        assert_eq!(properties["TexturePack"]["value"], "");
+        assert!(!properties["ColorMap"]["value"]
+            .to_string()
+            .contains("ContentId {"));
+        assert!(!properties["TexturePack"]["value"]
+            .to_string()
+            .contains("ContentId {"));
     }
 }

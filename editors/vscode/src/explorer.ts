@@ -15,7 +15,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   private readonly changeEmitter = new vscode.EventEmitter<RovueNode | undefined | null | void>();
   public readonly onDidChangeTreeData = this.changeEmitter.event;
   public readonly dragMimeTypes = ['text/uri-list'];
-  public readonly dropMimeTypes: string[] = [];
+  public readonly dropMimeTypes = ['text/uri-list'];
   private readonly roots: RovueNode[] = [];
   private selected?: RovueNode;
   private parentPickTarget?: RovueNode;
@@ -95,8 +95,47 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     if (uris) dataTransfer.set('text/uri-list', new vscode.DataTransferItem(uris));
   }
 
-  public handleDrop(_target: RovueNode | undefined, _dataTransfer: vscode.DataTransfer, _token: vscode.CancellationToken): void {
-    // Rovue only provides files as a drag source; it does not accept tree drops.
+  public async handleDrop(
+    target: RovueNode | undefined,
+    dataTransfer: vscode.DataTransfer,
+    _token: vscode.CancellationToken
+  ): Promise<void> {
+    if (!target) return;
+
+    const item = dataTransfer.get('text/uri-list');
+    if (!item) return;
+
+    const rawUris = await item.asString();
+    const sourceDirectories = [...new Set(
+      rawUris
+        .split(/\\r?\\n/)
+        .map((rawUri) => rawUri.trim())
+        .filter((rawUri) => rawUri && !rawUri.startsWith('#'))
+        .map((rawUri) => vscode.Uri.parse(rawUri))
+        .filter((uri) => uri.scheme === 'file')
+        .filter((uri) => [META_FILE, SCRIPT_FILE].includes(path.basename(uri.fsPath)))
+        .map((uri) => path.dirname(uri.fsPath))
+    )];
+    const targetPath = this.fsPath(target);
+
+    for (const sourcePath of sourceDirectories) {
+      if (!canMoveToParent(sourcePath, targetPath)) {
+        void vscode.window.showErrorMessage('Rovue: An instance cannot be parented to itself, its descendants, or its current parent.');
+        continue;
+      }
+
+      const sourceName = path.basename(sourcePath);
+      const destination = path.join(targetPath, sourceName);
+      try {
+        await this.cli.runJson(['mv', sourcePath, destination]);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+    }
+
+    target.hasChildren = true;
+    this.refresh();
   }
 
   public startParentPick(node: RovueNode): void {
@@ -239,6 +278,11 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
   public fsPath(node: RovueNode): string {
     return vscode.Uri.parse(node.uri).fsPath;
+  }
+
+  public workspaceRelativePath(node: RovueNode): string {
+    const relative = path.relative(path.resolve(this.config.root), path.resolve(this.fsPath(node)));
+    return (relative || '.').split(path.sep).join('/');
   }
 
   private updateNodeUris(node: RovueNode, directory: string): void {

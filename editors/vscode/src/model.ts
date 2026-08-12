@@ -15,6 +15,9 @@ export interface PropertyDescriptor {
   locked: boolean;
   tags: string[];
   options?: string[];
+  editor?: string;
+  editable?: boolean;
+  readOnlyReason?: string;
 }
 
 export interface SchemaResponse {

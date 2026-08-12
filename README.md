@@ -39,6 +39,14 @@ cargo build --release --package rovue-cli
 
 The executable is generated at `target/release/rovue` or `target/release/rovue.exe` on Windows.
 
+On Windows, install the release CLI into the current user's Cargo bin directory with the bundled script:
+
+```bat
+scripts\install-rovue.bat
+```
+
+The script installs it as `%USERPROFILE%\.cargo\bin\rovue.exe`.
+
 ### 2. Import the Studio plugin
 
 Build the plugin from `plugin/src`, then import the generated `.rbxm` file into Roblox Studio as a local plugin:
@@ -52,7 +60,7 @@ The plugin connects to `ws://127.0.0.1:7683` by default.
 ### 3. Create and serve a project
 
 ```bash
-rovue new MyGame
+rovue init MyGame
 cd MyGame
 rovue serve --verbose
 ```
@@ -163,10 +171,12 @@ Run `rovue --help` or `rovue <command> --help` for the complete interface.
 
 | Command | What it does |
 |---|---|
-| `new <name>` / `init <name>` | Initialize a project and its sync directory |
+| `init <name>` / `new <name>` | Initialize a project and its sync directory (`new` is a compatibility alias) |
+| `import rojo` | Convert a Rojo project into a separate Rovue project |
 | `serve` | Start the WebSocket server and filesystem watcher |
 | `build` | Export a `.rbxl`, `.rbxlx`, `.rbxm`, or `.rbxmx` file |
 | `sourcemap` | Generate a sourcemap, optionally in watch mode |
+| `info --value-compatibility` | Audit reflected Roblox default values and editor coverage |
 | `mk` / `create` | Create an instance folder with `meta.yaml` |
 | `rm` / `del` | Delete an instance directory |
 | `cp` / `copy` | Copy an instance directory |
@@ -192,6 +202,19 @@ rovue build --path src --output build/Shared.rbxmx --target model --xml
 ```
 
 Most commands also support the global `--json` option for machine-readable output.
+
+### Importing a Rojo project
+
+Rovue can convert the initial filesystem-oriented subset of a Rojo project without modifying the source project:
+
+```bash
+rovue import rojo --project default.project.json --output ./mygame-rovue --dry-run
+rovue import rojo --project default.project.json --output ./mygame-rovue
+```
+
+The importer converts Rojo trees, `$className`, `$properties`, `$tags`, folders, and common Lua script conventions into `rovue.yaml`, `meta.yaml`, and `init.luau`. The output directory must be dedicated and non-empty directories are rejected. Unsupported files stop the import by default; use `--allow-lossy` only when you explicitly want them preserved under `unconverted/` and listed in `.rovue-import-report.json`.
+
+The importer validates Roblox classes and properties through the generated reflection database instead of maintaining a separate hardcoded class list. See [`docs/roblox-compatibility.md`](docs/roblox-compatibility.md) for the current conservative support matrix, run `rovue info --value-compatibility --json` for the generated default-value audit, and see [`docs/protocol.md`](docs/protocol.md) for the sync envelope.
 
 ## <img src="assets/icons/wrench.svg" width="28" height="28" align="top" /> Development
 

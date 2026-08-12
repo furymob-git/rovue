@@ -103,9 +103,21 @@ impl MetaFile {
             }
         }
 
+        let mut canonical_properties = properties;
+        let property_keys: Vec<String> = canonical_properties.keys().cloned().collect();
+        for key in property_keys {
+            let canonical_key =
+                crate::reflection::ReflectionEngine::canonicalize_property_name(&class_name, &key);
+            if canonical_key != key {
+                if let Some(value) = canonical_properties.remove(&key) {
+                    canonical_properties.entry(canonical_key).or_insert(value);
+                }
+            }
+        }
+
         Ok(Self {
             class_name,
-            properties,
+            properties: canonical_properties,
             attributes,
             tags,
         })
@@ -127,8 +139,7 @@ impl MetaFile {
         if !self.properties.is_empty() {
             out.push_str("Properties:\n");
             for (k, v) in &self.properties {
-                let v_str = serde_yaml::to_string(v)?;
-                let trimmed = v_str.trim_end();
+                let trimmed = format_yaml_value(v)?;
                 if trimmed.contains('\n') {
                     out.push_str(&format!("  {}:\n", k));
                     for line in trimmed.lines() {
@@ -144,8 +155,7 @@ impl MetaFile {
             if !attrs.is_empty() {
                 out.push_str("Attributes:\n");
                 for (k, v) in attrs {
-                    let v_str = serde_yaml::to_string(v)?;
-                    let trimmed = v_str.trim_end();
+                    let trimmed = format_yaml_value(v)?;
                     if trimmed.contains('\n') {
                         out.push_str(&format!("  {}:\n", k));
                         for line in trimmed.lines() {
@@ -174,6 +184,19 @@ impl MetaFile {
 
         fs::rename(tmp_path, path)?;
         Ok(())
+    }
+}
+
+fn format_yaml_value(value: &serde_yaml::Value) -> Result<String> {
+    match value {
+        serde_yaml::Value::Sequence(items) => {
+            let rendered = items
+                .iter()
+                .map(format_yaml_value)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(format!("[{}]", rendered.join(", ")))
+        }
+        _ => Ok(serde_yaml::to_string(value)?.trim_end().to_string()),
     }
 }
 
