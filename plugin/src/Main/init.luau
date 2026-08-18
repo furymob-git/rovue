@@ -17,6 +17,7 @@ local Network = require(script.Parent.Network)
 local SyncClient = require(script.Parent.SyncClient)
 local StatusWidget = require(script.Parent.UI.StatusWidget)
 local DiffModal = require(script.Parent.UI.DiffModal)
+local TestRunner = require(script.Parent.TestRunner)
 
 local toolbar = plugin:CreateToolbar("Rovue Sync")
 local button = toolbar:CreateButton("Toggle Sync", "Enable or disable real-time filesystem sync", "rbxassetid://133731501997225")
@@ -24,10 +25,10 @@ local button = toolbar:CreateButton("Toggle Sync", "Enable or disable real-time 
 local isConnected = false
 local networkClient = Network.new("ws://127.0.0.1:7683")
 
-print("[Rovue Plugin] 🚀 Plugin initialized successfully!")
+networkClient:Log("[Rovue Plugin] 🚀 Plugin initialized successfully!")
 
 button.Click:Connect(function()
-	print("[Rovue Plugin] 🔘 Toggle Sync clicked! Current state:", isConnected)
+	networkClient:Log("[Rovue Plugin] 🔘 Toggle Sync clicked! Current state:", isConnected)
 	if isConnected then
 		networkClient:Disconnect()
 		button:SetActive(false)
@@ -41,11 +42,11 @@ end)
 
 mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 	if payload.action == "SYNC_HANDSHAKE" then
-		print("[Rovue Plugin] 🤝 Received SYNC_HANDSHAKE from server!")
+		networkClient:Log("[Rovue Plugin] 🤝 Received SYNC_HANDSHAKE from server!")
 		local data = payload.data or {}
 		local targetPlaceId = tonumber(data.placeId) or 0
 		if targetPlaceId ~= 0 and game.PlaceId ~= 0 and game.PlaceId ~= targetPlaceId then
-			warn(string.format("[Rovue] Place ID mismatch! Configured: %d, Current: %d. Sync aborted to protect place.", targetPlaceId, game.PlaceId))
+			networkClient:Warn(string.format("[Rovue] Place ID mismatch! Configured: %d, Current: %d. Sync aborted to protect place.", targetPlaceId, game.PlaceId))
 			networkClient:Disconnect()
 			button:SetActive(false)
 			isConnected = false
@@ -66,10 +67,11 @@ end)
 
 SyncClient.init(networkClient)
 StatusWidget.init(plugin, networkClient)
+TestRunner.init(networkClient, SyncClient)
 
 plugin.Unloading:Connect(function()
 	networkClient:Disconnect()
 	SyncClient.stop()
 	mainTrove:Clean()
-	print("[Rovue Plugin] 🛑 Plugin unloaded.")
+	networkClient:Log("[Rovue Plugin] 🛑 Plugin unloaded.")
 end)

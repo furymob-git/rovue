@@ -9,7 +9,9 @@ use crate::{Result, RovueError};
 use colored::Colorize;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
+use walkdir::WalkDir;
 
 type Tx = mpsc::UnboundedSender<Message>;
 
@@ -62,14 +65,18 @@ impl RovueServer {
             .map_err(|e: std::net::AddrParseError| RovueError::Generic(e.to_string()))?;
 
         let listener = TcpListener::bind(&addr).await?;
-        info!(
-            "🚀 Starting Rovue WebSocket server on {} [mode: {}] watching {}",
-            addr_str,
-            self.config.sync_mode,
-            self.watch_dir.display()
-        );
+        if self.verbose {
+            info!(
+                "🚀 Starting Rovue WebSocket server on {} [mode: {}] watching {}",
+                addr_str,
+                self.config.sync_mode,
+                self.watch_dir.display()
+            );
+        }
 
         let clients: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
+        let test_clients: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
+        let studio_hello: Arc<Mutex<Option<SyncPayload>>> = Arc::new(Mutex::new(None));
         let config_state = Arc::new(Mutex::new(self.config.clone()));
         let sync_engine = SyncEngine::new();
 
@@ -79,6 +86,7 @@ impl RovueServer {
             CoreWatcher::start_watching(&[self.watch_dir.clone(), current_dir.clone()], file_tx)?;
 
         let clients_clone = Arc::clone(&clients);
+        let test_clients_clone = Arc::clone(&test_clients);
         let config_state_clone = Arc::clone(&config_state);
         let sync_engine_clone = sync_engine.clone();
         let watch_dir_clone = self.watch_dir.clone();
@@ -113,7 +121,9 @@ impl RovueServer {
                         if let Some(mode) = self.mode_override {
                             new_config.sync_mode = mode;
                         }
-                        info!("🔄 Reloaded rovue.yaml configuration!");
+                        if verbose_mode {
+                            info!("🔄 Reloaded rovue.yaml configuration!");
+                        }
                         let mut cfg = config_state_clone.lock().await;
                         *cfg = new_config.clone();
 
@@ -125,6 +135,7 @@ impl RovueServer {
                                 "placeId": new_config.place_id,
                                 "syncMode": new_config.sync_mode,
                                 "priority": new_config.priority,
+                                "verbose": verbose_mode,
                                 "sync": new_config.effective_sync_rules()
                             }),
                         );
@@ -179,13 +190,16 @@ impl RovueServer {
                         let mut client_list = clients_clone.lock().await;
                         client_list.retain(|tx| tx.send(msg.clone()).is_ok());
                     }
+                    broadcast_test_trace(&test_clients_clone, "DISK_TO_STUDIO", &payload).await;
                 }
             }
         });
 
         while let Ok((stream, _)) = listener.accept().await {
             let clients_ref = Arc::clone(&clients);
+            let test_clients_ref = Arc::clone(&test_clients);
             let sync_ref = sync_engine.clone();
+            let studio_hello_ref = Arc::clone(&studio_hello);
             let current_cfg = config_state.lock().await.clone();
             let watch_dir_ref = self.watch_dir.clone();
             let verbose = self.verbose;
@@ -194,6 +208,8 @@ impl RovueServer {
                 if let Err(e) = handle_connection(
                     stream,
                     clients_ref,
+                    test_clients_ref,
+                    studio_hello_ref,
                     sync_ref,
                     current_cfg,
                     watch_dir_ref,
@@ -201,7 +217,9 @@ impl RovueServer {
                 )
                 .await
                 {
-                    warn!("Connection error: {}", e);
+                    if verbose {
+                        warn!("Connection error: {}", e);
+                    }
                 }
             });
         }
@@ -210,9 +228,21 @@ impl RovueServer {
     }
 }
 
+fn sort_node_paths_parent_first(paths: &mut [PathBuf]) {
+    paths.sort_by(|left, right| {
+        left.components()
+            .count()
+            .cmp(&right.components().count())
+            .then_with(|| left.cmp(right))
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     stream: TcpStream,
     clients: Arc<Mutex<Vec<Tx>>>,
+    test_clients: Arc<Mutex<Vec<Tx>>>,
+    studio_hello: Arc<Mutex<Option<SyncPayload>>>,
     sync_engine: SyncEngine,
     config: RovueConfig,
     watch_dir: PathBuf,
@@ -225,7 +255,7 @@ async fn handle_connection(
     let (mut ws_sender, mut ws_receiver) = ws_stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
 
-    clients.lock().await.push(tx);
+    clients.lock().await.push(tx.clone());
 
     if verbose {
         println!(
@@ -242,6 +272,7 @@ async fn handle_connection(
             "placeId": config.place_id,
             "syncMode": config.sync_mode,
             "priority": config.priority,
+            "verbose": verbose,
             "sync": config.effective_sync_rules()
         }),
     );
@@ -250,9 +281,19 @@ async fn handle_connection(
         let _ = ws_sender.send(Message::Text(json_str)).await;
     }
 
-    // Initial sync: Send all current disk nodes to connecting Studio client
+    // Initial sync: send parents before children. `RovueDom` stores nodes in a
+    // HashMap, so iterating over values directly could create a descendant
+    // before its parent. The plugin would then create the missing parent as a
+    // Folder and keep that class forever (for example, a Part fixture would
+    // become an unusable Folder). Keep the initial tree deterministic.
     if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir) {
-        for node in parsed_dom.nodes.values() {
+        let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
+        sort_node_paths_parent_first(&mut node_paths);
+
+        for node_path in node_paths {
+            let Some(node) = parsed_dom.nodes.get(&node_path) else {
+                continue;
+            };
             let roblox_path = SyncEngine::map_path_to_roblox(&node.path, &watch_dir, &config);
 
             let create_payload = SyncPayload::new(
@@ -270,8 +311,10 @@ async fn handle_connection(
                         &node.properties,
                         &node.class_name,
                     ),
-                    "Attributes": node.attributes,
-                    "Tags": node.tags
+                    "Attributes": node.attributes.clone().unwrap_or_default(),
+                    "AttributesComplete": true,
+                    "Tags": node.tags.clone().unwrap_or_default(),
+                    "TagsComplete": true
                 }),
             );
             if let Ok(json_str) = serde_json::to_string(&create_payload) {
@@ -293,6 +336,15 @@ async fn handle_connection(
         }
     }
 
+    // A Studio plugin may connect before the CLI test client. Replay the last
+    // Studio hello so `rovue test` can reliably detect an already-connected
+    // plugin instead of depending on connection timing.
+    if let Some(hello) = studio_hello.lock().await.clone() {
+        if let Ok(json_str) = serde_json::to_string(&hello) {
+            let _ = ws_sender.send(Message::Text(json_str)).await;
+        }
+    }
+
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             let _ = ws_sender.send(msg).await;
@@ -302,12 +354,61 @@ async fn handle_connection(
     let sync_mode = config.sync_mode;
     let config_clone = config.clone();
     let watch_dir_clone = watch_dir.clone();
+    let mut studio_transaction_id = None;
+    let mut registered_as_test_client = false;
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
             if let Ok(payload) = serde_json::from_str::<SyncPayload>(&text) {
+                if payload.source == "TEST_RUNNER" && !registered_as_test_client {
+                    test_clients.lock().await.push(tx.clone());
+                    registered_as_test_client = true;
+                }
+
+                // Roblox log events are diagnostic messages, not filesystem
+                // changes. Print their actual content and keep them out of the
+                // regular Studio -> Disk sync path.
+                if payload.action == SyncAction::LogMessage {
+                    if verbose {
+                        let level = payload
+                            .data
+                            .get("level")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("INFO");
+                        let message = payload
+                            .data
+                            .get("message")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("<empty Roblox log message>");
+                        println!(
+                            "{} [Studio -> Disk] LogMessage [{}]: {}",
+                            "📥".green(),
+                            level.yellow().bold(),
+                            message
+                        );
+                    }
+                    continue;
+                }
+
+                // The CLI E2E runner uses the same WebSocket transport as the
+                // plugin. These control/result messages must be routed to every
+                // connected client and must never be interpreted as file sync.
+                if matches!(
+                    &payload.action,
+                    SyncAction::ClientHello | SyncAction::RunTests | SyncAction::TestResult
+                ) {
+                    if payload.action == SyncAction::ClientHello && payload.source == "STUDIO" {
+                        studio_transaction_id = Some(payload.transaction_id.clone());
+                        *studio_hello.lock().await = Some(payload.clone());
+                    }
+                    broadcast_payload(&clients, &payload).await;
+                    continue;
+                }
                 if matches!(sync_mode, SyncMode::ToStudio | SyncMode::Manual) {
                     continue;
+                }
+                if payload.source == "STUDIO" {
+                    broadcast_test_trace(&test_clients, "STUDIO_TO_DISK", &payload).await;
                 }
                 handle_incoming_payload(
                     payload,
@@ -320,6 +421,105 @@ async fn handle_connection(
         }
     }
 
+    if let Some(transaction_id) = studio_transaction_id {
+        let mut hello = studio_hello.lock().await;
+        if hello
+            .as_ref()
+            .is_some_and(|payload| payload.transaction_id == transaction_id)
+        {
+            *hello = None;
+        }
+    }
+
+    Ok(())
+}
+
+async fn broadcast_test_trace(
+    clients: &Arc<Mutex<Vec<Tx>>>,
+    direction: &str,
+    payload: &SyncPayload,
+) {
+    let mut hasher = DefaultHasher::new();
+    payload.data.to_string().hash(&mut hasher);
+    let trace = SyncPayload::new(
+        SyncAction::TestTrace,
+        json!({
+            "direction": direction,
+            "action": format!("{:?}", payload.action),
+            "transactionId": payload.transaction_id,
+            "fingerprint": format!("{:016x}", hasher.finish()),
+            "path": payload.data.get("path").or_else(|| payload.data.get("oldPath")),
+        }),
+    );
+    let Ok(json_str) = serde_json::to_string(&trace) else {
+        return;
+    };
+    let message = Message::Text(json_str);
+    let mut client_list = clients.lock().await;
+    client_list.retain(|tx| tx.send(message.clone()).is_ok());
+}
+
+async fn broadcast_payload(clients: &Arc<Mutex<Vec<Tx>>>, payload: &SyncPayload) {
+    let Ok(json_str) = serde_json::to_string(payload) else {
+        return;
+    };
+    let message = Message::Text(json_str);
+    let mut client_list = clients.lock().await;
+    client_list.retain(|tx| tx.send(message.clone()).is_ok());
+}
+
+fn rewrite_instance_references(
+    sync_engine: &SyncEngine,
+    watch_dir: &Path,
+    config: &RovueConfig,
+    old_path: &str,
+    new_path: Option<&str>,
+    transaction_id: &str,
+) -> Result<()> {
+    let old_reference = SyncEngine::instance_reference_to_workspace(old_path, watch_dir, config);
+    let new_reference =
+        new_path.map(|path| SyncEngine::instance_reference_to_workspace(path, watch_dir, config));
+    if old_reference.is_empty() || new_reference.as_deref() == Some(old_reference.as_str()) {
+        return Ok(());
+    }
+
+    for entry in WalkDir::new(watch_dir)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+    {
+        if !entry.file_type().is_file() || entry.file_name() != "meta.yaml" {
+            continue;
+        }
+        let path = entry.path();
+        let mut meta = match MetaFile::load_from_file(path) {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        let mut changed = false;
+        for (property, value) in &mut meta.properties {
+            if ReflectionEngine::get_property_type(&meta.class_name, property).as_deref()
+                != Some("Instance")
+            {
+                continue;
+            }
+            let Some(reference) = value.as_str() else {
+                continue;
+            };
+            if reference == old_reference || reference.starts_with(&format!("{old_reference}/")) {
+                let suffix = reference.strip_prefix(&old_reference).unwrap_or("");
+                *value = serde_yaml::Value::String(match new_reference.as_deref() {
+                    Some(new_reference) => format!("{new_reference}{suffix}"),
+                    None => String::new(),
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            sync_engine.lock_path_with_transaction(path, transaction_id);
+            meta.save_atomic(path)?;
+            sync_engine.lock_path_with_transaction(path, transaction_id);
+        }
+    }
     Ok(())
 }
 
@@ -353,10 +553,12 @@ fn handle_incoming_payload(
                 let dir_path = SyncEngine::map_roblox_to_disk(path_str, watch_dir, config);
                 let init_path = dir_path.join("init.luau");
 
-                sync_engine.lock_path(&dir_path);
-                sync_engine.lock_path(&init_path);
+                sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&init_path, &payload.transaction_id);
                 fs::create_dir_all(&dir_path)?;
                 fs::write(&init_path, content_str)?;
+                sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&init_path, &payload.transaction_id);
             }
         }
         SyncAction::CreateInstance | SyncAction::UpdateProperty => {
@@ -364,8 +566,8 @@ fn handle_incoming_payload(
                 let dir_path = SyncEngine::map_roblox_to_disk(path_str, watch_dir, config);
                 let meta_path = dir_path.join("meta.yaml");
 
-                sync_engine.lock_path(&dir_path);
-                sync_engine.lock_path(&meta_path);
+                sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&meta_path, &payload.transaction_id);
                 fs::create_dir_all(&dir_path)?;
 
                 let class_name = payload
@@ -391,9 +593,18 @@ fn handle_incoming_payload(
                         config,
                     );
                     for (k, v) in &mapped_props {
-                        if let Ok(yaml_val) = serde_yaml::to_value(v) {
-                            let canonical_key =
-                                ReflectionEngine::canonicalize_property_name(&meta.class_name, k);
+                        let json_value = serde_json::to_value(v)?;
+                        let (normalized_key, normalized_value) =
+                            ReflectionEngine::normalize_script_property(
+                                &meta.class_name,
+                                k,
+                                &json_value,
+                            );
+                        if let Ok(yaml_val) = serde_yaml::to_value(normalized_value) {
+                            let canonical_key = ReflectionEngine::canonicalize_property_name(
+                                &meta.class_name,
+                                &normalized_key,
+                            );
                             ReflectionEngine::upsert_property(
                                 &meta.class_name,
                                 &mut meta.properties,
@@ -405,11 +616,25 @@ fn handle_incoming_payload(
                     }
                 }
 
-                if let Some(attrs) = payload.data.get("Attributes").and_then(|v| v.as_object()) {
+                if payload.data.get("Attributes").is_some()
+                    || payload.data.get("RemovedAttributes").is_some()
+                {
                     let mut attr_map = meta.attributes.unwrap_or_default();
-                    for (k, v) in attrs {
-                        if let Ok(yaml_val) = serde_yaml::to_value(v) {
-                            attr_map.insert(k.clone(), yaml_val);
+                    if let Some(attrs) = payload.data.get("Attributes").and_then(|v| v.as_object())
+                    {
+                        for (k, v) in attrs {
+                            if let Ok(yaml_val) = serde_yaml::to_value(v) {
+                                attr_map.insert(k.clone(), yaml_val);
+                            }
+                        }
+                    }
+                    if let Some(removed) = payload
+                        .data
+                        .get("RemovedAttributes")
+                        .and_then(|v| v.as_array())
+                    {
+                        for name in removed.iter().filter_map(|value| value.as_str()) {
+                            attr_map.remove(name);
                         }
                     }
                     meta.attributes = if attr_map.is_empty() {
@@ -434,14 +659,25 @@ fn handle_incoming_payload(
                 }
 
                 meta.save_atomic(&meta_path)?;
+                sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&meta_path, &payload.transaction_id);
             }
         }
         SyncAction::RemoveInstance => {
             if let Some(path_str) = payload.data.get("path").and_then(|v| v.as_str()) {
                 let dir_path = SyncEngine::map_roblox_to_disk(path_str, watch_dir, config);
-                sync_engine.lock_path(&dir_path);
+                sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
                 if dir_path.exists() {
+                    rewrite_instance_references(
+                        sync_engine,
+                        watch_dir,
+                        config,
+                        path_str,
+                        None,
+                        &payload.transaction_id,
+                    )?;
                     let _ = fs::remove_dir_all(&dir_path);
+                    sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
                 }
             }
         }
@@ -452,10 +688,21 @@ fn handle_incoming_payload(
             ) {
                 let old_dir = SyncEngine::map_roblox_to_disk(old_path, watch_dir, config);
                 let new_dir = SyncEngine::map_roblox_to_disk(new_path, watch_dir, config);
-                sync_engine.lock_path(&old_dir);
-                sync_engine.lock_path(&new_dir);
+                sync_engine.lock_path_with_transaction(&old_dir, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
                 if old_dir.exists() {
-                    let _ = fs::rename(&old_dir, &new_dir);
+                    fs::create_dir_all(new_dir.parent().unwrap_or_else(|| Path::new(".")))?;
+                    fs::rename(&old_dir, &new_dir)?;
+                    rewrite_instance_references(
+                        sync_engine,
+                        watch_dir,
+                        config,
+                        old_path,
+                        Some(new_path),
+                        &payload.transaction_id,
+                    )?;
+                    sync_engine.lock_path_with_transaction(&old_dir, &payload.transaction_id);
+                    sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
                 }
             }
         }
@@ -463,4 +710,27 @@ fn handle_incoming_payload(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sort_node_paths_parent_first;
+    use std::path::PathBuf;
+
+    #[test]
+    fn initial_sync_orders_parents_before_children() {
+        let mut paths = vec![
+            PathBuf::from("src/Folder/Part/TestScript"),
+            PathBuf::from("src"),
+            PathBuf::from("src/Folder"),
+            PathBuf::from("src/Folder/Part"),
+        ];
+
+        sort_node_paths_parent_first(&mut paths);
+
+        assert_eq!(paths[0], PathBuf::from("src"));
+        assert_eq!(paths[1], PathBuf::from("src/Folder"));
+        assert_eq!(paths[2], PathBuf::from("src/Folder/Part"));
+        assert_eq!(paths[3], PathBuf::from("src/Folder/Part/TestScript"));
+    }
 }

@@ -168,7 +168,14 @@ function Serializer.deserializeValue(current: any, value: any, resolveInstance: 
 		end
 		return if #points > 0 then ColorSequence.new(points) else value
 	elseif valueType == "Faces" then
-		local text = string.lower(tostring(value))
+		local text
+		if type(value) == "table" then
+			local parts = {}
+			for _, item in ipairs(value) do table.insert(parts, tostring(item)) end
+			text = string.lower(table.concat(parts, ","))
+		else
+			text = string.lower(tostring(value))
+		end
 		return Faces.new(
 			string.find(text, "top", 1, true) ~= nil,
 			string.find(text, "bottom", 1, true) ~= nil,
@@ -178,12 +185,19 @@ function Serializer.deserializeValue(current: any, value: any, resolveInstance: 
 			string.find(text, "back", 1, true) ~= nil
 		)
 	elseif valueType == "Axes" then
-		local text = string.upper(tostring(value))
-		return Axes.new(
-			string.find(text, "X", 1, true) ~= nil,
-			string.find(text, "Y", 1, true) ~= nil,
-			string.find(text, "Z", 1, true) ~= nil
-		)
+		local text
+		if type(value) == "table" then
+			local parts = {}
+			for _, item in ipairs(value) do table.insert(parts, tostring(item)) end
+			text = string.upper(table.concat(parts, ","))
+		else
+			text = string.upper(tostring(value))
+		end
+		local axes = {}
+		if string.find(text, "X", 1, true) then table.insert(axes, Enum.Axis.X) end
+		if string.find(text, "Y", 1, true) then table.insert(axes, Enum.Axis.Y) end
+		if string.find(text, "Z", 1, true) then table.insert(axes, Enum.Axis.Z) end
+		return Axes.new(table.unpack(axes))
 	elseif valueType == "Font" then
 		local family, weight, style = string.match(tostring(value), "^%s*(.-)%s*,%s*(.-)%s*,%s*(.-)%s*$")
 		if family then
@@ -268,20 +282,23 @@ function Serializer.serializeValue(val: any): any
 	elseif valType == "PhysicalProperties" then
 		local ok, result = pcall(function()
 			if val.Density then
-				return string.format("%s, %s, %s, %s, %s, %s", val.Density, val.Friction, val.Elasticity, val.FrictionWeight, val.ElasticityWeight, val.AcousticAbsorption or 0)
+				return string.format("%s, %s, %s, %s, %s, %s", val.Density, val.Friction, val.Elasticity, val.FrictionWeight, val.ElasticityWeight, val.AcousticAbsorption or 1)
 			end
 			return "Default"
 		end)
 		return if ok then result else "Default"
-	elseif valType == "Faces" then
-		local names = {}
-		for _, name in ipairs({ "Top", "Bottom", "Left", "Right", "Front", "Back" }) do
-			if val[name] then table.insert(names, name) end
-		end
-		return table.concat(names, ", ")
 	elseif valType == "Axes" then
 		local names = {}
 		for _, name in ipairs({ "X", "Y", "Z" }) do
+			local ok, enabled = pcall(function()
+				return val[name]
+			end)
+			if ok and enabled == true then table.insert(names, name) end
+		end
+		return table.concat(names, ", ")
+	elseif valType == "Faces" then
+		local names = {}
+		for _, name in ipairs({ "Top", "Bottom", "Left", "Right", "Front", "Back" }) do
 			if val[name] then table.insert(names, name) end
 		end
 		return table.concat(names, ", ")

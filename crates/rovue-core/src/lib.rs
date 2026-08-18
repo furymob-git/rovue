@@ -115,7 +115,7 @@ mod tests {
             parsed.properties.get("Enabled"),
             Some(&serde_yaml::Value::Bool(true))
         );
-        assert!(parsed.properties.get("enabled").is_none());
+        assert!(!parsed.properties.contains_key("enabled"));
     }
 
     #[test]
@@ -133,7 +133,7 @@ mod tests {
             parsed.properties.get("Archivable"),
             Some(&serde_yaml::Value::Bool(false))
         );
-        assert!(parsed.properties.get("archivable").is_none());
+        assert!(!parsed.properties.contains_key("archivable"));
     }
 
     #[test]
@@ -194,7 +194,7 @@ mod tests {
             properties.get("Enabled"),
             Some(&serde_yaml::Value::Bool(false))
         );
-        assert!(properties.get("enabled").is_none());
+        assert!(!properties.contains_key("enabled"));
     }
 
     #[test]
@@ -202,6 +202,31 @@ mod tests {
         let schema_json = ReflectionEngine::get_full_schema("Script", &BTreeMap::new(), false);
         assert_eq!(schema_json["Properties"]["Enabled"]["value"], true);
         assert!(schema_json["Properties"].get("Disabled").is_none());
+    }
+
+    #[test]
+    fn test_legacy_script_disabled_property_normalizes_to_enabled() {
+        let (key, value) = ReflectionEngine::normalize_script_property(
+            "Script",
+            "Disabled",
+            &serde_json::json!(false),
+        );
+        assert_eq!(key, "Enabled");
+        assert_eq!(value, serde_json::json!(true));
+    }
+
+    #[test]
+    fn test_legacy_script_property_is_normalized_when_loading_yaml() {
+        let parsed = MetaFile::parse(
+            "ClassName: Script\nProperties:\n  Disabled: false\n  RunContext: Plugin\n",
+        )
+        .expect("metadata should parse");
+
+        assert_eq!(
+            parsed.properties.get("Enabled"),
+            Some(&serde_yaml::Value::Bool(true))
+        );
+        assert!(!parsed.properties.contains_key("Disabled"));
     }
 
     #[test]

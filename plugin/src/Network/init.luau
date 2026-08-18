@@ -16,9 +16,14 @@ Network.PROTOCOL_VERSION = 1
 export type NetworkClient = {
 	url: string,
 	connected: boolean,
+	verbose: boolean,
 	OnMessage: any,
 	Connect: (self: any) -> (),
 	Disconnect: (self: any) -> (),
+	SetVerbose: (self: any, verbose: boolean) -> (),
+	IsVerbose: (self: any) -> boolean,
+	Log: (self: any, ...any) -> (),
+	Warn: (self: any, ...any) -> (),
 	Send: (self: any, action: string, data: any) -> (),
 }
 
@@ -26,6 +31,7 @@ function Network.new(url: string?): NetworkClient
 	local self = setmetatable({}, Network)
 	self.url = url or "ws://127.0.0.1:7683"
 	self.connected = false
+	self.verbose = false
 	self._connecting = false
 	self.OnMessage = Signal()
 	self.webSocket = nil
@@ -39,8 +45,6 @@ function Network:Connect()
 		return
 	end
 	self._isActive = true
-	print(string.format("[Rovue Plugin] 🔌 Connecting WebSocket to %s...", self.url))
-
 	task.spawn(function()
 		self:_connectLoop()
 	end)
@@ -51,6 +55,9 @@ function Network:_connectLoop()
 	while self._isActive do
 		if not self.connected and not self._connecting then
 			self._connecting = true
+			-- Verbosity is granted by each server handshake; never carry it
+			-- across a reconnect before the new server has authorized it.
+			self.verbose = false
 			self._trove:Clean()
 
 			local success, client = pcall(function()
@@ -68,7 +75,7 @@ function Network:_connectLoop()
 							if not self.connected then
 								self.connected = true
 								self._connecting = false
-								print("[Rovue Plugin] ✅ Connected to Rovue server!")
+								self:Log("[Rovue Plugin] ✅ Connected to Rovue server!")
 								self:Send("CLIENT_HELLO", {
 									placeId = game.PlaceId,
 									jobId = game.JobId,
@@ -82,7 +89,7 @@ function Network:_connectLoop()
 					if not self.connected then
 						self.connected = true
 						self._connecting = false
-						print("[Rovue Plugin] ✅ Connected to Rovue server!")
+						self:Log("[Rovue Plugin] ✅ Connected to Rovue server!")
 					end
 
 					local msgStr = ""
@@ -99,6 +106,9 @@ function Network:_connectLoop()
 					end)
 
 					if decodeOk and payload then
+						if payload.action == "SYNC_HANDSHAKE" then
+							self.verbose = payload.data ~= nil and payload.data.verbose == true
+						end
 						self.OnMessage:Fire(payload)
 					end
 				end)
@@ -106,7 +116,7 @@ function Network:_connectLoop()
 				pcall(function()
 					self._trove:Connect(client.Closed, function()
 						if self.connected then
-							warn("[Rovue Plugin] ⚠️ WebSocket Connection Closed.")
+							self:Warn("[Rovue Plugin] ⚠️ WebSocket Connection Closed.")
 						end
 						self.connected = false
 						self._connecting = false
@@ -125,7 +135,7 @@ function Network:_connectLoop()
 				end)
 			else
 				self._connecting = false
-				print("[Rovue Plugin] 🔌 Server offline at " .. self.url .. " (Retrying in 3s...)")
+				self:Log("[Rovue Plugin] 🔌 Server offline at " .. self.url .. " (Retrying in 3s...)")
 			end
 		end
 		task.wait(retryDelay)
@@ -143,7 +153,27 @@ function Network:Disconnect()
 		end)
 		self.webSocket = nil
 	end
-	print("[Rovue Plugin] 🛑 WebSocket Disconnected.")
+	self:Log("[Rovue Plugin] 🛑 WebSocket Disconnected.")
+end
+
+function Network:SetVerbose(verbose: boolean)
+	self.verbose = verbose
+end
+
+function Network:IsVerbose(): boolean
+	return self.verbose
+end
+
+function Network:Log(...: any)
+	if self.verbose then
+		print(...)
+	end
+end
+
+function Network:Warn(...: any)
+	if self.verbose then
+		warn(...)
+	end
 end
 
 function Network:Send(action: string, data: any)

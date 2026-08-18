@@ -19,12 +19,22 @@ impl ProjectBuilder {
         is_place: bool,
         use_xml: bool,
     ) -> Result<()> {
+        Self::build_with_root_name(source_dir, output_file, is_place, use_xml, None)
+    }
+
+    pub fn build_with_root_name(
+        source_dir: &Path,
+        output_file: &Path,
+        is_place: bool,
+        use_xml: bool,
+        root_name: Option<&str>,
+    ) -> Result<()> {
         let parsed_dom = ProjectParser::parse_directory(source_dir)?;
 
         let (weak_dom, root_refs) = if is_place {
             Self::build_place_dom(&parsed_dom, source_dir)?
         } else {
-            Self::build_model_dom(&parsed_dom, source_dir, output_file)?
+            Self::build_model_dom(&parsed_dom, source_dir, output_file, root_name)?
         };
 
         if let Some(parent) = output_file.parent() {
@@ -123,16 +133,14 @@ impl ProjectBuilder {
         parsed_dom: &RovueDom,
         source_dir: &Path,
         output_file: &Path,
+        root_name: Option<&str>,
     ) -> Result<(WeakDom, Vec<rbx_dom_weak::types::Ref>)> {
-        let container_name = source_dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_else(|| {
-                output_file
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Model")
-            });
+        let container_name = root_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| source_dir.file_name().and_then(|s| s.to_str()))
+            .or_else(|| output_file.file_stem().and_then(|s| s.to_str()))
+            .unwrap_or("Model");
 
         let root_builder = InstanceBuilder::new("Folder").with_name(container_name);
         let mut weak_dom = WeakDom::new(root_builder);

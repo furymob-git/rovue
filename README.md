@@ -55,7 +55,7 @@ Build the plugin from `plugin/src`, then import the generated `.rbxm` file into 
 rovue build --path plugin/src --output build/rovue-roblox-plugin.rbxm --target model
 ```
 
-The plugin connects to `ws://127.0.0.1:7683` by default.
+The plugin connects to `ws://127.0.0.1:7683` by default. Rovue and the plugin are silent by default; add `--verbose` to `rovue serve` (or `rovue test`) when you need diagnostic logs. This only controls Rovue/plugin diagnostics, not `print` calls made by your own Roblox scripts.
 
 ### 3. Create and serve a project
 
@@ -188,7 +188,7 @@ Run `rovue --help` or `rovue <command> --help` for the complete interface.
 | `reset` | Remove properties and restore defaults |
 | `fmt` | Validate and format `meta.yaml` files |
 | `push` | Send a push trigger to Studio |
-| `test` | Invoke the current Studio test integration entry point |
+| `test` | Run the end-to-end sync suite through the connected Studio plugin (`--suite`, `--verbose`, `--cleanup-only`) |
 
 Useful examples:
 
@@ -197,11 +197,37 @@ rovue tree src --show-class
 rovue get src/Shared --schema
 rovue set src/Spawn --Anchored true --Color "#00FF00"
 rovue fmt src --check
+rovue test --cleanup-only
+rovue test --suite orchestration,cleanup,advanced-types
+rovue test --suite all --timeout 30 --json
 rovue build --path src --output build/MyGame.rbxl --target place
 rovue build --path src --output build/Shared.rbxmx --target model --xml
 ```
 
 Most commands also support the global `--json` option for machine-readable output.
+
+### End-to-end test suites
+
+`rovue test` uses a temporary `__rovue_e2e_<id>` fixture and a persistent
+`.rovue-e2e-cleanup.json` guard. If the CLI or Studio is interrupted, the next run
+removes orphaned disk fixtures, asks the plugin to remove matching Studio instances,
+and keeps the existing server untouched when port `7683` is already occupied.
+
+Use `--suite` with a comma-separated list, or `all` (the default):
+
+| Suite | Coverage |
+|---|---|
+| `orchestration` | startup deadlines, multiple clients, reconnect and resync |
+| `cleanup` | orphan guards, interruption-safe cleanup, final fixture removal |
+| `multi-scope` | sync-rule isolation and out-of-scope instance protection |
+| `windows-paths` | extended paths, backslashes, spaces, Unicode and relative references |
+| `advanced-types` | sequences, BrickColor, enums, physical properties, fonts, faces, axes, Rect and Ray |
+| `references` | descendants, multiple ObjectValues, rename/move/delete/recreate and reference repair |
+| `diagnostics` | anti-echo counts, conflict convergence and transaction trace context |
+
+The suite runner enforces a global deadline as well as a deadline for every Studio
+step. `--keep-fixture` intentionally preserves both the fixture and cleanup guard;
+`rovue test --cleanup-only` is the recovery command for interrupted runs.
 
 ### Importing a Rojo project
 
@@ -269,8 +295,8 @@ A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset a
 
 ### Still evolving
 
-- End-to-end WebSocket and Roblox Studio integration tests.
-- Full Studio test protocol behind `rovue test`.
+- End-to-end WebSocket and Roblox Studio integration tests are available through `rovue test`.
+- The Studio test protocol covers sync directions, conflict handling, echo suppression, references, and cleanup.
 - A complete Luau minification pass behind `build --minify`.
 - VS Code extension implementation, currently a scaffold.
 - Conflict priority policy beyond handshake metadata and UI foundations.

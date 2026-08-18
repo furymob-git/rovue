@@ -26,7 +26,9 @@ Every sync message uses the following JSON envelope:
 - `REMOVE_INSTANCE`
 - `RENAME_INSTANCE`
 - `LOG_MESSAGE`
-- `TEST_RESULT`
+- `RUN_TESTS` (sent by the CLI test runner to the Studio plugin)
+- `TEST_RESULT` (sent by the Studio plugin for each test step)
+- `TEST_TRACE` (server-side diagnostic trace delivered to the CLI test runner)
 - `PUSH_TRIGGER`
 - `ACK`
 - `FORCE_OVERWRITE_DISK`
@@ -41,3 +43,23 @@ Unknown actions must be rejected or reported instead of being silently interpret
 3. `transactionId` identifies one logical change and must be preserved in acknowledgements.
 4. Path mapping belongs to the configuration/path-mapping layer, not to individual plugin features.
 5. Conflict resolution and acknowledgement semantics are still being hardened; the current version is a compatibility baseline, not a claim of complete distributed transaction semantics.
+
+## Studio test runner
+
+`rovue test` starts an isolated local server session, creates a temporary fixture under `src`, and sends `RUN_TESTS` steps through the same WebSocket connection used by the plugin. The plugin replies with a `TEST_RESULT` carrying the step identifier, pass/fail status, and diagnostic message. Filesystem and Studio-originated sync events are mirrored as `TEST_TRACE` messages so the CLI can assert anti-echo behavior as well as final state. A trace contains the direction, action, path, original transaction id, and a deterministic payload fingerprint:
+
+```json
+{
+  "direction": "STUDIO_TO_DISK",
+  "action": "UpdateProperty",
+  "path": "game.Workspace.Part",
+  "transactionId": "uuid",
+  "fingerprint": "0123456789abcdef"
+}
+```
+
+The runner refuses to start when port 7683 is already occupied, and only terminates the server process it spawned.
+
+The handshake carries a `verbose` boolean. It is `false` by default and becomes `true` only when the server was started with `rovue serve --verbose` or the test runner was started with `rovue test --verbose`. The plugin, including its network, sync, and test-runner diagnostics, stays silent when this flag is false. Roblox scripts can still write their own messages to Studio's native Output window; Rovue does not intercept or suppress application-level logging.
+
+The fixture covers initial disk-to-Studio sync, properties and Roblox value types, scripts and source, attributes, tags, instance references, Studio-to-disk persistence, rename/move/delete propagation, conflict timing, reconnect handling, sync-scope isolation, and cleanup. Suites can be selected with `--suite orchestration,cleanup,multi-scope,windows-paths,advanced-types,references,diagnostics`; `--suite all` runs every suite. Windows-path scenarios normalize extended (`\\?\\`) paths, separators, spaces, and Unicode before comparing workspace references. Use `rovue test --timeout <seconds>` to change the per-step timeout (the complete session also has a bounded global deadline), `--verbose` to enable plugin/server diagnostics, or `--keep-fixture` to retain the disk fixture for debugging. A persistent `.rovue-e2e-cleanup.json` guard records the active fixture and is removed only after a successful session; the next run detects guarded or `__rovue_e2e_*` directories, removes their disk copies, and asks Studio to remove matching orphan instances before starting new scenarios. Use `rovue test --cleanup-only` to perform only that cleanup. A connected Studio plugin is required when orphan Studio instances need removal; the command also attempts Roblox cleanup after a failed scenario.

@@ -7,13 +7,26 @@ use serde_json::{json, Map, Value};
 use serde_yaml::Value as YamlValue;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const ECHO_GUARD_DURATION: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone)]
+struct EchoGuard {
+    expires_at: Instant,
+    _transaction_id: Option<String>,
+    expected_fingerprint: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct SyncEngine {
-    echo_suppression: Arc<Mutex<HashMap<PathBuf, Instant>>>,
+    // These guards suppress filesystem events caused by a Studio-originated
+    // write. They intentionally remain active for the full window so duplicate
+    // Windows watcher events cannot escape on the second or third notification.
+    echo_suppression: Arc<Mutex<HashMap<PathBuf, EchoGuard>>>,
 }
 
 impl Default for SyncEngine {
@@ -30,16 +43,41 @@ impl SyncEngine {
     }
 
     pub fn lock_path(&self, path: &Path) {
+        self.mark_written(path, None);
+    }
+
+    pub fn lock_path_with_transaction(&self, path: &Path, transaction_id: &str) {
+        self.mark_written(path, Some(transaction_id));
+    }
+
+    pub fn mark_written(&self, path: &Path, transaction_id: Option<&str>) {
         if let Ok(mut map) = self.echo_suppression.lock() {
-            map.insert(path.to_path_buf(), Instant::now() + Duration::from_secs(2));
+            map.insert(
+                Self::echo_key(path),
+                EchoGuard {
+                    expires_at: Instant::now() + ECHO_GUARD_DURATION,
+                    _transaction_id: transaction_id.map(str::to_string),
+                    expected_fingerprint: Self::file_fingerprint(path),
+                },
+            );
         }
     }
 
     pub fn is_locked(&self, path: &Path) -> bool {
         if let Ok(mut map) = self.echo_suppression.lock() {
             let now = Instant::now();
-            map.retain(|_, expiry| *expiry > now);
-            map.contains_key(path)
+            map.retain(|_, guard| guard.expires_at > now);
+            let key = Self::echo_key(path);
+            let Some(guard) = map.get(&key) else {
+                return false;
+            };
+            if let Some(expected) = guard.expected_fingerprint {
+                if Self::file_fingerprint(path) != Some(expected) {
+                    map.remove(&key);
+                    return false;
+                }
+            }
+            true
         } else {
             false
         }
@@ -47,7 +85,7 @@ impl SyncEngine {
 
     pub fn unlock_path(&self, path: &Path) {
         if let Ok(mut map) = self.echo_suppression.lock() {
-            map.remove(path);
+            map.remove(&Self::echo_key(path));
         }
     }
 
@@ -58,6 +96,17 @@ impl SyncEngine {
             .or_else(|| s.strip_prefix("\\\\?\\"))
             .unwrap_or(&s);
         s.trim_matches('/').to_string()
+    }
+
+    fn echo_key(path: &Path) -> PathBuf {
+        PathBuf::from(Self::normalize_path_str(path))
+    }
+
+    fn file_fingerprint(path: &Path) -> Option<u64> {
+        let bytes = fs::read(path).ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Some(hasher.finish())
     }
 
     pub fn map_path_to_roblox(dir_path: &Path, watch_dir: &Path, config: &RovueConfig) -> String {
@@ -90,18 +139,26 @@ impl SyncEngine {
             let target = rule.target.trim().replace('.', "/");
             let rule_src = rule.src.display().to_string().replace('\\', "/");
             let rule_src_clean = rule_src.trim_matches('/');
+            let rule_src_relative =
+                if rule_src_clean == "." || rule_src_clean.is_empty() || rule_src_clean == "src" {
+                    ""
+                } else {
+                    rule_src_clean
+                        .strip_prefix("src/")
+                        .unwrap_or(rule_src_clean)
+                };
 
-            if rule_src_clean == "." || rule_src_clean.is_empty() || rule_src_clean == "src" {
+            if rule_src_relative.is_empty() {
                 if rel_clean.is_empty() {
                     return target;
                 } else {
                     return format!("{}/{}", target, rel_clean);
                 }
-            } else if rel_clean == rule_src_clean
-                || rel_clean.starts_with(&format!("{}/", rule_src_clean))
+            } else if rel_clean == rule_src_relative
+                || rel_clean.starts_with(&format!("{}/", rule_src_relative))
             {
                 let sub = rel_clean
-                    .strip_prefix(rule_src_clean)
+                    .strip_prefix(rule_src_relative)
                     .unwrap_or(rel_clean)
                     .trim_matches('/');
                 if sub.is_empty() {
@@ -217,10 +274,8 @@ impl SyncEngine {
         watch_dir: &Path,
         config: &RovueConfig,
     ) -> String {
-        let reference = reference.trim().replace('\\', "/");
-        if reference.is_empty()
-            || (!reference.starts_with("game/") && !reference.starts_with("DataModel/"))
-        {
+        let reference = reference.trim().replace(['\\', '.'], "/");
+        if reference.is_empty() {
             return reference;
         }
 
@@ -292,12 +347,16 @@ impl SyncEngine {
         properties: &BTreeMap<String, YamlValue>,
         class_name: &str,
     ) -> BTreeMap<String, String> {
+        // The plugin needs declared types whenever Studio reports a nil/default
+        // value (for example CustomPhysicalProperties) or a compatible Roblox
+        // representation (Font can otherwise look like EnumItem). Keep the
+        // historical helper name for protocol compatibility, but advertise all
+        // reflected property types rather than only Instance references.
         properties
             .keys()
             .filter_map(|key| {
-                (ReflectionEngine::get_property_type(class_name, key).as_deref()
-                    == Some("Instance"))
-                .then(|| (key.clone(), "Instance".to_string()))
+                ReflectionEngine::get_property_type(class_name, key)
+                    .map(|type_name| (key.clone(), type_name))
             })
             .collect()
     }
@@ -326,12 +385,7 @@ impl SyncEngine {
         } else {
             workspace.join(path)
         };
-        Self::relative_path_string(
-            &absolute
-                .strip_prefix(&workspace)
-                .unwrap_or(&absolute)
-                .to_path_buf(),
-        )
+        Self::relative_path_string(absolute.strip_prefix(&workspace).unwrap_or(&absolute))
     }
 
     fn relative_path_string(path: &Path) -> String {
@@ -376,7 +430,6 @@ impl SyncEngine {
         config: &RovueConfig,
     ) -> Result<Option<SyncPayload>> {
         if self.is_locked(path) {
-            self.unlock_path(path);
             return Ok(None);
         }
 
@@ -408,8 +461,10 @@ impl SyncEngine {
                     "ClassName": meta.class_name,
                     "Properties": Self::map_instance_properties_to_roblox(&meta.properties, &meta.class_name, base_dir, config),
                     "PropertyTypes": Self::instance_property_types(&meta.properties, &meta.class_name),
-                    "Attributes": meta.attributes,
-                    "Tags": meta.tags
+                    "Attributes": meta.attributes.unwrap_or_default(),
+                    "AttributesComplete": true,
+                    "Tags": meta.tags.unwrap_or_default(),
+                    "TagsComplete": true
                 }),
             );
             return Ok(Some(payload));
@@ -425,7 +480,6 @@ impl SyncEngine {
         config: &RovueConfig,
     ) -> Result<Option<SyncPayload>> {
         if self.is_locked(path) {
-            self.unlock_path(path);
             return Ok(None);
         }
 
@@ -494,6 +548,30 @@ mod tests {
     }
 
     #[test]
+    fn echo_guard_suppresses_duplicate_windows_watcher_events() {
+        let engine = SyncEngine::new();
+        engine.lock_path(Path::new("C:/Project/src/NicePart/meta.yaml"));
+
+        let watcher_path = Path::new(r"\\?\C:\Project\src\NicePart\meta.yaml");
+        assert!(engine.is_locked(watcher_path));
+        assert!(engine.is_locked(watcher_path));
+
+        engine.unlock_path(watcher_path);
+        assert!(!engine.is_locked(watcher_path));
+    }
+
+    #[test]
+    fn echo_guard_allows_a_real_file_change_during_the_guard_window() {
+        let path = std::env::temp_dir().join(format!("rovue-echo-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, "before").unwrap();
+        let engine = SyncEngine::new();
+        engine.lock_path(&path);
+        fs::write(&path, "real user edit").unwrap();
+        assert!(!engine.is_locked(&path));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn instance_reference_round_trips_between_workspace_and_roblox_paths() {
         let mut config = RovueConfig::default_project("InstanceRefs");
         config.sync = Some(vec![SyncRule {
@@ -532,6 +610,49 @@ mod tests {
                 &config,
             ),
             "src/Workspace/Target"
+        );
+    }
+
+    #[test]
+    fn multiple_sync_rules_keep_paths_isolated() {
+        let mut config = RovueConfig::default_project("MultipleRules");
+        config.sync = Some(vec![
+            SyncRule {
+                name: None,
+                src: PathBuf::from("src/First"),
+                target: "game.Workspace.First".to_string(),
+            },
+            SyncRule {
+                name: None,
+                src: PathBuf::from("src/Second"),
+                target: "game.ServerStorage.Second".to_string(),
+            },
+        ]);
+
+        assert_eq!(
+            SyncEngine::map_path_to_roblox(Path::new("src/First/Thing"), Path::new("src"), &config,),
+            "game/Workspace/First/Thing"
+        );
+        assert_eq!(
+            SyncEngine::map_path_to_roblox(
+                Path::new("src/Second/Thing"),
+                Path::new("src"),
+                &config,
+            ),
+            "game/ServerStorage/Second/Thing"
+        );
+    }
+
+    #[test]
+    fn raw_studio_instance_reference_maps_back_to_workspace_path() {
+        let config = RovueConfig::default_project("RawRefs");
+        assert_eq!(
+            SyncEngine::instance_reference_to_workspace(
+                "Workspace.Nodeal.Target",
+                Path::new("src"),
+                &config,
+            ),
+            "src/Workspace/Nodeal/Target"
         );
     }
 

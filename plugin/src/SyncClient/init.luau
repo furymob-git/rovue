@@ -1,7 +1,7 @@
 --!strict
 --[[
 	SyncClient
-	Full WebSocket Core Sync Engine for Rovue with Trove, Zero-Echo StudioLocks, and DataModel Listeners
+	Full WebSocket Core Sync Engine for Rovue with Trove, directional echo guards, and DataModel Listeners
 --]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -31,10 +31,17 @@ local SyncClient = {}
 SyncClient.IsActive = false
 SyncClient.IsConnected = false
 SyncClient.SyncMode = "bidirectional"
+SyncClient.Verbose = false
 SyncClient.SyncRules = {} :: { any }
-SyncClient.StudioLocks = {} :: { [string]: number }
+SyncClient.EchoLocks = {} :: { [string]: any }
+SyncClient.ExpectedProperties = {} :: { [string]: any }
+SyncClient.ExpectedAttributes = {} :: { [string]: any }
+SyncClient.ExpectedTags = {} :: { [string]: any }
+SyncClient.ApplyingIncoming = {} :: { [string]: number }
+SyncClient.ApplyingIncomingIds = {} :: { [string]: number }
 SyncClient.ActiveIncomingTx = {} :: { [string]: boolean }
 SyncClient.PendingTx = {} :: { [string]: boolean }
+SyncClient.PendingReferences = {} :: { any }
 SyncClient.InstanceTroves = {} :: { [Instance]: any }
 SyncClient.CachedPaths = {} :: { [Instance]: string }
 SyncClient.LastSyncedSource = {} :: { [string]: string }
@@ -43,6 +50,269 @@ SyncClient.DebounceTime = 0.05
 SyncClient.Network = nil :: any
 SyncClient._mainTrove = Trove.new()
 SyncClient._listenersTrove = SyncClient._mainTrove:Extend()
+
+local ECHO_LOCK_SECONDS = 1
+
+function SyncClient.log(...: any)
+	if SyncClient.Verbose then
+		print(...)
+	end
+end
+
+local function fingerprint(value: any): string
+	local serialized = Serializer.serializeValue(value)
+	if type(serialized) == "table" then
+		local keys = {}
+		for key, _ in pairs(serialized) do
+			table.insert(keys, tostring(key))
+		end
+		table.sort(keys)
+		local parts = {}
+		for _, key in ipairs(keys) do
+			table.insert(parts, key .. "=" .. tostring(serialized[key]))
+		end
+		return table.concat(parts, ";")
+	end
+	return typeof(serialized) .. ":" .. tostring(serialized)
+end
+
+local function tagsFingerprint(tags: { string }): string
+	local sorted = table.clone(tags)
+	table.sort(sorted)
+	return fingerprint(sorted)
+end
+
+function SyncClient.pathKey(pathStr: string): string
+	local normalized = string.gsub(pathStr or "", "\\\\", "/")
+	normalized = string.gsub(normalized, "%.", "/")
+	if normalized == "" or normalized == "game" or normalized == "DataModel" then
+		return "game"
+	end
+	if not string.find(normalized, "^game/") and not string.find(normalized, "^DataModel/") then
+		normalized = "game/" .. normalized
+	end
+	normalized = string.gsub(normalized, "^DataModel/", "game/")
+	return string.gsub(normalized, "/+", "/")
+end
+
+function SyncClient.instanceKey(inst: Instance): string
+	return SyncClient.pathKey(inst:GetFullName())
+end
+
+function SyncClient.canonicalPropertyName(inst: Instance, property: string): string
+	if property == "Disabled" and inst:IsA("LuaSourceContainer") then
+		return "Enabled"
+	end
+	return property
+end
+
+function SyncClient.pruneEchoState()
+	local now = os.clock()
+	for key, lock in pairs(SyncClient.EchoLocks) do
+		if lock.expiresAt <= now then
+			SyncClient.EchoLocks[key] = nil
+		end
+	end
+	for _, expectedMap in ipairs({ SyncClient.ExpectedProperties, SyncClient.ExpectedAttributes }) do
+		for key, properties in pairs(expectedMap) do
+			for property, expected in pairs(properties) do
+				if expected.expiresAt <= now then
+					properties[property] = nil
+				end
+			end
+			if next(properties) == nil then
+				expectedMap[key] = nil
+			end
+		end
+	end
+	for key, expected in pairs(SyncClient.ExpectedTags) do
+		if expected.expiresAt <= now then
+			SyncClient.ExpectedTags[key] = nil
+		end
+	end
+end
+
+function SyncClient.markStudioOriginPath(pathStr: string)
+	SyncClient.pruneEchoState()
+	SyncClient.EchoLocks[SyncClient.pathKey(pathStr)] = {
+		direction = "STUDIO_TO_DISK",
+		expiresAt = os.clock() + ECHO_LOCK_SECONDS,
+	}
+end
+
+function SyncClient.markStudioOrigin(inst: Instance)
+	SyncClient.markStudioOriginPath(inst:GetFullName())
+end
+
+function SyncClient.shouldIgnoreIncomingPath(pathStr: string): boolean
+	SyncClient.pruneEchoState()
+	local lock = SyncClient.EchoLocks[SyncClient.pathKey(pathStr)]
+	return lock ~= nil and lock.direction == "STUDIO_TO_DISK"
+end
+
+function SyncClient.incomingMatchesExpected(payload: any): boolean
+	local data = payload.data or {}
+	local instance = SyncClient.resolvePath(data.path or "")
+	if not instance then return true end
+	local key = SyncClient.instanceKey(instance)
+	local expectedProperties = SyncClient.ExpectedProperties[key] or {}
+	local properties = data.Properties or data.properties or {}
+	local propertyTypes = data.PropertyTypes or data.propertyTypes or {}
+	for property, value in pairs(properties) do
+		local canonical = SyncClient.canonicalPropertyName(instance, property)
+		local expected = expectedProperties[canonical]
+		if not expected then
+			return false
+		end
+		local ok, decoded = pcall(function()
+			return Serializer.deserializeValue((instance :: any)[property], value, SyncClient.resolvePath, propertyTypes[property])
+		end)
+		if not ok or fingerprint(decoded) ~= expected.fingerprint then
+			return false
+		end
+	end
+	local expectedAttributes = SyncClient.ExpectedAttributes[key] or {}
+	for attribute, value in pairs(data.Attributes or data.attributes or {}) do
+		local expected = expectedAttributes[attribute]
+		if not expected or fingerprint(value) ~= expected.fingerprint then
+			return false
+		end
+	end
+	for _, attribute in ipairs(data.RemovedAttributes or {}) do
+		local expected = expectedAttributes[attribute]
+		if not expected or fingerprint(nil) ~= expected.fingerprint then
+			return false
+		end
+	end
+	if data.Tags ~= nil or data.tags ~= nil then
+		local expectedTags = SyncClient.ExpectedTags[key]
+		if not expectedTags or tagsFingerprint(data.Tags or data.tags or {}) ~= expectedTags.fingerprint then
+			return false
+		end
+	end
+	if payload.action == "UPDATE_SCRIPT" and instance:IsA("LuaSourceContainer") then
+		return data.content == SyncClient.LastSyncedSource[instance:GetDebugId()]
+	end
+	return true
+end
+
+function SyncClient.rememberExpectedProperty(inst: Instance, property: string)
+	local key = SyncClient.instanceKey(inst)
+	local canonical = SyncClient.canonicalPropertyName(inst, property)
+	local ok, value = pcall(function()
+		if canonical == "Enabled" and property == "Disabled" then
+			return not (inst :: any).Disabled
+		end
+		return (inst :: any)[property]
+	end)
+	if not ok then return end
+	local properties = SyncClient.ExpectedProperties[key] or {}
+	properties[canonical] = {
+		fingerprint = fingerprint(value),
+		expiresAt = os.clock() + ECHO_LOCK_SECONDS,
+	}
+	SyncClient.ExpectedProperties[key] = properties
+end
+
+function SyncClient.shouldIgnorePropertyChange(inst: Instance, property: string): boolean
+	SyncClient.pruneEchoState()
+	local key = SyncClient.instanceKey(inst)
+	if (SyncClient.ApplyingIncomingIds[inst:GetDebugId()] or 0) > 0
+		or (SyncClient.ApplyingIncoming[key] or 0) > 0 then
+		return true
+	end
+	local canonical = SyncClient.canonicalPropertyName(inst, property)
+	local properties = SyncClient.ExpectedProperties[key]
+	local expected = properties and properties[canonical]
+	if not expected then return false end
+	properties[canonical] = nil
+	if next(properties) == nil then
+		SyncClient.ExpectedProperties[key] = nil
+	end
+	local ok, value = pcall(function()
+		if canonical == "Enabled" and property == "Disabled" then
+			return not (inst :: any).Disabled
+		end
+		return (inst :: any)[property]
+	end)
+	return ok and fingerprint(value) == expected.fingerprint
+end
+
+function SyncClient.rememberExpectedAttribute(inst: Instance, attrName: string)
+	local key = SyncClient.instanceKey(inst)
+	local attributes = SyncClient.ExpectedAttributes[key] or {}
+	attributes[attrName] = {
+		fingerprint = fingerprint(inst:GetAttribute(attrName)),
+		expiresAt = os.clock() + ECHO_LOCK_SECONDS,
+	}
+	SyncClient.ExpectedAttributes[key] = attributes
+end
+
+function SyncClient.shouldIgnoreAttributeChange(inst: Instance, attrName: string): boolean
+	SyncClient.pruneEchoState()
+	local key = SyncClient.instanceKey(inst)
+	if (SyncClient.ApplyingIncomingIds[inst:GetDebugId()] or 0) > 0
+		or (SyncClient.ApplyingIncoming[key] or 0) > 0 then
+		return true
+	end
+	local attributes = SyncClient.ExpectedAttributes[key]
+	local expected = attributes and attributes[attrName]
+	if not expected then return false end
+	attributes[attrName] = nil
+	if next(attributes) == nil then
+		SyncClient.ExpectedAttributes[key] = nil
+	end
+	return fingerprint(inst:GetAttribute(attrName)) == expected.fingerprint
+end
+
+function SyncClient.rememberExpectedTags(inst: Instance)
+	SyncClient.ExpectedTags[SyncClient.instanceKey(inst)] = {
+		fingerprint = tagsFingerprint(CollectionService:GetTags(inst)),
+		expiresAt = os.clock() + ECHO_LOCK_SECONDS,
+	}
+end
+
+function SyncClient.shouldIgnoreTagsChange(inst: Instance): boolean
+	SyncClient.pruneEchoState()
+	local key = SyncClient.instanceKey(inst)
+	if (SyncClient.ApplyingIncomingIds[inst:GetDebugId()] or 0) > 0
+		or (SyncClient.ApplyingIncoming[key] or 0) > 0 then
+		return true
+	end
+	local expected = SyncClient.ExpectedTags[key]
+	if not expected then return false end
+	SyncClient.ExpectedTags[key] = nil
+	return tagsFingerprint(CollectionService:GetTags(inst)) == expected.fingerprint
+end
+
+function SyncClient.beginIncomingApply(inst: Instance)
+	SyncClient.pruneEchoState()
+	local key = SyncClient.instanceKey(inst)
+	local debugId = inst:GetDebugId()
+	SyncClient.ApplyingIncomingIds[debugId] = (SyncClient.ApplyingIncomingIds[debugId] or 0) + 1
+	SyncClient.ApplyingIncoming[key] = (SyncClient.ApplyingIncoming[key] or 0) + 1
+	SyncClient.EchoLocks[key] = {
+		direction = "DISK_TO_STUDIO",
+		expiresAt = os.clock() + ECHO_LOCK_SECONDS,
+	}
+end
+
+function SyncClient.endIncomingApply(inst: Instance, keyOverride: string?)
+	local key = keyOverride or SyncClient.instanceKey(inst)
+	local debugId = inst:GetDebugId()
+	local idCount = SyncClient.ApplyingIncomingIds[debugId] or 1
+	if idCount <= 1 then
+		SyncClient.ApplyingIncomingIds[debugId] = nil
+	else
+		SyncClient.ApplyingIncomingIds[debugId] = idCount - 1
+	end
+	local count = SyncClient.ApplyingIncoming[key] or 1
+	if count <= 1 then
+		SyncClient.ApplyingIncoming[key] = nil
+	else
+		SyncClient.ApplyingIncoming[key] = count - 1
+	end
+end
 
 function SyncClient.init(networkClient: any)
 	SyncClient.Network = networkClient
@@ -57,7 +327,8 @@ function SyncClient.init(networkClient: any)
 			if data.sync then
 				SyncClient.SyncRules = data.sync
 			end
-			print("[Rovue SyncClient] 🤝 Handshake initialized! SyncMode:", SyncClient.SyncMode)
+			SyncClient.Verbose = data.verbose == true
+			SyncClient.log("[Rovue SyncClient] 🤝 Handshake initialized! SyncMode:", SyncClient.SyncMode)
 			SyncClient.setupListeners()
 		else
 			SyncClient.handleIncomingPayload(payload)
@@ -78,9 +349,15 @@ end
 function SyncClient.setupListeners()
 	SyncClient._listenersTrove:Clean()
 	table.clear(SyncClient.InstanceTroves)
-	table.clear(SyncClient.StudioLocks)
+	table.clear(SyncClient.EchoLocks)
+	table.clear(SyncClient.ExpectedProperties)
+	table.clear(SyncClient.ExpectedAttributes)
+	table.clear(SyncClient.ExpectedTags)
+	table.clear(SyncClient.ApplyingIncoming)
+	table.clear(SyncClient.ApplyingIncomingIds)
 	table.clear(SyncClient.CachedPaths)
 	table.clear(SyncClient.Buffer)
+	table.clear(SyncClient.PendingReferences)
 	SyncClient.IsActive = true
 
 	SyncClient.setupTagListeners()
@@ -98,9 +375,10 @@ function SyncClient.setupListeners()
 				if not SyncClient.IsActive or not SyncClient.IsConnected then return end
 				local scriptInst = document:GetScript()
 				if scriptInst and SyncClient.isInstanceInSyncScope(scriptInst) then
+					if SyncClient.shouldIgnorePropertyChange(scriptInst, "Source") then return end
+
 					local debugId = scriptInst:GetDebugId()
 					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
-					if SyncClient.StudioLocks[debugId] and os.clock() < SyncClient.StudioLocks[debugId] then return end
 
 					local currentSource = scriptInst.Source
 					if SyncClient.LastSyncedSource[debugId] and SyncClient.LastSyncedSource[debugId] == currentSource then
@@ -129,7 +407,10 @@ function SyncClient.bindContainer(container: Instance)
 
 	SyncClient._listenersTrove:Connect(container.DescendantRemoving, function(descendant)
 		if not SyncClient.IsActive then return end
-		if SyncClient.isInstanceInSyncScope(descendant) then
+		local cachedPath = SyncClient.CachedPaths[descendant]
+		local wasInScope = cachedPath ~= nil and SyncClient.isPathInSyncScope(cachedPath)
+		if wasInScope then
+			SyncClient.clearReferencesToInstance(descendant, false)
 			SyncClient.queueInstanceRemove(descendant)
 		end
 		SyncClient.unbindInstance(descendant)
@@ -168,11 +449,9 @@ function SyncClient.bindInstance(inst: Instance)
 
 		if changed then
 			lastTagSet = currentSet
-			local debugId = inst:GetDebugId()
-			if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
-			if SyncClient.StudioLocks[debugId] and os.clock() < SyncClient.StudioLocks[debugId] then return end
+			if SyncClient.shouldIgnoreTagsChange(inst) then return end
 			if SyncClient.isInstanceInSyncScope(inst) then
-				print("[Rovue SyncClient] 🏷️ CollectionService Tags Changed on:", inst:GetFullName())
+				SyncClient.log("[Rovue SyncClient] 🏷️ CollectionService Tags Changed on:", inst:GetFullName())
 				SyncClient.queueTagsChange(inst)
 			end
 		end
@@ -184,7 +463,7 @@ function SyncClient.bindInstance(inst: Instance)
 		if not SyncClient.IsActive or not SyncClient.IsConnected then return end
 		local debugId = inst:GetDebugId()
 		if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
-		if SyncClient.StudioLocks[debugId] and os.clock() < SyncClient.StudioLocks[debugId] then return end
+		if SyncClient.shouldIgnorePropertyChange(inst, property) then return end
 
 		if property == "Name" then
 			local oldPath = SyncClient.CachedPaths[inst]
@@ -192,13 +471,20 @@ function SyncClient.bindInstance(inst: Instance)
 			SyncClient.CachedPaths[inst] = newPath
 
 			if oldPath and oldPath ~= newPath and SyncClient.isInstanceInSyncScope(inst) then
+				SyncClient.refreshCachedPaths(inst)
 				SyncClient.queueInstanceRename(inst, oldPath, newPath)
 			end
 		elseif property == "Parent" then
 			if not inst.Parent then return end
 
 			if SyncClient.isInstanceInSyncScope(inst) then
-				SyncClient.queuePropertyChange(inst, "Parent")
+				local oldPath = SyncClient.CachedPaths[inst]
+				local newPath = inst:GetFullName()
+				SyncClient.CachedPaths[inst] = newPath
+				if oldPath and oldPath ~= newPath then
+					SyncClient.refreshCachedPaths(inst)
+					SyncClient.queueInstanceRename(inst, oldPath, newPath)
+				end
 			else
 				SyncClient.queueInstanceRemove(inst)
 				SyncClient.unbindInstance(inst)
@@ -206,10 +492,10 @@ function SyncClient.bindInstance(inst: Instance)
 		else
 			if SyncClient.isInstanceInSyncScope(inst) then
 				if inst:IsA("ValueBase") then
-					print("[Rovue SyncClient] 📝 ValueBase Changed on:", inst:GetFullName())
+					SyncClient.log("[Rovue SyncClient] 📝 ValueBase Changed on:", inst:GetFullName())
 					SyncClient.queuePropertyChange(inst, "Value")
 				else
-					print("[Rovue SyncClient] 📝 Property Changed:", property, "on:", inst:GetFullName())
+					SyncClient.log("[Rovue SyncClient] 📝 Property Changed:", property, "on:", inst:GetFullName())
 					SyncClient.queuePropertyChange(inst, property)
 				end
 			end
@@ -222,10 +508,10 @@ function SyncClient.bindInstance(inst: Instance)
 		if not SyncClient.IsActive or not SyncClient.IsConnected then return end
 		local debugId = inst:GetDebugId()
 		if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
-		if SyncClient.StudioLocks[debugId] and os.clock() < SyncClient.StudioLocks[debugId] then return end
+		if SyncClient.shouldIgnoreAttributeChange(inst, attrName) then return end
 
 		if SyncClient.isInstanceInSyncScope(inst) then
-			print("[Rovue SyncClient] ⚡ AttributeChanged:", attrName, "on:", inst:GetFullName())
+			SyncClient.log("[Rovue SyncClient] ⚡ AttributeChanged:", attrName, "on:", inst:GetFullName())
 			SyncClient.queueAttributeChange(inst, attrName)
 		end
 	end)
@@ -253,8 +539,8 @@ function SyncClient.setupTagListeners()
 				if SyncClient.isInstanceInSyncScope(inst) then
 					local debugId = inst:GetDebugId()
 					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
-					if SyncClient.StudioLocks[debugId] and os.clock() < SyncClient.StudioLocks[debugId] then return end
-					print("[Rovue SyncClient] 🏷️ Tag ADDED:", tagName, "to:", inst:GetFullName())
+					if SyncClient.shouldIgnoreTagsChange(inst) then return end
+					SyncClient.log("[Rovue SyncClient] 🏷️ Tag ADDED:", tagName, "to:", inst:GetFullName())
 					SyncClient.queueTagsChange(inst)
 				end
 			end)
@@ -264,8 +550,8 @@ function SyncClient.setupTagListeners()
 				if SyncClient.isInstanceInSyncScope(inst) then
 					local debugId = inst:GetDebugId()
 					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
-					if SyncClient.StudioLocks[debugId] and os.clock() < SyncClient.StudioLocks[debugId] then return end
-					print("[Rovue SyncClient] 🏷️ Tag REMOVED:", tagName, "from:", inst:GetFullName())
+					if SyncClient.shouldIgnoreTagsChange(inst) then return end
+					SyncClient.log("[Rovue SyncClient] 🏷️ Tag REMOVED:", tagName, "from:", inst:GetFullName())
 					SyncClient.queueTagsChange(inst)
 				end
 			end)
@@ -284,6 +570,7 @@ function SyncClient.setupTagListeners()
 			for _, tagName in ipairs(CollectionService:GetAllTags()) do
 				watchTag(tagName)
 			end
+			SyncClient.retryPendingReferences()
 		end)
 	end)
 end
@@ -318,6 +605,27 @@ function SyncClient.getStudioContainers(): { Instance }
 		end
 	end
 	return containers
+end
+
+function SyncClient.isPathInSyncScope(pathStr: string): boolean
+	local normalized = string.gsub(pathStr or "", "\\\\", "/")
+	normalized = string.gsub(normalized, "%.", "/")
+	normalized = string.gsub(normalized, "^game/", "")
+	if #SyncClient.SyncRules > 0 then
+		for _, rule in ipairs(SyncClient.SyncRules) do
+			local targetPath = rule.target or rule.roblox
+			if targetPath then
+				local target = string.gsub(targetPath, "\\\\", "/")
+				target = string.gsub(target, "%.", "/")
+				target = string.gsub(target, "^game/", "")
+				if normalized == target or string.find(normalized, "^" .. target .. "/") then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	return true
 end
 
 function SyncClient.isInstanceInSyncScope(inst: Instance): boolean
@@ -365,13 +673,25 @@ function SyncClient.queuePropertyChange(inst: Instance, propName: string)
 		timestamp = os.clock(),
 	}
 
+	local propertyKey = propName
 	pcall(function()
-		local val = (inst :: any)[propName]
+		local val
+		if propName == "Disabled" and inst:IsA("LuaSourceContainer") then
+			-- Roblox may report the legacy Disabled key even though Studio exposes
+			-- the user-facing Enabled property. Keep the disk format canonical.
+			propertyKey = "Enabled"
+			val = not (inst :: any).Disabled
+		else
+			val = (inst :: any)[propName]
+		end
 		if val ~= nil then
-			item.properties[propName] = val
+			item.properties[propertyKey] = val
 		end
 	end)
 
+	if propertyKey == "Source" then
+		item.sourceChanged = true
+	end
 	SyncClient.Buffer[key] = item
 end
 
@@ -389,7 +709,17 @@ function SyncClient.queueAttributeChange(inst: Instance, attrName: string)
 	}
 
 	pcall(function()
-		item.attributes[attrName] = inst:GetAttribute(attrName)
+		local value = inst:GetAttribute(attrName)
+		if value == nil then
+			item.removedAttributes = item.removedAttributes or {}
+			item.removedAttributes[attrName] = true
+			item.attributes[attrName] = nil
+		else
+			item.attributes[attrName] = value
+			if item.removedAttributes then
+				item.removedAttributes[attrName] = nil
+			end
+		end
 	end)
 
 	SyncClient.Buffer[key] = item
@@ -417,7 +747,41 @@ end
 
 function SyncClient.queueInstanceChange(inst: Instance, detail: string?)
 	if not inst or not SyncClient.isInstanceInSyncScope(inst) then return end
+	if detail == "SOURCE_EDIT" then
+		-- ScriptEditorService reports source edits separately from Instance.Changed.
+		-- Keep the source marker while allowing other properties on the same script
+		-- to be sent through the metadata/property path.
+		SyncClient.queuePropertyChange(inst, "Source")
+		local item = SyncClient.Buffer[inst:GetDebugId()]
+		if item then
+			item.sourceChanged = true
+		end
+		return
+	end
 	SyncClient.queuePropertyChange(inst, detail or "")
+end
+
+function SyncClient.clearReferencesToInstance(target: Instance, suppressSync: boolean)
+	local seen = {}
+	for _, container in ipairs(SyncClient.getStudioContainers()) do
+		for _, candidate in ipairs(container:GetDescendants()) do
+			if not seen[candidate] then
+				seen[candidate] = true
+				local candidateValue = candidate :: any
+				if candidate:IsA("ObjectValue") and candidateValue.Value == target then
+					if suppressSync then
+						SyncClient.beginIncomingApply(candidate)
+						candidateValue.Value = nil
+						SyncClient.rememberExpectedProperty(candidate, "Value")
+						SyncClient.endIncomingApply(candidate)
+					else
+						candidateValue.Value = nil
+						SyncClient.queuePropertyChange(candidate, "Value")
+					end
+				end
+			end
+		end
+	end
 end
 
 function SyncClient.queueInstanceRemove(inst: Instance)
@@ -431,6 +795,13 @@ function SyncClient.queueInstanceRemove(inst: Instance)
 			robloxPath = robloxPath,
 			timestamp = os.clock(),
 		}
+	end
+end
+
+function SyncClient.refreshCachedPaths(root: Instance)
+	SyncClient.CachedPaths[root] = root:GetFullName()
+	for _, descendant in ipairs(root:GetDescendants()) do
+		SyncClient.CachedPaths[descendant] = descendant:GetFullName()
 	end
 end
 
@@ -458,43 +829,75 @@ function SyncClient.flushBuffer()
 			local inst = item.instance :: Instance
 			if inst and inst.Parent then
 				local robloxPath = inst:GetFullName()
-				if inst:IsA("LuaSourceContainer") then
-					print("[Rovue SyncClient] 📤 Pushing UPDATE_SCRIPT for:", robloxPath)
+				SyncClient.markStudioOrigin(inst)
+				local sourceChanged = inst:IsA("LuaSourceContainer") and item.sourceChanged == true
+
+				if sourceChanged then
+					SyncClient.LastSyncedSource[inst:GetDebugId()] = (inst :: any).Source
+					SyncClient.log("[Rovue SyncClient] 📤 Pushing UPDATE_SCRIPT for:", robloxPath)
 					SyncClient.Network:Send("UPDATE_SCRIPT", {
 						path = robloxPath,
 						content = (inst :: any).Source,
 					})
-				else
-					print("[Rovue SyncClient] 📤 Pushing UPDATE_PROPERTY for:", robloxPath)
+				end
 
-					local serializedProps = {}
-					for k, v in pairs(item.properties or {}) do
+				for propertyName, _ in pairs(item.properties or {}) do
+					SyncClient.rememberExpectedProperty(inst, propertyName)
+				end
+				for attributeName, _ in pairs(item.attributes or {}) do
+					SyncClient.rememberExpectedAttribute(inst, attributeName)
+				end
+				for attributeName, _ in pairs(item.removedAttributes or {}) do
+					SyncClient.rememberExpectedAttribute(inst, attributeName)
+				end
+				if item.tags ~= nil then
+					SyncClient.rememberExpectedTags(inst)
+				end
+
+				local serializedProps = {}
+				for k, v in pairs(item.properties or {}) do
+					if k ~= "Source" then
 						serializedProps[k] = Serializer.serializeValue(v)
 					end
+				end
 
-					local serializedAttrs = {}
-					for k, v in pairs(item.attributes or {}) do
-						if v ~= nil then
-							serializedAttrs[k] = Serializer.serializeValue(v)
-						end
+				local serializedAttrs = {}
+				for k, v in pairs(item.attributes or {}) do
+					if v ~= nil then
+						serializedAttrs[k] = Serializer.serializeValue(v)
 					end
+				end
+				local removedAttrs = {}
+				for attrName, _ in pairs(item.removedAttributes or {}) do
+					table.insert(removedAttrs, attrName)
+				end
 
-					SyncClient.Network:Send("CREATE_INSTANCE", {
+				local hasPropertyUpdate = next(serializedProps) ~= nil
+					or next(serializedAttrs) ~= nil
+					or #removedAttrs > 0
+					or item.tags ~= nil
+				if hasPropertyUpdate or not sourceChanged then
+					SyncClient.log("[Rovue SyncClient] 📤 Pushing UPDATE_PROPERTY for:", robloxPath)
+					SyncClient.Network:Send("UPDATE_PROPERTY", {
 						path = robloxPath,
 						ClassName = inst.ClassName,
 						Properties = serializedProps,
 						Attributes = serializedAttrs,
+						RemovedAttributes = removedAttrs,
 						Tags = item.tags or CollectionService:GetTags(inst),
 					})
 				end
 			end
 		elseif item.action == "REMOVE" then
-			print("[Rovue SyncClient] 📤 Pushing REMOVE_INSTANCE for:", item.robloxPath)
+			SyncClient.markStudioOriginPath(item.robloxPath)
+			SyncClient.log("[Rovue SyncClient] 📤 Pushing REMOVE_INSTANCE for:", item.robloxPath)
 			SyncClient.Network:Send("REMOVE_INSTANCE", {
 				path = item.robloxPath,
 			})
 		elseif item.action == "RENAME" then
-			print("[Rovue SyncClient] 📤 Pushing RENAME_INSTANCE from:", item.oldPath, "to:", item.newPath)
+			SyncClient.markStudioOriginPath(item.oldPath)
+			SyncClient.markStudioOriginPath(item.newPath)
+			SyncClient.log("[Rovue SyncClient] 📤 Pushing RENAME_INSTANCE from:", item.oldPath, "to:", item.newPath)
 			SyncClient.Network:Send("RENAME_INSTANCE", {
 				oldPath = item.oldPath,
 				newPath = item.newPath,
@@ -517,14 +920,26 @@ function SyncClient.handleIncomingPayload(payload: any)
 	local data = payload.data
 	if not data then return end
 
+	local incomingPath = data.path or data.oldPath
+	if payload.source == "ROVUE_SERVER"
+		and incomingPath
+		and SyncClient.shouldIgnoreIncomingPath(incomingPath)
+		and SyncClient.incomingMatchesExpected(payload)
+	then
+		SyncClient.log("[Rovue SyncClient] 🔁 Ignoring Studio-originated echo for:", incomingPath)
+		return
+	end
+
 	if action == "UPDATE_SCRIPT" then
 		local pathStr = data.path
 		local content = data.content
 		local instance = SyncClient.resolvePath(pathStr)
 		if instance and instance:IsA("LuaSourceContainer") then
-			SyncClient.lockInstance(instance, 1.5)
+			SyncClient.beginIncomingApply(instance)
 			SyncClient.applyScriptSource(instance :: LuaSourceContainer, content)
-			print("[Rovue SyncClient] 📝 Updated script content for:", pathStr)
+			SyncClient.rememberExpectedProperty(instance, "Source")
+			SyncClient.endIncomingApply(instance)
+			SyncClient.log("[Rovue SyncClient] 📝 Updated script content for:", pathStr)
 		end
 	elseif action == "CREATE_INSTANCE" or action == "UPDATE_PROPERTY" then
 		local pathStr = data.path
@@ -536,13 +951,31 @@ function SyncClient.handleIncomingPayload(payload: any)
 
 		local instance = SyncClient.getOrCreatePath(pathStr, className)
 		if instance then
-			SyncClient.lockInstance(instance, 1.5)
+			SyncClient.beginIncomingApply(instance)
+			local instanceValue = instance :: any
 
 			for k, v in pairs(properties) do
 				if k ~= "ClassName" and k ~= "Name" and k ~= "Parent" then
 					pcall(function()
-						local current = (instance :: any)[k]
-						(instance :: any)[k] = Serializer.deserializeValue(current, v, SyncClient.resolvePath, propertyTypes[k])
+						for pendingIndex = #SyncClient.PendingReferences, 1, -1 do
+							local pending = SyncClient.PendingReferences[pendingIndex]
+							if pending.instance == instance and pending.property == k then
+								table.remove(SyncClient.PendingReferences, pendingIndex)
+							end
+						end
+						local current = instanceValue[k]
+						local decoded = Serializer.deserializeValue(current, v, SyncClient.resolvePath, propertyTypes[k])
+						if propertyTypes[k] == "Instance" and type(v) == "string" and decoded == nil then
+							instanceValue[k] = nil
+							table.insert(SyncClient.PendingReferences, {
+								instance = instance,
+								property = k,
+								path = v,
+							})
+						else
+							instanceValue[k] = decoded
+							SyncClient.rememberExpectedProperty(instance, k)
+						end
 					end)
 				end
 			end
@@ -551,56 +984,85 @@ function SyncClient.handleIncomingPayload(payload: any)
 				pcall(function()
 					local current = instance:GetAttribute(ak)
 					instance:SetAttribute(ak, Serializer.deserializeValue(current, av))
+					SyncClient.rememberExpectedAttribute(instance, ak)
 				end)
 			end
+			if data.AttributesComplete == true then
+				for existingName, _ in pairs(instance:GetAttributes()) do
+					if attributes[existingName] == nil then
+						pcall(function()
+							instance:SetAttribute(existingName, nil)
+							SyncClient.rememberExpectedAttribute(instance, existingName)
+						end)
+					end
+				end
+			end
 
+			local desiredTags = {}
+			for _, tag in ipairs(tags) do
+				desiredTags[tag] = true
+			end
+			for _, currentTag in ipairs(CollectionService:GetTags(instance)) do
+				if data.TagsComplete == true and not desiredTags[currentTag] then
+					pcall(function()
+						CollectionService:RemoveTag(instance, currentTag)
+					end)
+				end
+			end
 			for _, tag in ipairs(tags) do
 				pcall(function()
 					CollectionService:AddTag(instance, tag)
 				end)
 			end
+			if data.TagsComplete == true or #tags > 0 then
+				SyncClient.rememberExpectedTags(instance)
+			end
 
-			print("[Rovue SyncClient] ✨ Synced instance:", pathStr, "(" .. className .. ")")
+			SyncClient.endIncomingApply(instance)
+			SyncClient.retryPendingReferences()
+			SyncClient.log("[Rovue SyncClient] ✨ Synced instance:", pathStr, "(" .. className .. ")")
 		end
 	elseif action == "REMOVE_INSTANCE" then
 		local pathStr = data.path
 		local instance = SyncClient.resolvePath(pathStr)
 		if instance then
-			SyncClient.lockInstance(instance, 1.5)
+			local key = SyncClient.instanceKey(instance)
+			SyncClient.beginIncomingApply(instance)
+			SyncClient.clearReferencesToInstance(instance, true)
 			SyncClient.unbindInstance(instance)
 			instance:Destroy()
-			print("[Rovue SyncClient] 🗑️ Successfully removed instance:", pathStr)
+			SyncClient.endIncomingApply(instance, key)
+			SyncClient.log("[Rovue SyncClient] 🗑️ Successfully removed instance:", pathStr)
 		else
-			warn("[Rovue SyncClient] ⚠️ REMOVE_INSTANCE failed to resolve path:", pathStr)
+			if SyncClient.Verbose then
+				warn("[Rovue SyncClient] ⚠️ REMOVE_INSTANCE failed to resolve path:", pathStr)
+			end
 		end
 	elseif action == "RENAME_INSTANCE" then
 		local pathStr = data.oldPath or data.path
+		local newPath = data.newPath
 		local newName = data.newName
 		local instance = SyncClient.resolvePath(pathStr)
-		if instance and newName then
-			SyncClient.lockInstance(instance, 1.5)
-			instance.Name = newName
-			print("[Rovue SyncClient] ✏️ Renamed instance to:", newName)
+		if instance and (newName or newPath) then
+			local key = SyncClient.instanceKey(instance)
+			SyncClient.beginIncomingApply(instance)
+			pcall(function()
+				if newPath then
+					local normalized = string.gsub(newPath, "\\\\", "/")
+					normalized = string.gsub(normalized, "%.", "/")
+					local lastSeparator = string.match(normalized, "^.*()/")
+					local parentPath = lastSeparator and string.sub(normalized, 1, lastSeparator - 1) or "game"
+					local targetParent = SyncClient.resolvePath(parentPath)
+					if targetParent then instance.Parent = targetParent end
+					newName = string.match(normalized, "([^/]+)$") or newName
+				end
+				if newName then instance.Name = newName end
+			end)
+			SyncClient.refreshCachedPaths(instance)
+			SyncClient.endIncomingApply(instance, key)
+			SyncClient.log("[Rovue SyncClient] ✏️ Moved/renamed instance to:", newPath or newName)
 		end
 	end
-end
-
-function SyncClient.lockInstance(inst: Instance, duration: number?)
-	local debugId = inst:GetDebugId()
-	SyncClient.StudioLocks[debugId] = os.clock() + (duration or 1.5)
-end
-
-function SyncClient.isLocked(inst: Instance): boolean
-	local debugId = inst:GetDebugId()
-	local lockUntil = SyncClient.StudioLocks[debugId]
-	if lockUntil then
-		if os.clock() < lockUntil then
-			return true
-		else
-			SyncClient.StudioLocks[debugId] = nil
-		end
-	end
-	return false
 end
 
 function SyncClient.applyScriptSource(scriptInst: LuaSourceContainer, newSource: string)
@@ -608,7 +1070,8 @@ function SyncClient.applyScriptSource(scriptInst: LuaSourceContainer, newSource:
 	SyncClient.LastSyncedSource[debugId] = newSource
 
 	pcall(function()
-		(scriptInst :: any).Source = newSource
+		local scriptValue = scriptInst :: any
+		scriptValue.Source = newSource
 	end)
 
 	pcall(function()
@@ -634,14 +1097,41 @@ function SyncClient.applyScriptSource(scriptInst: LuaSourceContainer, newSource:
 	end)
 end
 
+function SyncClient.retryPendingReferences()
+	for index = #SyncClient.PendingReferences, 1, -1 do
+		local pending = SyncClient.PendingReferences[index]
+		if not pending.instance or not pending.instance.Parent then
+			table.remove(SyncClient.PendingReferences, index)
+		else
+			local target = SyncClient.resolvePath(pending.path)
+			if target then
+				local instance = pending.instance
+				SyncClient.beginIncomingApply(instance)
+				pcall(function()
+					(instance :: any)[pending.property] = target
+					SyncClient.rememberExpectedProperty(instance, pending.property)
+				end)
+				SyncClient.endIncomingApply(instance)
+				table.remove(SyncClient.PendingReferences, index)
+			end
+		end
+	end
+end
+
 function SyncClient.stop()
 	SyncClient.IsActive = false
 	SyncClient.IsConnected = false
 	SyncClient._mainTrove:Clean()
 	table.clear(SyncClient.InstanceTroves)
-	table.clear(SyncClient.StudioLocks)
+	table.clear(SyncClient.EchoLocks)
+	table.clear(SyncClient.ExpectedProperties)
+	table.clear(SyncClient.ExpectedAttributes)
+	table.clear(SyncClient.ExpectedTags)
+	table.clear(SyncClient.ApplyingIncoming)
+	table.clear(SyncClient.ApplyingIncomingIds)
 	table.clear(SyncClient.CachedPaths)
 	table.clear(SyncClient.Buffer)
+	table.clear(SyncClient.PendingReferences)
 end
 
 function SyncClient.resolvePath(pathStr: string): Instance?

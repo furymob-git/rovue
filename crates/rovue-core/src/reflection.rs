@@ -811,6 +811,28 @@ impl ReflectionEngine {
         }
     }
 
+    /// Normalize Roblox's legacy script property name for the disk/protocol
+    /// representation used by Rovue. Studio exposes `Enabled`, while some
+    /// Changed payloads still report `Disabled`.
+    pub fn normalize_script_property(
+        class_name: &str,
+        key: &str,
+        value: &Value,
+    ) -> (String, Value) {
+        let is_script = matches!(class_name, "Script" | "LocalScript" | "ModuleScript");
+        if !is_script || !key.eq_ignore_ascii_case("Disabled") {
+            return (key.to_string(), value.clone());
+        }
+
+        let normalized_value = match value {
+            Value::Bool(disabled) => Value::Bool(!disabled),
+            Value::String(text) if text.eq_ignore_ascii_case("true") => Value::Bool(false),
+            Value::String(text) if text.eq_ignore_ascii_case("false") => Value::Bool(true),
+            _ => value.clone(),
+        };
+        ("Enabled".to_string(), normalized_value)
+    }
+
     pub fn get_property_type(class_name: &str, prop_name: &str) -> Option<String> {
         if let Ok(db) = get_database() {
             let mut current_class = Some(class_name);

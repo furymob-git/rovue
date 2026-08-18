@@ -14,6 +14,8 @@ pub enum SyncAction {
     RenameInstance,
     LogMessage,
     TestResult,
+    TestTrace,
+    RunTests,
     PushTrigger,
     Ack,
     ClientHello,
@@ -52,6 +54,17 @@ mod tests {
     fn new_payload_advertises_current_protocol_version() {
         let payload = SyncPayload::new(SyncAction::Ack, Value::Null);
         assert_eq!(payload.protocol_version, Some(CURRENT_PROTOCOL_VERSION));
+    }
+
+    #[test]
+    fn test_runner_actions_use_the_wire_protocol_names() {
+        let payload = SyncPayload::new(SyncAction::RunTests, Value::Null);
+        let json = serde_json::to_value(payload).unwrap();
+        assert_eq!(json["action"], "RUN_TESTS");
+
+        let payload = SyncPayload::new(SyncAction::TestResult, Value::Null);
+        let json = serde_json::to_value(payload).unwrap();
+        assert_eq!(json["action"], "TEST_RESULT");
     }
 
     #[test]

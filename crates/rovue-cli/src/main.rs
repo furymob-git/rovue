@@ -363,8 +363,32 @@ pub enum Commands {
         message: Option<String>,
     },
 
-    #[command(about = "Execute automated test suite in Roblox Studio")]
-    Test {},
+    #[command(about = "Run the sync test suite through the connected Roblox Studio plugin")]
+    Test {
+        #[arg(
+            long,
+            default_value_t = 30,
+            help = "Seconds to wait for Studio and each test step"
+        )]
+        timeout: u64,
+
+        #[arg(long, help = "Keep the temporary test instance folder after the run")]
+        keep_fixture: bool,
+
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "all",
+            help = "Test suite(s): all, orchestration, cleanup, multi-scope, windows-paths, advanced-types, references, diagnostics"
+        )]
+        suite: Vec<String>,
+
+        #[arg(long, help = "Remove orphaned E2E fixtures and exit")]
+        cleanup_only: bool,
+
+        #[arg(short, long, help = "Enable verbose server and Studio plugin logs")]
+        verbose: bool,
+    },
 }
 
 #[tokio::main]
@@ -680,7 +704,16 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
 
         Commands::Push { message } => commands::push::execute(message, json)?,
 
-        Commands::Test {} => commands::test::execute(json)?,
+        Commands::Test {
+            timeout,
+            keep_fixture,
+            suite,
+            cleanup_only,
+            verbose,
+        } => {
+            commands::test::execute(json, timeout, keep_fixture, suite, cleanup_only, verbose)
+                .await?;
+        }
     }
 
     Ok(())

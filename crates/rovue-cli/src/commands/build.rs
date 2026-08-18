@@ -5,6 +5,50 @@ use rovue_core::config::RovueConfig;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+fn model_root_name(config: Option<&RovueConfig>, source_dir: &Path) -> Option<String> {
+    let config = config?;
+
+    let rules = config.effective_sync_rules();
+    if rules.len() == 1 {
+        let rule = &rules[0];
+        if let Some(name) = rule
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            return Some(name.to_string());
+        }
+
+        if let Some(name) = rule
+            .target
+            .trim()
+            .rsplit(['.', '/'])
+            .find(|part| !part.is_empty() && !part.eq_ignore_ascii_case("game"))
+        {
+            return Some(name.to_string());
+        }
+    }
+
+    if rules.len() > 1 {
+        let name = config.name.trim();
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+
+    // A single root rule targeting `game` has no useful target leaf. In that
+    // case the project name is the least surprising fallback.
+    if rules.len() == 1 && !config.name.trim().is_empty() {
+        return Some(config.name.trim().to_string());
+    }
+
+    source_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+}
+
 pub fn execute(
     output: Option<PathBuf>,
     path: PathBuf,
@@ -103,8 +147,19 @@ pub fn execute(
     };
 
     let output_file = output.unwrap_or_else(|| PathBuf::from(format!("{}.{}", default_name, ext)));
+    let root_name = if is_place {
+        None
+    } else {
+        model_root_name(config_opt.as_ref(), &path)
+    };
 
-    ProjectBuilder::build(&path, &output_file, is_place, format_xml)?;
+    ProjectBuilder::build_with_root_name(
+        &path,
+        &output_file,
+        is_place,
+        format_xml,
+        root_name.as_deref(),
+    )?;
 
     let format_str = if format_xml { "XML" } else { "Binary" };
 
@@ -131,4 +186,63 @@ pub fn execute(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rovue_core::config::SyncRule;
+    use std::path::PathBuf;
+
+    #[test]
+    fn model_root_uses_single_sync_display_name() {
+        let mut config = RovueConfig::default_project("Project");
+        config.sync = Some(vec![SyncRule {
+            name: Some("Nodeal".to_string()),
+            src: PathBuf::from("src"),
+            target: "game.Workspace.Nodeal".to_string(),
+        }]);
+
+        assert_eq!(
+            model_root_name(Some(&config), Path::new("src")),
+            Some("Nodeal".to_string())
+        );
+    }
+
+    #[test]
+    fn model_root_uses_project_name_for_multiple_syncs() {
+        let mut config = RovueConfig::default_project("Nodeal");
+        config.sync = Some(vec![
+            SyncRule {
+                name: Some("Shared".to_string()),
+                src: PathBuf::from("src/Shared"),
+                target: "game.ReplicatedStorage.Shared".to_string(),
+            },
+            SyncRule {
+                name: Some("Server".to_string()),
+                src: PathBuf::from("src/Server"),
+                target: "game.ServerScriptService".to_string(),
+            },
+        ]);
+
+        assert_eq!(
+            model_root_name(Some(&config), Path::new("src")),
+            Some("Nodeal".to_string())
+        );
+    }
+
+    #[test]
+    fn model_root_derives_single_sync_target_when_display_name_is_missing() {
+        let mut config = RovueConfig::default_project("Project");
+        config.sync = Some(vec![SyncRule {
+            name: None,
+            src: PathBuf::from("src"),
+            target: "game.Workspace.Nodeal".to_string(),
+        }]);
+
+        assert_eq!(
+            model_root_name(Some(&config), Path::new("src")),
+            Some("Nodeal".to_string())
+        );
+    }
 }
