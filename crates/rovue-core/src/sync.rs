@@ -170,9 +170,9 @@ impl SyncEngine {
         }
 
         if rel_clean.is_empty() {
-            "game/ReplicatedStorage".to_string()
+            "game".to_string()
         } else {
-            format!("game/ReplicatedStorage/{}", rel_clean)
+            format!("game/{}", rel_clean)
         }
     }
 
@@ -181,8 +181,6 @@ impl SyncEngine {
         watch_dir: &Path,
         config: &RovueConfig,
     ) -> PathBuf {
-        let watch_abs = fs::canonicalize(watch_dir).unwrap_or_else(|_| watch_dir.to_path_buf());
-
         let norm_full = roblox_path.replace('.', "/");
         let norm_clean = norm_full
             .trim_start_matches("game/")
@@ -204,22 +202,23 @@ impl SyncEngine {
             };
 
             if target_clean.is_empty() {
-                return watch_abs.join(&norm_clean);
+                if rule.src == Path::new(".") || rule.src.as_os_str().is_empty() {
+                    return PathBuf::from(&norm_clean);
+                } else {
+                    return rule.src.join(&norm_clean);
+                }
             } else if norm_clean == target_clean {
-                return watch_abs.clone();
+                return rule.src.clone();
             } else if norm_clean.starts_with(&format!("{}/", target_clean)) {
                 let sub = norm_clean
                     .strip_prefix(&format!("{}/", target_clean))
-                    .unwrap_or("");
-                return watch_abs.join(sub);
+                    .unwrap_or("")
+                    .trim_matches('/');
+                return rule.src.join(sub);
             }
         }
 
-        let fallback_sub = norm_clean
-            .trim_start_matches("Workspace/")
-            .trim_start_matches("ReplicatedStorage/")
-            .trim_start_matches("ServerScriptService/");
-        watch_abs.join(fallback_sub)
+        watch_dir.join(&norm_clean)
     }
 
     /// Convert an Instance reference stored relative to the workspace into the
@@ -241,17 +240,14 @@ impl SyncEngine {
         let watch_rel = Self::workspace_relative_path(watch_dir);
         for rule in config.effective_sync_rules() {
             let source = Self::relative_path_string(&rule.src);
-            let (source, workspace_prefix) = if source == "." || source.is_empty() {
-                (String::new(), watch_rel.clone())
+            let candidate_prefix = if source == "." || source.is_empty() {
+                watch_rel.clone()
+            } else if !watch_rel.is_empty() && !source.starts_with(&watch_rel) {
+                format!("{}/{}", watch_rel.trim_matches('/'), source.trim_matches('/'))
             } else {
-                (source, String::new())
+                source.trim_matches('/').to_string()
             };
-            let source = source.trim_matches('/');
-            let candidate_prefix = if source.is_empty() {
-                workspace_prefix.trim_matches('/').to_string()
-            } else {
-                source.to_string()
-            };
+            let candidate_prefix = candidate_prefix.trim_matches('/').to_string();
 
             if candidate_prefix.is_empty() {
                 return Self::join_roblox_path(&rule.target, &reference);
@@ -298,6 +294,8 @@ impl SyncEngine {
             let source = Self::relative_path_string(&rule.src);
             let source = if source == "." || source.is_empty() {
                 watch_rel.clone()
+            } else if !watch_rel.is_empty() && !source.starts_with(&watch_rel) {
+                format!("{}/{}", watch_rel.trim_matches('/'), source.trim_matches('/'))
             } else {
                 source
             };
@@ -601,7 +599,15 @@ mod tests {
                 Path::new("src"),
                 &config,
             ),
-            "game/Workspace/Target"
+            "Workspace/Target"
+        );
+        assert_eq!(
+            SyncEngine::instance_reference_to_workspace(
+                "Workspace/Target",
+                Path::new("src"),
+                &config,
+            ),
+            "src/Workspace/Target"
         );
         assert_eq!(
             SyncEngine::instance_reference_to_workspace(
@@ -671,10 +677,17 @@ mod tests {
                 Path::new("src"),
                 &config
             ),
-            Path::new("src")
-                .canonicalize()
-                .unwrap()
-                .join("ReplicatedStorage/Shared")
+            PathBuf::from("ReplicatedStorage/Shared")
+        );
+
+        let default_config = RovueConfig::default_project("Default");
+        assert_eq!(
+            SyncEngine::map_roblox_to_disk(
+                "game/Workspace/Baseplate",
+                Path::new("src"),
+                &default_config
+            ),
+            PathBuf::from("src/Workspace/Baseplate")
         );
     }
 }

@@ -130,7 +130,7 @@ async function initializeRovueProject(
   }
 
   const explorer = new RovueExplorer(config, cli, info);
-  const propertyEditor = new RovuePropertyEditor(cli, explorer);
+  const propertyEditor = new RovuePropertyEditor(cli, explorer, context.extensionUri);
   activeExplorer = explorer;
   activePropertyEditor = propertyEditor;
 

@@ -37,6 +37,13 @@ export function parseSyncRules(text: string): SyncRuleData[] {
   return rules;
 }
 
+export function parseRoot(text: string): string {
+  const match = text.match(/^\s*root:\s*(.*?)\s*$/m);
+  if (!match) return 'src';
+  const val = unquote(match[1]);
+  return val || 'src';
+}
+
 export function resolveSyncRoots(workspaceRoot: string, rules: readonly SyncRuleData[]): string[] {
   return [...new Set(rules.map((rule) => path.resolve(workspaceRoot, rule.src)))];
 }

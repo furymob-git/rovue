@@ -9,7 +9,7 @@ pub fn execute(
     path: Option<PathBuf>,
     name: Option<String>,
     force: bool,
-    no_git: bool,
+    _no_git: bool,
     template: Option<String>,
     json_mode: bool,
 ) -> Result<()> {
@@ -48,16 +48,8 @@ pub fn execute(
 
     config.save_to_dir(&target_dir)?;
 
-    for rule in config.effective_sync_rules() {
-        fs::create_dir_all(target_dir.join(&rule.src))?;
-    }
-
-    if !no_git {
-        let gitignore = target_dir.join(".gitignore");
-        if !gitignore.exists() {
-            fs::write(gitignore, "/target\nsourcemap.json\n*.tmp\n")?;
-        }
-    }
+    let root_dir = target_dir.join(&config.root);
+    fs::create_dir_all(&root_dir)?;
 
     if json_mode {
         println!(

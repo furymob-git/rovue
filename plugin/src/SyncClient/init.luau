@@ -27,10 +27,15 @@ local DEFAULT_SERVICES = {
 	"SoundService",
 }
 
+local IGNORED_PATHS = {
+	"Workspace/Camera",
+}
+
 local SyncClient = {}
 SyncClient.IsActive = false
 SyncClient.IsConnected = false
 SyncClient.SyncMode = "bidirectional"
+SyncClient.SyncRoots = true
 SyncClient.Verbose = false
 SyncClient.SyncRules = {} :: { any }
 SyncClient.EchoLocks = {} :: { [string]: any }
@@ -327,8 +332,11 @@ function SyncClient.init(networkClient: any)
 			if data.sync then
 				SyncClient.SyncRules = data.sync
 			end
+			if data.syncRoots ~= nil then
+				SyncClient.SyncRoots = data.syncRoots
+			end
 			SyncClient.Verbose = data.verbose == true
-			SyncClient.log("[Rovue SyncClient] 🤝 Handshake initialized! SyncMode:", SyncClient.SyncMode)
+			SyncClient.log("[Rovue SyncClient] 🤝 Handshake initialized! SyncMode:", SyncClient.SyncMode, "SyncRoots:", SyncClient.SyncRoots)
 			SyncClient.setupListeners()
 		else
 			SyncClient.handleIncomingPayload(payload)
@@ -607,7 +615,36 @@ function SyncClient.getStudioContainers(): { Instance }
 	return containers
 end
 
+function SyncClient.isPathIgnored(pathStr: string?): boolean
+	if not pathStr or pathStr == "" then return false end
+	local normalized = string.gsub(pathStr, "\\\\", "/")
+	normalized = string.gsub(normalized, "%.", "/")
+	normalized = string.gsub(normalized, "^game/", "")
+	normalized = string.gsub(normalized, "^DataModel/", "")
+
+	for _, ignored in ipairs(IGNORED_PATHS) do
+		local normIgnored = string.gsub(ignored, "\\\\", "/")
+		normIgnored = string.gsub(normIgnored, "%.", "/")
+		normIgnored = string.gsub(normIgnored, "^game/", "")
+		normIgnored = string.gsub(normIgnored, "^DataModel/", "")
+		if normalized == normIgnored or string.find(normalized, "^" .. normIgnored .. "/") then
+			return true
+		end
+	end
+	return false
+end
+
+function SyncClient.isInstanceIgnored(inst: Instance?): boolean
+	if not inst then return false end
+	if inst:IsA("Camera") and (inst == workspace.CurrentCamera or inst.Parent == workspace) then
+		return true
+	end
+	return SyncClient.isPathIgnored(inst:GetFullName())
+end
+
 function SyncClient.isPathInSyncScope(pathStr: string): boolean
+	if SyncClient.isPathIgnored(pathStr) then return false end
+
 	local normalized = string.gsub(pathStr or "", "\\\\", "/")
 	normalized = string.gsub(normalized, "%.", "/")
 	normalized = string.gsub(normalized, "^game/", "")
@@ -629,7 +666,7 @@ function SyncClient.isPathInSyncScope(pathStr: string): boolean
 end
 
 function SyncClient.isInstanceInSyncScope(inst: Instance): boolean
-	if not inst or not inst.Parent then return false end
+	if not inst or not inst.Parent or SyncClient.isInstanceIgnored(inst) then return false end
 
 	if #SyncClient.SyncRules > 0 then
 		for _, rule in ipairs(SyncClient.SyncRules) do
@@ -1121,7 +1158,7 @@ end
 function SyncClient.stop()
 	SyncClient.IsActive = false
 	SyncClient.IsConnected = false
-	SyncClient._mainTrove:Clean()
+	SyncClient._listenersTrove:Clean()
 	table.clear(SyncClient.InstanceTroves)
 	table.clear(SyncClient.EchoLocks)
 	table.clear(SyncClient.ExpectedProperties)
@@ -1132,6 +1169,12 @@ function SyncClient.stop()
 	table.clear(SyncClient.CachedPaths)
 	table.clear(SyncClient.Buffer)
 	table.clear(SyncClient.PendingReferences)
+	SyncClient.log("[Rovue SyncClient] 🛑 Tracking stopped and listeners cleaned.")
+end
+
+function SyncClient.destroy()
+	SyncClient.stop()
+	SyncClient._mainTrove:Clean()
 end
 
 function SyncClient.resolvePath(pathStr: string): Instance?
@@ -1192,6 +1235,88 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 	end
 
 	return current
+end
+
+function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): { any }
+	local snapshot = {}
+	local targetServices = {}
+	local shouldSyncRoots = if syncRoots ~= nil then syncRoots else SyncClient.SyncRoots
+
+	if syncRules and #syncRules > 0 then
+		for _, rule in ipairs(syncRules) do
+			local target = rule.target or rule.roblox or ""
+			local clean = string.gsub(target, "^game%.", "")
+			clean = string.gsub(clean, "^DataModel%.", "")
+			clean = string.gsub(clean, "^game/", "")
+			clean = string.gsub(clean, "^DataModel/", "")
+			local topService = string.match(clean, "^([^/%.]+)") or clean
+			if topService ~= "" then
+				targetServices[topService] = true
+			end
+		end
+	else
+		for _, serviceName in ipairs(DEFAULT_SERVICES) do
+			targetServices[serviceName] = true
+		end
+	end
+
+	local function processInstance(inst: Instance)
+		if inst.Archivable == false or SyncClient.isInstanceIgnored(inst) then
+			return
+		end
+
+		local pathStr = SyncClient.instanceKey(inst)
+		local className = inst.ClassName
+		local scriptContent = nil
+		if inst:IsA("LuaSourceContainer") then
+			pcall(function()
+				scriptContent = (inst :: any).Source
+			end)
+		end
+
+		local properties = nil
+		local attributes = nil
+		local rawAttrs = inst:GetAttributes()
+		if next(rawAttrs) ~= nil then
+			attributes = {}
+			for k, v in pairs(rawAttrs) do
+				attributes[k] = Serializer.serializeValue(v)
+			end
+		end
+
+		local rawTags = CollectionService:GetTags(inst)
+		local tags = if #rawTags > 0 then rawTags else nil
+
+		table.insert(snapshot, {
+			path = pathStr,
+			className = className,
+			properties = properties,
+			attributes = attributes,
+			tags = tags,
+			scriptContent = scriptContent,
+		})
+
+		for _, child in ipairs(inst:GetChildren()) do
+			processInstance(child)
+		end
+	end
+
+	for serviceName, _ in pairs(targetServices) do
+		local ok, service = pcall(function()
+			return game:GetService(serviceName)
+		end)
+		if ok and service then
+			if shouldSyncRoots ~= false then
+				processInstance(service)
+			else
+				for _, child in ipairs(service:GetChildren()) do
+					processInstance(child)
+				end
+			end
+		end
+	end
+
+	return snapshot
 end
 
 return SyncClient

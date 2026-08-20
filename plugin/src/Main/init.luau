@@ -31,6 +31,7 @@ button.Click:Connect(function()
 	networkClient:Log("[Rovue Plugin] 🔘 Toggle Sync clicked! Current state:", isConnected)
 	if isConnected then
 		networkClient:Disconnect()
+		SyncClient.stop()
 		button:SetActive(false)
 		isConnected = false
 	else
@@ -48,17 +49,31 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 		if targetPlaceId ~= 0 and game.PlaceId ~= 0 and game.PlaceId ~= targetPlaceId then
 			networkClient:Warn(string.format("[Rovue] Place ID mismatch! Configured: %d, Current: %d. Sync aborted to protect place.", targetPlaceId, game.PlaceId))
 			networkClient:Disconnect()
+			SyncClient.stop()
 			button:SetActive(false)
 			isConnected = false
 			return
 		end
 
-		if data.diffs and #data.diffs > 0 then
-			DiffModal.show(plugin, data.diffs, function(choice)
+		-- Automatically send initial snapshot to server for diff comparison
+		local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
+		networkClient:Send("STUDIO_SNAPSHOT", { instances = snapshot })
+
+	elseif payload.action == "REQUEST_SNAPSHOT" then
+		local data = payload.data or {}
+		local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
+		networkClient:Send("STUDIO_SNAPSHOT", { instances = snapshot })
+
+	elseif payload.action == "SYNC_DIFF_REPORT" then
+		local data = payload.data or {}
+		local diffs = data.diffs or {}
+		if #diffs > 0 then
+			DiffModal.show(plugin, diffs, function(choice)
 				if choice == "KEEP_STUDIO" then
-					networkClient:Send("FORCE_OVERWRITE_DISK", {})
-				else
-					networkClient:Send("FORCE_OVERWRITE_STUDIO", {})
+					local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
+					networkClient:Send("RECONCILE_CHOICE", { choice = "KEEP_STUDIO", instances = snapshot })
+				elseif choice == "KEEP_DISK" then
+					networkClient:Send("RECONCILE_CHOICE", { choice = "KEEP_DISK" })
 				end
 			end)
 		end
@@ -71,7 +86,7 @@ TestRunner.init(networkClient, SyncClient)
 
 plugin.Unloading:Connect(function()
 	networkClient:Disconnect()
-	SyncClient.stop()
+	SyncClient.destroy()
 	mainTrove:Clean()
 	networkClient:Log("[Rovue Plugin] 🛑 Plugin unloaded.")
 end)

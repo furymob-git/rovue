@@ -19,7 +19,7 @@ impl ProjectParser {
 
         for entry in WalkDir::new(root_dir).into_iter().filter_map(|e| e.ok()) {
             let path = entry.path();
-            if path.is_dir() {
+            if path.is_dir() && path != root_dir {
                 node_paths.push(path.to_path_buf());
             }
         }
@@ -62,5 +62,18 @@ impl ProjectParser {
         }
 
         Ok(dom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn parse_directory_empty_root_has_zero_nodes() {
+        let temp = tempdir().unwrap();
+        let dom = ProjectParser::parse_directory(temp.path()).unwrap();
+        assert_eq!(dom.nodes.len(), 0);
     }
 }

@@ -1,5 +1,6 @@
 pub mod builder;
 pub mod config;
+pub mod diff;
 pub mod dom;
 pub mod import;
 pub mod parser;
@@ -146,8 +147,14 @@ mod tests {
         assert_eq!(config.version, "0.0.0");
         assert_eq!(config.port, 7683);
         assert_eq!(config.sync_mode, SyncMode::Bidirectional);
-        assert_eq!(config.effective_sync_rules().len(), 1);
-        assert_eq!(config.effective_sync_rules()[0].target, "game");
+        assert_eq!(config.effective_sync_rules().len(), 13);
+        assert_eq!(config.effective_sync_rules()[0].target, "Workspace");
+        assert!(config.effective_sync_rules().iter().any(|r| r.target == "ReplicatedStorage"));
+
+        let empty_sync_yaml = "name: TestGame\nsync: []\n";
+        let empty_config: RovueConfig =
+            serde_yaml::from_str(empty_sync_yaml).expect("Failed to parse empty sync config");
+        assert_eq!(empty_config.effective_sync_rules().len(), 0);
     }
 
     #[test]

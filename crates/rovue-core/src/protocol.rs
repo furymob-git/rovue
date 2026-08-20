@@ -21,6 +21,10 @@ pub enum SyncAction {
     ClientHello,
     ForceOverwriteDisk,
     ForceOverwriteStudio,
+    RequestSnapshot,
+    StudioSnapshot,
+    SyncDiffReport,
+    ReconcileChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { parseSyncRules, resolveSyncRoots } from './logic';
+import { parseRoot, parseSyncRules, resolveSyncRoots } from './logic';
 
 export interface SyncRule {
   src: string;
@@ -10,6 +10,7 @@ export interface SyncRule {
 }
 
 export interface RovueConfig {
+  root?: string;
   sync?: SyncRule[];
 }
 
@@ -31,17 +32,25 @@ export class WorkspaceConfig {
   public read(): RovueConfig {
     // The CLI owns YAML parsing. The extension only needs paths for the explorer,
     // so use a deliberately small parser that never turns the editor into a second config engine.
-    if (!this.exists()) return {};
-    const sync = parseSyncRules(fs.readFileSync(this.configPath, 'utf8'));
-    return sync.length ? { sync } : {};
+    if (!this.exists()) return { root: 'src' };
+    const content = fs.readFileSync(this.configPath, 'utf8');
+    const sync = parseSyncRules(content);
+    const root = parseRoot(content);
+    return {
+      root,
+      sync: sync.length ? sync : undefined,
+    };
   }
 
   public sourceRoots(): string[] {
-    const rules = this.read().sync;
-    // Match the CLI's default project configuration: without explicit sync
-    // rules, the workspace itself is the storage root. It is hidden by the
-    // explorer, so its instance directories still appear at the top level.
-    if (!rules || rules.length === 0) return [this.root];
+    const config = this.read();
+    const rules = config.sync;
+    // Without explicit sync rules, the root folder (default "src") is the storage root.
+    // It is hidden by the explorer, so its instance directories appear at the top level.
+    if (!rules || rules.length === 0) {
+      const rootFolder = config.root || 'src';
+      return [path.resolve(this.root, rootFolder)];
+    }
 
     return resolveSyncRoots(this.root, rules);
   }

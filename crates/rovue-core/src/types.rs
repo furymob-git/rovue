@@ -438,18 +438,55 @@ impl RobloxTypeParser {
             .split(&[',', ' '][..])
             .filter(|s| !s.is_empty())
             .collect();
-        if parts.len() == 3 || parts.len() == 12 {
+        if parts.len() == 3 || parts.len() == 6 || parts.len() == 12 {
             let parsed_nums: std::result::Result<Vec<f64>, _> =
                 parts.iter().map(|s| s.parse::<f64>()).collect();
             if let Ok(nums) = parsed_nums {
-                let seq = nums
+                let cframe_12 = if nums.len() == 3 {
+                    vec![
+                        nums[0], nums[1], nums[2],
+                        1.0, 0.0, 0.0,
+                        0.0, 1.0, 0.0,
+                        0.0, 0.0, 1.0,
+                    ]
+                } else if nums.len() == 6 {
+                    let rad_pitch = nums[3] * std::f64::consts::PI / 180.0;
+                    let rad_yaw = nums[4] * std::f64::consts::PI / 180.0;
+                    let rad_roll = nums[5] * std::f64::consts::PI / 180.0;
+
+                    let (sp, cp) = rad_pitch.sin_cos();
+                    let (sy, cy) = rad_yaw.sin_cos();
+                    let (sr, cr) = rad_roll.sin_cos();
+
+                    let r00 = cy * cr + sy * sp * sr;
+                    let r01 = -cy * sr + sy * sp * cr;
+                    let r02 = sy * cp;
+                    let r10 = cp * sr;
+                    let r11 = cp * cr;
+                    let r12 = -sp;
+                    let r20 = -sy * cr + cy * sp * sr;
+                    let r21 = sy * sr + cy * sp * cr;
+                    let r22 = cy * cp;
+
+                    vec![
+                        nums[0], nums[1], nums[2],
+                        r00, r01, r02,
+                        r10, r11, r12,
+                        r20, r21, r22,
+                    ]
+                } else {
+                    nums
+                };
+
+                let seq = cframe_12
                     .into_iter()
                     .map(|n| {
-                        if n.fract() == 0.0 {
-                            YamlValue::Number((n as i64).into())
+                        let rounded = (n * 1000000.0).round() / 1000000.0;
+                        if rounded.fract() == 0.0 {
+                            YamlValue::Number((rounded as i64).into())
                         } else {
-                            serde_yaml::from_str(&n.to_string())
-                                .unwrap_or_else(|_| YamlValue::Number(n.into()))
+                            serde_yaml::from_str(&rounded.to_string())
+                                .unwrap_or_else(|_| YamlValue::Number(rounded.into()))
                         }
                     })
                     .collect();
@@ -457,7 +494,7 @@ impl RobloxTypeParser {
             }
         }
         Err(RovueError::Generic(format!(
-            "Invalid CFrame value '{}'. Expected format: X, Y, Z or 12 components (X, Y, Z, R00, R01...)",
+            "Invalid CFrame value '{}'. Expected format: {{X, Y, Z}}, {{RX, RY, RZ}} or 12 components",
             input
         )))
     }
@@ -663,6 +700,34 @@ mod tests {
                 YamlValue::Number(0.into()),
                 YamlValue::Number(10.into()),
                 YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
+            ])
+        );
+
+        let val_euler = RobloxTypeParser::parse_value("CFrame", "{0, -8, 0}, {0, 0, 0}").unwrap();
+        assert_eq!(
+            val_euler,
+            YamlValue::Sequence(vec![
+                YamlValue::Number(0.into()),
+                YamlValue::Number((-8).into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(0.into()),
+                YamlValue::Number(1.into()),
             ])
         );
     }

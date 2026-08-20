@@ -163,10 +163,12 @@ pub fn import_rojo(options: &RojoImportOptions) -> Result<ImportReport> {
             .unwrap_or("RovueProject")
             .to_string(),
         version: "0.1.0".to_string(),
+        root: PathBuf::from("."),
         port: 7683,
         place_id: 0,
         sync_mode: SyncMode::Bidirectional,
         priority: Default::default(),
+        sync_roots: true,
         sync: Some(vec![crate::config::SyncRule {
             name: Some("Rojo imported tree".to_string()),
             src: PathBuf::from("."),

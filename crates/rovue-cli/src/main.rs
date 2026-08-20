@@ -254,8 +254,17 @@ pub enum Commands {
 
     #[command(alias = "list", about = "List child instances in a directory")]
     Ls {
-        #[arg(help = "Target directory path (default: src)")]
+        #[arg(value_name = "PATH", help = "Target directory path (default: src)")]
         path: Option<PathBuf>,
+
+        #[arg(
+            short = 'p',
+            long = "path",
+            value_name = "PATH",
+            conflicts_with = "path",
+            help = "Target directory path (named form)"
+        )]
+        path_flag: Option<PathBuf>,
 
         #[arg(short, long, help = "Display detailed instance metadata")]
         long: bool,
@@ -265,7 +274,8 @@ pub enum Commands {
 
         #[arg(
             short = 'c',
-            long,
+            long = "show-class",
+            aliases = ["class", "classes"],
             help = "Show Roblox ClassName next to instance names"
         )]
         show_class: bool,
@@ -273,18 +283,41 @@ pub enum Commands {
 
     #[command(about = "Display tree hierarchy of instance directories")]
     Tree {
-        #[arg(help = "Target directory path (default: src)")]
+        #[arg(value_name = "PATH", help = "Target directory path (default: src)")]
         path: Option<PathBuf>,
 
-        #[arg(short, long, help = "Limit directory recursion depth")]
+        #[arg(
+            short = 'p',
+            long = "path",
+            value_name = "PATH",
+            conflicts_with = "path",
+            help = "Target directory path (named form)"
+        )]
+        path_flag: Option<PathBuf>,
+
+        #[arg(
+            short = 'd',
+            short_alias = 'L',
+            long = "depth",
+            aliases = ["level", "max-depth"],
+            help = "Limit directory recursion depth"
+        )]
         depth: Option<usize>,
 
         #[arg(
             short = 'c',
-            long,
+            long = "show-class",
+            aliases = ["class", "classes"],
             help = "Show Roblox ClassName next to instance names"
         )]
         show_class: bool,
+
+        #[arg(
+            short = 'a',
+            long = "all",
+            help = "Include hidden directories and files"
+        )]
+        all: bool,
     },
 
     #[command(alias = "s", about = "Set property metadata in meta.yaml")]
@@ -628,16 +661,25 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
 
         Commands::Ls {
             path,
+            path_flag,
             long,
             all,
             show_class,
-        } => commands::ls::execute(path, long, all, show_class, json)?,
+        } => {
+            let target_path = path_flag.or(path);
+            commands::ls::execute(target_path, long, all, show_class, json)?;
+        }
 
         Commands::Tree {
             path,
+            path_flag,
             depth,
             show_class,
-        } => commands::tree::execute(path, depth, show_class, json)?,
+            all,
+        } => {
+            let target_path = path_flag.or(path);
+            commands::tree::execute(target_path, depth, show_class, all, json)?;
+        }
 
         Commands::Set {
             path,

@@ -88,6 +88,44 @@ pub fn execute(
             continue;
         }
 
+        if k.eq_ignore_ascii_case("Tags") {
+            let tags: Vec<String> = if v.trim().is_empty() || v.trim() == "[]" {
+                Vec::new()
+            } else if let Ok(parsed_tags) = serde_json::from_str::<Vec<String>>(&v) {
+                parsed_tags
+            } else {
+                v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+            };
+            meta.tags = if tags.is_empty() { None } else { Some(tags) };
+            continue;
+        }
+
+        if k.eq_ignore_ascii_case("Attributes") {
+            let attrs: Option<std::collections::BTreeMap<String, serde_yaml::Value>> = if v.trim().is_empty() || v.trim() == "{}" {
+                None
+            } else if let Ok(parsed_attrs) = serde_json::from_str::<std::collections::BTreeMap<String, serde_yaml::Value>>(&v) {
+                if parsed_attrs.is_empty() { None } else { Some(parsed_attrs) }
+            } else {
+                None
+            };
+            meta.attributes = attrs;
+            continue;
+        }
+
+        if let Some((_, attr_name)) = k.split_once(':') {
+            if k.starts_with("attr:") || k.starts_with("Attribute:") {
+                let mut current_attrs = meta.attributes.unwrap_or_default();
+                if v.is_empty() && raw {
+                    current_attrs.remove(attr_name);
+                } else {
+                    let parsed_val = serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v));
+                    current_attrs.insert(attr_name.to_string(), parsed_val);
+                }
+                meta.attributes = if current_attrs.is_empty() { None } else { Some(current_attrs) };
+                continue;
+            }
+        }
+
         let canonical_key =
             ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
 

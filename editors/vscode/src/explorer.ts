@@ -324,7 +324,11 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
         const match = text.match(new RegExp(`^${key}:\\s*([^\\s#]+)`, 'm'));
         return match?.[1]?.replace(/^['"]|['"]$/g, '');
       };
-      return { name: value('Name'), className: value('ClassName') || 'Folder', runContext: value('RunContext') };
+      return {
+        name: value('Name'),
+        className: value('ClassName') || (fs.existsSync(path.join(directory, SCRIPT_FILE)) ? 'Script' : 'Folder'),
+        runContext: value('RunContext'),
+      };
     } catch {
       return { className: fs.existsSync(path.join(directory, SCRIPT_FILE)) ? 'Script' : 'Folder' };
     }
@@ -410,7 +414,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       const runContextMatch = text.match(/^\s*RunContext:\s*([^\s#]+)/m)
         || text.match(/^\s*RunContext:\s*['"]([^'"]+)['"]/m);
       return {
-        className: classMatch?.[1]?.replace(/^['"]|['"]$/g, '') || 'Folder',
+        className: classMatch?.[1]?.replace(/^['"]|['"]$/g, '') || (hasInitScript ? 'Script' : 'Folder'),
         runContext: runContextMatch?.[1]?.replace(/^['"]|['"]$/g, ''),
         hasInitScript
       };
