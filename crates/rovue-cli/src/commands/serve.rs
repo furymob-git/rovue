@@ -38,7 +38,7 @@ pub async fn execute(
     } else {
         println!(
             "{} Starting Rovue WebSocket server on {}:{} [mode: {}] watching {}",
-            "🚀".cyan(),
+            "[serve]".cyan().bold(),
             address.bold(),
             port,
             active_mode.to_string().yellow().bold(),

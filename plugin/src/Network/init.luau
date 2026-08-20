@@ -75,7 +75,7 @@ function Network:_connectLoop()
 							if not self.connected then
 								self.connected = true
 								self._connecting = false
-								self:Log("[Rovue Plugin] ✅ Connected to Rovue server!")
+								self:Log("[Rovue Plugin] Connected to Rovue server!")
 								self:Send("CLIENT_HELLO", {
 									placeId = game.PlaceId,
 									jobId = game.JobId,
@@ -89,7 +89,7 @@ function Network:_connectLoop()
 					if not self.connected then
 						self.connected = true
 						self._connecting = false
-						self:Log("[Rovue Plugin] ✅ Connected to Rovue server!")
+						self:Log("[Rovue Plugin] Connected to Rovue server!")
 					end
 
 					local msgStr = ""
@@ -116,7 +116,7 @@ function Network:_connectLoop()
 				pcall(function()
 					self._trove:Connect(client.Closed, function()
 						if self.connected then
-							self:Warn("[Rovue Plugin] ⚠️ WebSocket Connection Closed.")
+							self:Warn("[Rovue Plugin] WebSocket Connection Closed.")
 						end
 						self.connected = false
 						self._connecting = false
@@ -135,7 +135,7 @@ function Network:_connectLoop()
 				end)
 			else
 				self._connecting = false
-				self:Log("[Rovue Plugin] 🔌 Server offline at " .. self.url .. " (Retrying in 3s...)")
+				self:Log("[Rovue Plugin] Server offline at " .. self.url .. " (Retrying in 3s...)")
 			end
 		end
 		task.wait(retryDelay)
@@ -153,7 +153,7 @@ function Network:Disconnect()
 		end)
 		self.webSocket = nil
 	end
-	self:Log("[Rovue Plugin] 🛑 WebSocket Disconnected.")
+	self:Log("[Rovue Plugin] WebSocket Disconnected.")
 end
 
 function Network:SetVerbose(verbose: boolean)

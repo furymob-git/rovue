@@ -25,10 +25,10 @@ local button = toolbar:CreateButton("Toggle Sync", "Enable or disable real-time 
 local isConnected = false
 local networkClient = Network.new("ws://127.0.0.1:7683")
 
-networkClient:Log("[Rovue Plugin] 🚀 Plugin initialized successfully!")
+networkClient:Log("[Rovue Plugin] Plugin initialized successfully!")
 
 button.Click:Connect(function()
-	networkClient:Log("[Rovue Plugin] 🔘 Toggle Sync clicked! Current state:", isConnected)
+	networkClient:Log("[Rovue Plugin] Toggle Sync clicked! Current state:", isConnected)
 	if isConnected then
 		networkClient:Disconnect()
 		SyncClient.stop()
@@ -43,7 +43,7 @@ end)
 
 mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 	if payload.action == "SYNC_HANDSHAKE" then
-		networkClient:Log("[Rovue Plugin] 🤝 Received SYNC_HANDSHAKE from server!")
+		networkClient:Log("[Rovue Plugin] Received SYNC_HANDSHAKE from server!")
 		local data = payload.data or {}
 		local targetPlaceId = tonumber(data.placeId) or 0
 		if targetPlaceId ~= 0 and game.PlaceId ~= 0 and game.PlaceId ~= targetPlaceId then
@@ -88,5 +88,5 @@ plugin.Unloading:Connect(function()
 	networkClient:Disconnect()
 	SyncClient.destroy()
 	mainTrove:Clean()
-	networkClient:Log("[Rovue Plugin] 🛑 Plugin unloaded.")
+	networkClient:Log("[Rovue Plugin] Plugin unloaded.")
 end)

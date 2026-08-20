@@ -336,7 +336,7 @@ function SyncClient.init(networkClient: any)
 				SyncClient.SyncRoots = data.syncRoots
 			end
 			SyncClient.Verbose = data.verbose == true
-			SyncClient.log("[Rovue SyncClient] 🤝 Handshake initialized! SyncMode:", SyncClient.SyncMode, "SyncRoots:", SyncClient.SyncRoots)
+			SyncClient.log("[Rovue SyncClient] Handshake initialized! SyncMode:", SyncClient.SyncMode, "SyncRoots:", SyncClient.SyncRoots)
 			SyncClient.setupListeners()
 		else
 			SyncClient.handleIncomingPayload(payload)
@@ -459,7 +459,7 @@ function SyncClient.bindInstance(inst: Instance)
 			lastTagSet = currentSet
 			if SyncClient.shouldIgnoreTagsChange(inst) then return end
 			if SyncClient.isInstanceInSyncScope(inst) then
-				SyncClient.log("[Rovue SyncClient] 🏷️ CollectionService Tags Changed on:", inst:GetFullName())
+				SyncClient.log("[Rovue SyncClient] CollectionService Tags Changed on:", inst:GetFullName())
 				SyncClient.queueTagsChange(inst)
 			end
 		end
@@ -500,10 +500,10 @@ function SyncClient.bindInstance(inst: Instance)
 		else
 			if SyncClient.isInstanceInSyncScope(inst) then
 				if inst:IsA("ValueBase") then
-					SyncClient.log("[Rovue SyncClient] 📝 ValueBase Changed on:", inst:GetFullName())
+					SyncClient.log("[Rovue SyncClient] ValueBase Changed on:", inst:GetFullName())
 					SyncClient.queuePropertyChange(inst, "Value")
 				else
-					SyncClient.log("[Rovue SyncClient] 📝 Property Changed:", property, "on:", inst:GetFullName())
+					SyncClient.log("[Rovue SyncClient] Property Changed:", property, "on:", inst:GetFullName())
 					SyncClient.queuePropertyChange(inst, property)
 				end
 			end
@@ -519,7 +519,7 @@ function SyncClient.bindInstance(inst: Instance)
 		if SyncClient.shouldIgnoreAttributeChange(inst, attrName) then return end
 
 		if SyncClient.isInstanceInSyncScope(inst) then
-			SyncClient.log("[Rovue SyncClient] ⚡ AttributeChanged:", attrName, "on:", inst:GetFullName())
+			SyncClient.log("[Rovue SyncClient] AttributeChanged:", attrName, "on:", inst:GetFullName())
 			SyncClient.queueAttributeChange(inst, attrName)
 		end
 	end)
@@ -548,7 +548,7 @@ function SyncClient.setupTagListeners()
 					local debugId = inst:GetDebugId()
 					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
 					if SyncClient.shouldIgnoreTagsChange(inst) then return end
-					SyncClient.log("[Rovue SyncClient] 🏷️ Tag ADDED:", tagName, "to:", inst:GetFullName())
+					SyncClient.log("[Rovue SyncClient] Tag ADDED:", tagName, "to:", inst:GetFullName())
 					SyncClient.queueTagsChange(inst)
 				end
 			end)
@@ -559,7 +559,7 @@ function SyncClient.setupTagListeners()
 					local debugId = inst:GetDebugId()
 					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
 					if SyncClient.shouldIgnoreTagsChange(inst) then return end
-					SyncClient.log("[Rovue SyncClient] 🏷️ Tag REMOVED:", tagName, "from:", inst:GetFullName())
+					SyncClient.log("[Rovue SyncClient] Tag REMOVED:", tagName, "from:", inst:GetFullName())
 					SyncClient.queueTagsChange(inst)
 				end
 			end)
@@ -871,7 +871,7 @@ function SyncClient.flushBuffer()
 
 				if sourceChanged then
 					SyncClient.LastSyncedSource[inst:GetDebugId()] = (inst :: any).Source
-					SyncClient.log("[Rovue SyncClient] 📤 Pushing UPDATE_SCRIPT for:", robloxPath)
+					SyncClient.log("[Rovue SyncClient] Pushing UPDATE_SCRIPT for:", robloxPath)
 					SyncClient.Network:Send("UPDATE_SCRIPT", {
 						path = robloxPath,
 						content = (inst :: any).Source,
@@ -914,7 +914,7 @@ function SyncClient.flushBuffer()
 					or #removedAttrs > 0
 					or item.tags ~= nil
 				if hasPropertyUpdate or not sourceChanged then
-					SyncClient.log("[Rovue SyncClient] 📤 Pushing UPDATE_PROPERTY for:", robloxPath)
+					SyncClient.log("[Rovue SyncClient] Pushing UPDATE_PROPERTY for:", robloxPath)
 					SyncClient.Network:Send("UPDATE_PROPERTY", {
 						path = robloxPath,
 						ClassName = inst.ClassName,
@@ -927,14 +927,14 @@ function SyncClient.flushBuffer()
 			end
 		elseif item.action == "REMOVE" then
 			SyncClient.markStudioOriginPath(item.robloxPath)
-			SyncClient.log("[Rovue SyncClient] 📤 Pushing REMOVE_INSTANCE for:", item.robloxPath)
+			SyncClient.log("[Rovue SyncClient] Pushing REMOVE_INSTANCE for:", item.robloxPath)
 			SyncClient.Network:Send("REMOVE_INSTANCE", {
 				path = item.robloxPath,
 			})
 		elseif item.action == "RENAME" then
 			SyncClient.markStudioOriginPath(item.oldPath)
 			SyncClient.markStudioOriginPath(item.newPath)
-			SyncClient.log("[Rovue SyncClient] 📤 Pushing RENAME_INSTANCE from:", item.oldPath, "to:", item.newPath)
+			SyncClient.log("[Rovue SyncClient] Pushing RENAME_INSTANCE from:", item.oldPath, "to:", item.newPath)
 			SyncClient.Network:Send("RENAME_INSTANCE", {
 				oldPath = item.oldPath,
 				newPath = item.newPath,
@@ -963,7 +963,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 		and SyncClient.shouldIgnoreIncomingPath(incomingPath)
 		and SyncClient.incomingMatchesExpected(payload)
 	then
-		SyncClient.log("[Rovue SyncClient] 🔁 Ignoring Studio-originated echo for:", incomingPath)
+		SyncClient.log("[Rovue SyncClient] Ignoring Studio-originated echo for:", incomingPath)
 		return
 	end
 
@@ -976,7 +976,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 			SyncClient.applyScriptSource(instance :: LuaSourceContainer, content)
 			SyncClient.rememberExpectedProperty(instance, "Source")
 			SyncClient.endIncomingApply(instance)
-			SyncClient.log("[Rovue SyncClient] 📝 Updated script content for:", pathStr)
+			SyncClient.log("[Rovue SyncClient] Updated script content for:", pathStr)
 		end
 	elseif action == "CREATE_INSTANCE" or action == "UPDATE_PROPERTY" then
 		local pathStr = data.path
@@ -1057,7 +1057,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 
 			SyncClient.endIncomingApply(instance)
 			SyncClient.retryPendingReferences()
-			SyncClient.log("[Rovue SyncClient] ✨ Synced instance:", pathStr, "(" .. className .. ")")
+			SyncClient.log("[Rovue SyncClient] Synced instance:", pathStr, "(" .. className .. ")")
 		end
 	elseif action == "REMOVE_INSTANCE" then
 		local pathStr = data.path
@@ -1069,10 +1069,10 @@ function SyncClient.handleIncomingPayload(payload: any)
 			SyncClient.unbindInstance(instance)
 			instance:Destroy()
 			SyncClient.endIncomingApply(instance, key)
-			SyncClient.log("[Rovue SyncClient] 🗑️ Successfully removed instance:", pathStr)
+			SyncClient.log("[Rovue SyncClient] Successfully removed instance:", pathStr)
 		else
 			if SyncClient.Verbose then
-				warn("[Rovue SyncClient] ⚠️ REMOVE_INSTANCE failed to resolve path:", pathStr)
+				warn("[Rovue SyncClient] REMOVE_INSTANCE failed to resolve path:", pathStr)
 			end
 		end
 	elseif action == "RENAME_INSTANCE" then
@@ -1097,7 +1097,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 			end)
 			SyncClient.refreshCachedPaths(instance)
 			SyncClient.endIncomingApply(instance, key)
-			SyncClient.log("[Rovue SyncClient] ✏️ Moved/renamed instance to:", newPath or newName)
+			SyncClient.log("[Rovue SyncClient] Moved/renamed instance to:", newPath or newName)
 		end
 	end
 end
@@ -1169,7 +1169,7 @@ function SyncClient.stop()
 	table.clear(SyncClient.CachedPaths)
 	table.clear(SyncClient.Buffer)
 	table.clear(SyncClient.PendingReferences)
-	SyncClient.log("[Rovue SyncClient] 🛑 Tracking stopped and listeners cleaned.")
+	SyncClient.log("[Rovue SyncClient] Tracking stopped and listeners cleaned.")
 end
 
 function SyncClient.destroy()

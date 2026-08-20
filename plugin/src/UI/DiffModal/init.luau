@@ -105,7 +105,7 @@ function DiffModal.show(
 
 	local headerTitle = Instance.new("TextLabel")
 	headerTitle.Name = "Title"
-	headerTitle.Text = "⚡ Structural Differences Detected"
+	headerTitle.Text = "Structural Differences Detected"
 	headerTitle.Font = Enum.Font.GothamBold
 	headerTitle.TextSize = 16
 	headerTitle.TextColor3 = colors.Text
@@ -254,7 +254,7 @@ function DiffModal.show(
 
 	local keepStudioBtn = makeButton(
 		"KeepStudioBtn",
-		"📥 Keep Studio (Pull to Disk)",
+		"Keep Studio (Pull to Disk)",
 		colors.AddedGreen,
 		UDim2.new(1, -440, 0, 12),
 		UDim2.new(0, 205, 0, 34)
@@ -262,7 +262,7 @@ function DiffModal.show(
 
 	local keepDiskBtn = makeButton(
 		"KeepDiskBtn",
-		"📤 Keep Disk (Push to Studio)",
+		"Keep Disk (Push to Studio)",
 		colors.PrimaryBtn,
 		UDim2.new(1, -225, 0, 12),
 		UDim2.new(0, 205, 0, 34)

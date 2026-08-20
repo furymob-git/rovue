@@ -67,7 +67,7 @@ impl RovueServer {
         let listener = TcpListener::bind(&addr).await?;
         if self.verbose {
             info!(
-                "🚀 Starting Rovue WebSocket server on {} [mode: {}] watching {}",
+                "Starting Rovue WebSocket server on {} [mode: {}] watching {}",
                 addr_str,
                 self.config.sync_mode,
                 self.watch_dir.display()
@@ -110,7 +110,7 @@ impl RovueServer {
                 if verbose_mode {
                     println!(
                         "{} File change detected: {} (removed: {})",
-                        "👀".blue(),
+                        "[watch]".blue().bold(),
                         path.display().to_string().dimmed(),
                         is_removed
                     );
@@ -122,7 +122,7 @@ impl RovueServer {
                             new_config.sync_mode = mode;
                         }
                         if verbose_mode {
-                            info!("🔄 Reloaded rovue.yaml configuration!");
+                            info!("Reloaded rovue.yaml configuration!");
                         }
                         let mut cfg = config_state_clone.lock().await;
                         *cfg = new_config.clone();
@@ -135,6 +135,7 @@ impl RovueServer {
                                 "placeId": new_config.place_id,
                                 "syncMode": new_config.sync_mode,
                                 "priority": new_config.priority,
+                                "syncRoots": new_config.sync_roots,
                                 "verbose": verbose_mode,
                                 "sync": new_config.effective_sync_rules()
                             }),
@@ -180,7 +181,7 @@ impl RovueServer {
                     if verbose_mode {
                         println!(
                             "{} [Disk -> Studio] {}: {}",
-                            "📤".cyan(),
+                            "[sync:out]".cyan().bold(),
                             format!("{:?}", payload.action).yellow().bold(),
                             path_desc.bold()
                         );
@@ -260,7 +261,7 @@ async fn handle_connection(
     if verbose {
         println!(
             "{} New Roblox Studio WebSocket client connected!",
-            "🔌".green()
+            "[connect]".green().bold()
         );
     }
 
@@ -386,7 +387,7 @@ async fn handle_connection(
                             .unwrap_or("<empty Roblox log message>");
                         println!(
                             "{} [Studio -> Disk] LogMessage [{}]: {}",
-                            "📥".green(),
+                            "[log]".green().bold(),
                             level.yellow().bold(),
                             message
                         );
@@ -422,7 +423,7 @@ async fn handle_connection(
                     } else {
                         println!(
                             "{} Detected {} difference(s) between Roblox Studio and disk. Opening reconciliation widget...",
-                            "⚡".yellow().bold(),
+                            "[diff]".yellow().bold(),
                             diffs.len()
                         );
                         let diff_payload = SyncPayload::new(
@@ -460,7 +461,7 @@ async fn handle_connection(
                     if choice == "KEEP_STUDIO" {
                         println!(
                             "{} Reconciling: Overwriting disk with Roblox Studio instances...",
-                            "📥".green().bold()
+                            "[reconcile:disk]".cyan().bold()
                         );
                         let instances = if let Some(instances_val) = payload.data.get("instances") {
                             serde_json::from_value::<Vec<crate::diff::StudioInstanceSnapshot>>(
@@ -483,7 +484,7 @@ async fn handle_connection(
                             ) {
                                 eprintln!(
                                     "{} Failed to apply snapshot to disk: {}",
-                                    "❌".red().bold(),
+                                    "✗".red().bold(),
                                     e
                                 );
                             }
@@ -495,7 +496,7 @@ async fn handle_connection(
                     } else if choice == "KEEP_DISK" {
                         println!(
                             "{} Reconciling: Overwriting Roblox Studio with disk instances...",
-                            "📤".blue().bold()
+                            "[reconcile:studio]".blue().bold()
                         );
                         if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir_clone) {
                             let mut node_paths: Vec<PathBuf> =
@@ -704,7 +705,7 @@ fn handle_incoming_payload(
     if verbose {
         println!(
             "{} [Studio -> Disk] {}: {}",
-            "📥".green(),
+            "[sync:in]".green().bold(),
             format!("{:?}", payload.action).yellow().bold(),
             path_str.bold()
         );

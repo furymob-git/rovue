@@ -301,7 +301,7 @@ pub async fn execute(
         if !json_mode {
             println!(
                 "{} Found {} orphaned E2E fixture(s); waiting for Studio cleanup...",
-                "🧹".cyan(),
+                "[cleanup]".cyan().bold(),
                 orphan_roblox_paths.len()
             );
         }
@@ -327,7 +327,7 @@ pub async fn execute(
         } else {
             println!(
                 "{} Cleanup complete: {} disk fixture(s), {} Studio path(s)",
-                "✅".green(),
+                "✓".green().bold(),
                 cleaned_disk_orphans,
                 orphan_roblox_paths.len()
             );
@@ -512,12 +512,12 @@ pub async fn execute(
     if !json_mode {
         println!(
             "{} Starting E2E sync tests on {}",
-            "🧪".cyan(),
+            "[test]".cyan().bold(),
             fixture.root_roblox.bold()
         );
         println!(
             "{} Waiting for the Rovue plugin to connect...",
-            "⏳".yellow()
+            "[wait]".yellow().bold()
         );
     }
 
@@ -543,7 +543,7 @@ pub async fn execute(
         if !json_mode {
             eprintln!(
                 "{} Could not remove E2E fixture {}: {}",
-                "⚠️".yellow(),
+                "Warning:".yellow().bold(),
                 fixture_dir.display(),
                 error
             );
@@ -551,7 +551,7 @@ pub async fn execute(
     } else if keep_fixture && !json_mode {
         println!(
             "{} Kept test fixture at {}",
-            "📁".yellow(),
+            "[info]".cyan().bold(),
             fixture_dir.display()
         );
     }
@@ -589,14 +589,22 @@ pub async fn execute(
         for outcome in &outcomes {
             println!(
                 "{} {:<42} {}",
-                if outcome.passed { "✅" } else { "❌" },
+                if outcome.passed {
+                    "✓".green().bold()
+                } else {
+                    "✗".red().bold()
+                },
                 outcome.name,
                 outcome.message.dimmed()
             );
         }
         println!(
             "\n{} E2E result: {} passed, {} failed",
-            if failed == 0 { "✅" } else { "❌" },
+            if failed == 0 {
+                "✓".green().bold()
+            } else {
+                "✗".red().bold()
+            },
             outcomes.len() - failed,
             failed
         );
