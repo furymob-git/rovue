@@ -143,7 +143,10 @@ impl DiffEngine {
                         path: path.clone(),
                         class_name: disk_node.class_name.clone(),
                         diff_type: "ADDED_ON_DISK".to_string(),
-                        details: format!("Exists on disk ({}) but missing in Roblox Studio", disk_node.class_name),
+                        details: format!(
+                            "Exists on disk ({}) but missing in Roblox Studio",
+                            disk_node.class_name
+                        ),
                         studio_source: None,
                         disk_source: disk_node.script_content.clone(),
                     });
@@ -154,7 +157,10 @@ impl DiffEngine {
                         path: path.clone(),
                         class_name: studio_inst.class_name.clone(),
                         diff_type: "ADDED_IN_STUDIO".to_string(),
-                        details: format!("Exists in Roblox Studio ({}) but not yet saved to disk", studio_inst.class_name),
+                        details: format!(
+                            "Exists in Roblox Studio ({}) but not yet saved to disk",
+                            studio_inst.class_name
+                        ),
                         studio_source: studio_inst.script_content.clone(),
                         disk_source: None,
                     });
@@ -260,13 +266,11 @@ fn normalize_roblox_path(path_str: &str) -> String {
 }
 
 fn is_ignored_roblox_path(norm_path: &str) -> bool {
-    const IGNORED_PREFIXES: &[&str] = &[
-        "Workspace/Camera",
-    ];
+    const IGNORED_PREFIXES: &[&str] = &["Workspace/Camera"];
 
     for ignored in IGNORED_PREFIXES {
         if norm_path == *ignored || norm_path.starts_with(&format!("{}/", ignored)) {
-            return true
+            return true;
         }
     }
     false
@@ -318,10 +322,16 @@ mod tests {
         let diffs = DiffEngine::compute_diff(&dom, &studio_snapshot, Path::new("src"), &config);
         assert_eq!(diffs.len(), 2);
 
-        let modified = diffs.iter().find(|d| d.path == "Workspace/ExistingScript").unwrap();
+        let modified = diffs
+            .iter()
+            .find(|d| d.path == "Workspace/ExistingScript")
+            .unwrap();
         assert_eq!(modified.diff_type, "MODIFIED");
 
-        let added = diffs.iter().find(|d| d.path == "ReplicatedStorage/StudioPart").unwrap();
+        let added = diffs
+            .iter()
+            .find(|d| d.path == "ReplicatedStorage/StudioPart")
+            .unwrap();
         assert_eq!(added.diff_type, "ADDED_IN_STUDIO");
     }
 }

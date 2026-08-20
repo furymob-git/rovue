@@ -42,7 +42,11 @@ pub fn execute(
                 json!({ "status": "error", "message": format!("Target tree path '{}' does not exist", target_dir.display()) })
             );
         } else {
-            eprintln!("{} Target tree path '{}' does not exist", "Error:".red().bold(), target_dir.display());
+            eprintln!(
+                "{} Target tree path '{}' does not exist",
+                "Error:".red().bold(),
+                target_dir.display()
+            );
         }
         return Ok(());
     }

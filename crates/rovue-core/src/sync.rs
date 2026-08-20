@@ -243,7 +243,11 @@ impl SyncEngine {
             let candidate_prefix = if source == "." || source.is_empty() {
                 watch_rel.clone()
             } else if !watch_rel.is_empty() && !source.starts_with(&watch_rel) {
-                format!("{}/{}", watch_rel.trim_matches('/'), source.trim_matches('/'))
+                format!(
+                    "{}/{}",
+                    watch_rel.trim_matches('/'),
+                    source.trim_matches('/')
+                )
             } else {
                 source.trim_matches('/').to_string()
             };
@@ -295,7 +299,11 @@ impl SyncEngine {
             let source = if source == "." || source.is_empty() {
                 watch_rel.clone()
             } else if !watch_rel.is_empty() && !source.starts_with(&watch_rel) {
-                format!("{}/{}", watch_rel.trim_matches('/'), source.trim_matches('/'))
+                format!(
+                    "{}/{}",
+                    watch_rel.trim_matches('/'),
+                    source.trim_matches('/')
+                )
             } else {
                 source
             };

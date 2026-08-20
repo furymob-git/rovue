@@ -149,7 +149,10 @@ mod tests {
         assert_eq!(config.sync_mode, SyncMode::Bidirectional);
         assert_eq!(config.effective_sync_rules().len(), 13);
         assert_eq!(config.effective_sync_rules()[0].target, "Workspace");
-        assert!(config.effective_sync_rules().iter().any(|r| r.target == "ReplicatedStorage"));
+        assert!(config
+            .effective_sync_rules()
+            .iter()
+            .any(|r| r.target == "ReplicatedStorage"));
 
         let empty_sync_yaml = "name: TestGame\nsync: []\n";
         let empty_config: RovueConfig =

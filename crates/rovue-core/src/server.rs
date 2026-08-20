@@ -358,7 +358,8 @@ async fn handle_connection(
     let mut studio_transaction_id = None;
     let mut registered_as_test_client = false;
 
-    let latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>> = Arc::new(Mutex::new(None));
+    let latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>> =
+        Arc::new(Mutex::new(None));
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
@@ -402,7 +403,8 @@ async fn handle_connection(
 
                     *latest_studio_snapshot.lock().await = Some(instances.clone());
 
-                    let parsed_dom = ProjectParser::parse_directory(&watch_dir_clone).unwrap_or_default();
+                    let parsed_dom =
+                        ProjectParser::parse_directory(&watch_dir_clone).unwrap_or_default();
                     let diffs = crate::diff::DiffEngine::compute_diff(
                         &parsed_dom,
                         &instances,
@@ -412,7 +414,10 @@ async fn handle_connection(
 
                     if diffs.is_empty() {
                         if verbose {
-                            println!("{} Disk and Roblox Studio are already in sync.", "✓".green().bold());
+                            println!(
+                                "{} Disk and Roblox Studio are already in sync.",
+                                "✓".green().bold()
+                            );
                         }
                     } else {
                         println!(
@@ -453,9 +458,15 @@ async fn handle_connection(
                         });
 
                     if choice == "KEEP_STUDIO" {
-                        println!("{} Reconciling: Overwriting disk with Roblox Studio instances...", "📥".green().bold());
+                        println!(
+                            "{} Reconciling: Overwriting disk with Roblox Studio instances...",
+                            "📥".green().bold()
+                        );
                         let instances = if let Some(instances_val) = payload.data.get("instances") {
-                            serde_json::from_value::<Vec<crate::diff::StudioInstanceSnapshot>>(instances_val.clone()).ok()
+                            serde_json::from_value::<Vec<crate::diff::StudioInstanceSnapshot>>(
+                                instances_val.clone(),
+                            )
+                            .ok()
                         } else {
                             None
                         };
@@ -465,19 +476,38 @@ async fn handle_connection(
                         };
 
                         if let Some(ref inst_list) = instances {
-                            if let Err(e) = crate::diff::DiffEngine::apply_studio_snapshot_to_disk(inst_list, &watch_dir_clone, &config_clone) {
-                                eprintln!("{} Failed to apply snapshot to disk: {}", "❌".red().bold(), e);
+                            if let Err(e) = crate::diff::DiffEngine::apply_studio_snapshot_to_disk(
+                                inst_list,
+                                &watch_dir_clone,
+                                &config_clone,
+                            ) {
+                                eprintln!(
+                                    "{} Failed to apply snapshot to disk: {}",
+                                    "❌".red().bold(),
+                                    e
+                                );
                             }
                         }
-                        println!("{} Disk successfully updated from Roblox Studio.", "✓".green().bold());
+                        println!(
+                            "{} Disk successfully updated from Roblox Studio.",
+                            "✓".green().bold()
+                        );
                     } else if choice == "KEEP_DISK" {
-                        println!("{} Reconciling: Overwriting Roblox Studio with disk instances...", "📤".blue().bold());
+                        println!(
+                            "{} Reconciling: Overwriting Roblox Studio with disk instances...",
+                            "📤".blue().bold()
+                        );
                         if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir_clone) {
-                            let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
+                            let mut node_paths: Vec<PathBuf> =
+                                parsed_dom.nodes.keys().cloned().collect();
                             sort_node_paths_parent_first(&mut node_paths);
                             for node_path in node_paths {
                                 if let Some(node) = parsed_dom.nodes.get(&node_path) {
-                                    let roblox_path = SyncEngine::map_path_to_roblox(&node.path, &watch_dir_clone, &config_clone);
+                                    let roblox_path = SyncEngine::map_path_to_roblox(
+                                        &node.path,
+                                        &watch_dir_clone,
+                                        &config_clone,
+                                    );
                                     let create_payload = SyncPayload::new(
                                         SyncAction::CreateInstance,
                                         json!({
@@ -510,14 +540,18 @@ async fn handle_connection(
                                                 "content": script_code
                                             }),
                                         );
-                                        if let Ok(json_str) = serde_json::to_string(&script_payload) {
+                                        if let Ok(json_str) = serde_json::to_string(&script_payload)
+                                        {
                                             let _ = tx.send(Message::Text(json_str));
                                         }
                                     }
                                 }
                             }
                         }
-                        println!("{} Roblox Studio successfully updated from disk.", "✓".green().bold());
+                        println!(
+                            "{} Roblox Studio successfully updated from disk.",
+                            "✓".green().bold()
+                        );
                     }
                     continue;
                 }

@@ -444,10 +444,7 @@ impl RobloxTypeParser {
             if let Ok(nums) = parsed_nums {
                 let cframe_12 = if nums.len() == 3 {
                     vec![
-                        nums[0], nums[1], nums[2],
-                        1.0, 0.0, 0.0,
-                        0.0, 1.0, 0.0,
-                        0.0, 0.0, 1.0,
+                        nums[0], nums[1], nums[2], 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
                     ]
                 } else if nums.len() == 6 {
                     let rad_pitch = nums[3] * std::f64::consts::PI / 180.0;
@@ -469,10 +466,7 @@ impl RobloxTypeParser {
                     let r22 = cy * cp;
 
                     vec![
-                        nums[0], nums[1], nums[2],
-                        r00, r01, r02,
-                        r10, r11, r12,
-                        r20, r21, r22,
+                        nums[0], nums[1], nums[2], r00, r01, r02, r10, r11, r12, r20, r21, r22,
                     ]
                 } else {
                     nums
