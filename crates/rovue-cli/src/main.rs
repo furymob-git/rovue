@@ -4,6 +4,7 @@ use colored::Colorize;
 use rovue_core::config::SyncMode;
 use std::path::PathBuf;
 
+mod args;
 mod commands;
 
 #[derive(Parser, Debug)]
@@ -372,12 +373,18 @@ pub enum Commands {
         extra_args: Vec<String>,
     },
 
-    #[command(about = "Reset properties in meta.yaml back to Roblox defaults")]
+    #[command(
+        about = "Reset properties in meta.yaml back to Roblox defaults, or remove attributes/tags"
+    )]
     Reset {
         #[arg(help = "Target instance path")]
         path: PathBuf,
 
-        #[arg(required = true, help = "Property names to reset")]
+        #[arg(
+            allow_hyphen_values = true,
+            trailing_var_arg = true,
+            help = "Properties (-p/--property Name), attributes (-a/--attribute [Name]), tags (-t/--tag [Name]), or positional property names"
+        )]
         properties: Vec<String>,
     },
 
@@ -590,7 +597,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             class_name,
             mut path,
             template,
-            mut force,
+            force,
             mut props,
         } => {
             if let Some(ref p) = path {
@@ -600,48 +607,15 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                     path = None;
                 }
             }
-            let mut parsed_props = Vec::new();
-            let mut iter = props.into_iter().peekable();
-            while let Some(arg) = iter.next() {
-                if arg.eq_ignore_ascii_case("-f") || arg.eq_ignore_ascii_case("--force") {
-                    force = true;
-                    continue;
-                }
-                if arg.contains('=') {
-                    let mut parts = arg.splitn(2, '=');
-                    let k = parts
-                        .next()
-                        .unwrap_or("")
-                        .trim_start_matches('-')
-                        .to_string();
-                    let v = parts.next().unwrap_or("").to_string();
-                    if !k.is_empty() {
-                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
-                            force = v.parse().unwrap_or(true);
-                        } else {
-                            parsed_props.push((k, v));
-                        }
-                    }
-                } else if arg.starts_with('-') {
-                    let k = arg.trim_start_matches('-').to_string();
-                    let v = if iter
-                        .peek()
-                        .is_some_and(|next| !next.starts_with('-') && !next.contains('='))
-                    {
-                        iter.next().unwrap()
-                    } else {
-                        "true".to_string()
-                    };
-                    if !k.is_empty() {
-                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
-                            force = v.parse().unwrap_or(true);
-                        } else {
-                            parsed_props.push((k, v));
-                        }
-                    }
-                }
-            }
-            commands::mk::execute(class_name, path, template, force, parsed_props, json)?;
+            let parsed = args::ParsedSetArgs::parse(props, force);
+            commands::mk::execute(
+                class_name,
+                path,
+                template,
+                parsed.force,
+                parsed.properties,
+                json,
+            )?;
         }
 
         Commands::Rm {
@@ -684,52 +658,21 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
         Commands::Set {
             path,
             file,
-            mut force,
+            force,
             raw,
             props,
         } => {
-            let mut parsed_props = Vec::new();
-            let mut iter = props.into_iter().peekable();
-            while let Some(arg) = iter.next() {
-                if arg.eq_ignore_ascii_case("-f") || arg.eq_ignore_ascii_case("--force") {
-                    force = true;
-                    continue;
-                }
-                if arg.contains('=') {
-                    let mut parts = arg.splitn(2, '=');
-                    let k = parts
-                        .next()
-                        .unwrap_or("")
-                        .trim_start_matches('-')
-                        .to_string();
-                    let v = parts.next().unwrap_or("").to_string();
-                    if !k.is_empty() {
-                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
-                            force = v.parse().unwrap_or(true);
-                        } else {
-                            parsed_props.push((k, v));
-                        }
-                    }
-                } else if arg.starts_with('-') {
-                    let k = arg.trim_start_matches('-').to_string();
-                    let v = if iter
-                        .peek()
-                        .is_some_and(|next| !next.starts_with('-') && !next.contains('='))
-                    {
-                        iter.next().unwrap()
-                    } else {
-                        "true".to_string()
-                    };
-                    if !k.is_empty() {
-                        if k.eq_ignore_ascii_case("force") || k.eq_ignore_ascii_case("f") {
-                            force = v.parse().unwrap_or(true);
-                        } else {
-                            parsed_props.push((k, v));
-                        }
-                    }
-                }
-            }
-            commands::set::execute(path, file, force, raw, parsed_props, json)?;
+            let parsed = args::ParsedSetArgs::parse(props, force);
+            commands::set::execute(
+                path,
+                file,
+                parsed.force,
+                raw,
+                parsed.properties,
+                parsed.attributes,
+                parsed.tags,
+                json,
+            )?;
         }
 
         Commands::Get {

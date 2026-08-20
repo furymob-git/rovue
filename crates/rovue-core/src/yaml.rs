@@ -115,30 +115,6 @@ impl MetaFile {
             }
         }
 
-        // Studio can still emit the legacy `Disabled` name for scripts. Keep
-        // metadata canonical as `Enabled`, including when loading an older file.
-        if matches!(
-            class_name.as_str(),
-            "Script" | "LocalScript" | "ModuleScript"
-        ) {
-            let legacy_key = canonical_properties
-                .keys()
-                .find(|key| key.eq_ignore_ascii_case("Disabled"))
-                .cloned();
-            let enabled_exists = canonical_properties
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case("Enabled"));
-            if let Some(legacy_key) = legacy_key {
-                let legacy_value = canonical_properties.remove(&legacy_key).unwrap();
-                if !enabled_exists {
-                    canonical_properties.insert(
-                        "Enabled".to_string(),
-                        normalize_legacy_enabled_value(legacy_value),
-                    );
-                }
-            }
-        }
-
         Ok(Self {
             class_name,
             properties: canonical_properties,
@@ -221,19 +197,6 @@ fn format_yaml_value(value: &serde_yaml::Value) -> Result<String> {
             Ok(format!("[{}]", rendered.join(", ")))
         }
         _ => Ok(serde_yaml::to_string(value)?.trim_end().to_string()),
-    }
-}
-
-fn normalize_legacy_enabled_value(value: serde_yaml::Value) -> serde_yaml::Value {
-    match value {
-        serde_yaml::Value::Bool(disabled) => serde_yaml::Value::Bool(!disabled),
-        serde_yaml::Value::String(text) if text.eq_ignore_ascii_case("true") => {
-            serde_yaml::Value::Bool(false)
-        }
-        serde_yaml::Value::String(text) if text.eq_ignore_ascii_case("false") => {
-            serde_yaml::Value::Bool(true)
-        }
-        value => value,
     }
 }
 

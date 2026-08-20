@@ -18,12 +18,12 @@ export function parseSyncRules(text: string): SyncRuleData[] {
   let current: Partial<SyncRuleData> | undefined;
 
   for (const line of text.split(/\r?\n/)) {
-    const item = line.match(/^\s*-\s+(name|src|target|path|roblox):\s*(.*?)\s*$/);
-    const property = line.match(/^\s+(name|src|target|path|roblox):\s*(.*?)\s*$/);
+    const item = line.match(/^\s*-\s+(name|src|target):\s*(.*?)\s*$/);
+    const property = line.match(/^\s+(name|src|target):\s*(.*?)\s*$/);
     const match = item || property;
     if (!match) continue;
 
-    const key = normalizeKey(match[1]);
+    const key = match[1] as keyof SyncRuleData;
     const value = unquote(match[2]);
     if (item) {
       if (current?.src && current.target) rules.push(current as SyncRuleData);
@@ -126,12 +126,6 @@ export function compareExplorerEntries(
   return leftOrder - rightOrder
     || left.name.localeCompare(right.name)
     || leftClass.localeCompare(rightClass);
-}
-
-function normalizeKey(key: string): keyof SyncRuleData {
-  if (key === 'path') return 'src';
-  if (key === 'roblox') return 'target';
-  return key as keyof SyncRuleData;
 }
 
 function unquote(value: string): string {

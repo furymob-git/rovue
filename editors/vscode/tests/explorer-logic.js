@@ -48,8 +48,8 @@ assert.equal(logic.compareExplorerEntries(
   explorerOrders
 ) < 0, true);
 
-const legacyRules = logic.parseSyncRules(`sync:\n  - path: src/Shared\n    roblox: game.ReplicatedStorage\n`);
-assert.deepEqual(legacyRules, [{ src: 'src/Shared', target: 'game.ReplicatedStorage' }]);
+const simpleRules = logic.parseSyncRules(`sync:\n  - src: src/Shared\n    target: game.ReplicatedStorage\n`);
+assert.deepEqual(simpleRules, [{ src: 'src/Shared', target: 'game.ReplicatedStorage' }]);
 
 const multiRoot = logic.parseSyncRules(`sync:\n  - name: Shared\n    src: src/Shared\n    target: game.ReplicatedStorage\n  - src: src/Server\n    target: game.ServerScriptService\n`);
 assert.equal(multiRoot.length, 2);

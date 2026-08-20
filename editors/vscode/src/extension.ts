@@ -5,6 +5,7 @@ import { RovueExplorer } from './explorer';
 import { RovuePropertyEditor } from './propertyEditor';
 import { RovueNode } from './model';
 import { shouldOpenScript } from './logic';
+import { RovueGitDecorationProvider } from './gitDecorations';
 
 let activeDisposables: vscode.Disposable[] = [];
 let activeExplorer: RovueExplorer | undefined;
@@ -16,6 +17,12 @@ export function activate(context: vscode.ExtensionContext): void {
     registerStandaloneCommands(context);
     return;
   }
+
+  const gitDecorations = new RovueGitDecorationProvider();
+  context.subscriptions.push(
+    gitDecorations,
+    vscode.window.registerFileDecorationProvider(gitDecorations)
+  );
 
   const config = new WorkspaceConfig(workspace);
   registerStandaloneCommands(context);

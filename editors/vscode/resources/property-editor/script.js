@@ -419,25 +419,38 @@ function renderAttributesSection(attributes) {
       label.title = attrName;
       label.textContent = attrName;
 
-      let inferredType = 'string';
-      if (typeof attrVal === 'boolean') inferredType = 'boolean';
-      else if (typeof attrVal === 'number') inferredType = 'number';
-      else if (typeof attrVal === 'string' && (attrVal.startsWith('#') || attrVal.startsWith('rgb'))) inferredType = 'Color3';
-      else if (Array.isArray(attrVal)) {
-        if (attrVal.length === 2) inferredType = 'Vector2';
-        else if (attrVal.length === 3) inferredType = 'Vector3';
-        else if (attrVal.length === 4) inferredType = 'UDim2';
-        else if (attrVal.length >= 6) inferredType = 'CFrame';
+      let actualType = 'string';
+      let actualValue = attrVal;
+      if (attrVal && typeof attrVal === 'object' && attrVal.type !== undefined) {
+        actualType = attrVal.type;
+        actualValue = attrVal.value;
+      } else if (typeof attrVal === 'boolean') {
+        actualType = 'boolean';
+      } else if (typeof attrVal === 'number') {
+        actualType = 'number';
+      } else if (typeof attrVal === 'string' && (attrVal.startsWith('#') || attrVal.startsWith('rgb'))) {
+        actualType = 'Color3';
+      } else if (Array.isArray(attrVal)) {
+        if (attrVal.length === 2) actualType = 'Vector2';
+        else if (attrVal.length === 3) actualType = 'Vector3';
+        else if (attrVal.length === 4) actualType = 'UDim2';
+        else if (attrVal.length >= 6) actualType = 'CFrame';
       }
 
       const fieldControl = control(
         attrName,
-        { type: inferredType, category: 'Attributes' },
-        attrVal,
+        { type: actualType, category: 'Attributes' },
+        actualValue,
         undefined,
         (key, val) => {
-          currentAttrs[attrName] = val;
-          vscode.postMessage({ type: 'setAttribute', name: attrName, value: val });
+          if (actualType === 'string' || actualType === 'boolean' || actualType === 'number') {
+            currentAttrs[attrName] = val;
+            vscode.postMessage({ type: 'setAttribute', name: attrName, value: val });
+          } else {
+            const typedObj = { type: actualType, value: val };
+            currentAttrs[attrName] = typedObj;
+            vscode.postMessage({ type: 'setAttribute', name: attrName, value: typedObj });
+          }
         }
       );
 
@@ -500,11 +513,16 @@ function renderAttributesSection(attributes) {
     else if (type === 'Instance') defaultVal = '';
     else defaultVal = '';
 
-    currentAttrs[name] = defaultVal;
+    let toStore = defaultVal;
+    if (type !== 'string' && type !== 'number' && type !== 'boolean') {
+      toStore = { type: type, value: defaultVal };
+    }
+
+    currentAttrs[name] = toStore;
     nameInput.value = '';
     addRow.style.display = 'none';
     renderAttrs();
-    vscode.postMessage({ type: 'setAttribute', name, value: defaultVal });
+    vscode.postMessage({ type: 'setAttribute', name, value: toStore });
   };
 
   nameInput.onkeydown = (e) => {

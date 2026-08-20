@@ -29,6 +29,11 @@
     "configuration": {
       "title": "Rovue",
       "properties": {
+        "rovue.gitDecorations": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Git status badges and colors (Modified, Untracked, Added) in the Rovue Explorer."
+        },
         "rovue.executablePath": {
           "type": "string",
           "default": "",

@@ -226,20 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_script_property_is_normalized_when_loading_yaml() {
-        let parsed = MetaFile::parse(
-            "ClassName: Script\nProperties:\n  Disabled: false\n  RunContext: Plugin\n",
-        )
-        .expect("metadata should parse");
-
-        assert_eq!(
-            parsed.properties.get("Enabled"),
-            Some(&serde_yaml::Value::Bool(true))
-        );
-        assert!(!parsed.properties.contains_key("Disabled"));
-    }
-
-    #[test]
     fn test_decal_schema_uses_editable_content_and_vector_types() {
         let schema_json = ReflectionEngine::get_full_schema("Decal", &BTreeMap::new(), false);
         let properties = &schema_json["Properties"];

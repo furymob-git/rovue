@@ -192,6 +192,18 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       node.hasChildren ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None
     );
     item.id = node.id;
+    const fsPath = this.fsPath(node);
+    const metaPath = path.join(fsPath, META_FILE);
+    const scriptPath = path.join(fsPath, SCRIPT_FILE);
+    let representativeUri: vscode.Uri;
+    if (node.hasInitScript && fs.existsSync(scriptPath)) {
+      representativeUri = vscode.Uri.file(scriptPath);
+    } else if (fs.existsSync(metaPath)) {
+      representativeUri = vscode.Uri.file(metaPath);
+    } else {
+      representativeUri = vscode.Uri.file(fsPath);
+    }
+    item.resourceUri = representativeUri;
     item.contextValue = node.isRoot ? 'rovue.root' : 'rovue.instance';
     const showClassNames = vscode.workspace.getConfiguration('rovue').get<boolean>('showClassNames', false);
     item.description = !node.isRoot && showClassNames ? node.className : undefined;

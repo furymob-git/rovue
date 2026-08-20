@@ -313,6 +313,25 @@ function Serializer.serializeValue(val: any): any
 	end
 end
 
+function Serializer.serializeAttribute(val: any): any
+	local valType = typeof(val)
+	if valType == "string" or valType == "number" or valType == "boolean" then
+		return val
+	else
+		return {
+			type = valType,
+			value = Serializer.serializeValue(val),
+		}
+	end
+end
+
+function Serializer.deserializeAttribute(current: any, value: any, resolveInstance: ((string) -> Instance?)?): any
+	if type(value) == "table" and value.type ~= nil and value.value ~= nil then
+		return Serializer.deserializeValue(current, value.value, resolveInstance, value.type)
+	end
+	return Serializer.deserializeValue(current, value, resolveInstance)
+end
+
 -- Extract properties, attributes, and tags from a Roblox Instance.
 function Serializer.serializeInstance(inst: Instance, changedProperties: { [string]: any }?): { [string]: any }
 	local result = {
@@ -325,7 +344,7 @@ function Serializer.serializeInstance(inst: Instance, changedProperties: { [stri
 
 	local rawAttrs = inst:GetAttributes()
 	for k, v in pairs(rawAttrs) do
-		result.attributes[k] = Serializer.serializeValue(v)
+		result.attributes[k] = Serializer.serializeAttribute(v)
 	end
 
 	if changedProperties then

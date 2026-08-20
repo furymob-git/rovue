@@ -55,28 +55,25 @@ where
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StudioInstanceSnapshot {
     pub path: String,
-    #[serde(rename = "ClassName", alias = "className")]
+    #[serde(rename = "ClassName")]
     pub class_name: String,
     #[serde(
         rename = "Properties",
-        alias = "properties",
         default,
         deserialize_with = "deserialize_optional_map"
     )]
     pub properties: Option<BTreeMap<String, JsonValue>>,
     #[serde(
         rename = "Attributes",
-        alias = "attributes",
         default,
         deserialize_with = "deserialize_optional_map"
     )]
     pub attributes: Option<BTreeMap<String, JsonValue>>,
-    #[serde(rename = "Tags", alias = "tags", default)]
+    #[serde(rename = "Tags", default)]
     pub tags: Option<Vec<String>>,
-    #[serde(rename = "ScriptContent", alias = "scriptContent", default)]
+    #[serde(rename = "ScriptContent", default)]
     pub script_content: Option<String>,
 }
 

@@ -54,9 +54,7 @@ pub enum PriorityOption {
 pub struct SyncRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(alias = "path")]
     pub src: PathBuf,
-    #[serde(alias = "roblox")]
     pub target: String,
 }
 
@@ -76,14 +74,7 @@ pub struct RovueConfig {
     pub sync_mode: SyncMode,
     #[serde(default, skip_serializing_if = "is_default_priority")]
     pub priority: PriorityOption,
-    #[serde(
-        default = "default_true",
-        skip_serializing_if = "is_true",
-        alias = "include_roots",
-        alias = "sync_roots",
-        alias = "syncRoots",
-        alias = "sync_containers"
-    )]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sync_roots: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<Vec<SyncRule>>,
@@ -232,10 +223,9 @@ impl RovueConfig {
                     || line.starts_with("port:")
                     || line.starts_with("sync_mode:")
                     || line.starts_with("priority:"))
+                && !formatted.last().is_none_or(|l: &&str| l.is_empty())
             {
-                if !formatted.last().map_or(true, |l: &&str| l.is_empty()) {
-                    formatted.push("");
-                }
+                formatted.push("");
             }
             formatted.push(line);
         }

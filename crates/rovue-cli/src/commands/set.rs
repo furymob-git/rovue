@@ -7,12 +7,15 @@ use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute(
     mut path: PathBuf,
     file: Option<PathBuf>,
     force: bool,
     raw: bool,
     props: Vec<(String, String)>,
+    attributes: Vec<(String, String)>,
+    tags: Vec<String>,
     json_mode: bool,
 ) -> Result<()> {
     if !path.exists() {
@@ -89,17 +92,21 @@ pub fn execute(
         }
 
         if k.eq_ignore_ascii_case("Tags") {
-            let tags: Vec<String> = if v.trim().is_empty() || v.trim() == "[]" {
+            let parsed_tags: Vec<String> = if v.trim().is_empty() || v.trim() == "[]" {
                 Vec::new()
-            } else if let Ok(parsed_tags) = serde_json::from_str::<Vec<String>>(&v) {
-                parsed_tags
+            } else if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&v) {
+                parsed
             } else {
                 v.split(',')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect()
             };
-            meta.tags = if tags.is_empty() { None } else { Some(tags) };
+            meta.tags = if parsed_tags.is_empty() {
+                None
+            } else {
+                Some(parsed_tags)
+            };
             continue;
         }
 
@@ -123,25 +130,6 @@ pub fn execute(
             continue;
         }
 
-        if let Some((_, attr_name)) = k.split_once(':') {
-            if k.starts_with("attr:") || k.starts_with("Attribute:") {
-                let mut current_attrs = meta.attributes.unwrap_or_default();
-                if v.is_empty() && raw {
-                    current_attrs.remove(attr_name);
-                } else {
-                    let parsed_val =
-                        serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v));
-                    current_attrs.insert(attr_name.to_string(), parsed_val);
-                }
-                meta.attributes = if current_attrs.is_empty() {
-                    None
-                } else {
-                    Some(current_attrs)
-                };
-                continue;
-            }
-        }
-
         let canonical_key =
             ReflectionEngine::validate_and_canonicalize_property(&meta.class_name, &k, force)?;
 
@@ -163,6 +151,37 @@ pub fn execute(
         )?;
     }
 
+    if !attributes.is_empty() {
+        let mut current_attrs = meta.attributes.unwrap_or_default();
+        for (attr_name, attr_val) in attributes {
+            let parsed_val = if raw {
+                serde_yaml::Value::String(attr_val)
+            } else {
+                serde_yaml::from_str(&attr_val).unwrap_or(serde_yaml::Value::String(attr_val))
+            };
+            current_attrs.insert(attr_name, parsed_val);
+        }
+        meta.attributes = if current_attrs.is_empty() {
+            None
+        } else {
+            Some(current_attrs)
+        };
+    }
+
+    if !tags.is_empty() {
+        let mut current_tags = meta.tags.unwrap_or_default();
+        for tag in tags {
+            if !tag.is_empty() && !current_tags.contains(&tag) {
+                current_tags.push(tag);
+            }
+        }
+        meta.tags = if current_tags.is_empty() {
+            None
+        } else {
+            Some(current_tags)
+        };
+    }
+
     let meta_path = path.join("meta.yaml");
     meta.save_atomic(&meta_path)?;
 
@@ -172,7 +191,9 @@ pub fn execute(
             json!({
                 "status": "success",
                 "path": path.display().to_string(),
-                "properties": meta.properties
+                "properties": meta.properties,
+                "attributes": meta.attributes,
+                "tags": meta.tags
             })
         );
     } else {

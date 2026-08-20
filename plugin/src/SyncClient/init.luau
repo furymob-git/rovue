@@ -752,7 +752,7 @@ function SyncClient.queueAttributeChange(inst: Instance, attrName: string)
 			item.removedAttributes[attrName] = true
 			item.attributes[attrName] = nil
 		else
-			item.attributes[attrName] = value
+			item.attributes[attrName] = Serializer.serializeAttribute(value)
 			if item.removedAttributes then
 				item.removedAttributes[attrName] = nil
 			end
@@ -1020,7 +1020,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 			for ak, av in pairs(attributes) do
 				pcall(function()
 					local current = instance:GetAttribute(ak)
-					instance:SetAttribute(ak, Serializer.deserializeValue(current, av))
+					instance:SetAttribute(ak, Serializer.deserializeAttribute(current, av, SyncClient.resolvePath))
 					SyncClient.rememberExpectedAttribute(instance, ak)
 				end)
 			end

@@ -68,7 +68,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
         await this.updateProperty(this.node, 'Attributes', JSON.stringify(message.attributes));
       }
       if (message.type === 'setAttribute' && this.node && message.name) {
-        await this.updateProperty(this.node, `attr:${message.name}`, serializeValue(message.value));
+        await this.setAttribute(this.node, message.name, serializeValue(message.value));
       }
       if (message.type === 'deleteAttribute' && this.node && message.name) {
         await this.deleteAttribute(this.node, message.name);
@@ -77,11 +77,24 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     void this.render();
   }
 
+  private async setAttribute(node: RovueNode, name: string, value: string): Promise<void> {
+    this.propertyUpdateQueue = this.propertyUpdateQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await this.cli.runJson(['set', this.explorer.fsPath(node), '-a', name, value]);
+        if (this.node === node) await this.render();
+      })
+      .catch((error) => {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    await this.propertyUpdateQueue;
+  }
+
   private async deleteAttribute(node: RovueNode, name: string): Promise<void> {
     this.propertyUpdateQueue = this.propertyUpdateQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.cli.runJson(['set', this.explorer.fsPath(node), '--raw', `--attr:${name}`, '']);
+        await this.cli.runJson(['reset', this.explorer.fsPath(node), '-a', name]);
         if (this.node === node) await this.render();
       })
       .catch((error) => {

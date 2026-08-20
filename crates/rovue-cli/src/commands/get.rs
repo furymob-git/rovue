@@ -39,11 +39,7 @@ pub fn execute(
         return Ok(());
     }
 
-    let requested_props: Vec<String> = extra_args
-        .into_iter()
-        .map(|s| s.trim_start_matches('-').to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let query = crate::args::ParsedTargetArgs::parse(extra_args);
 
     let auto_name = dir_path
         .file_name()
@@ -55,10 +51,29 @@ pub fn execute(
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "game".to_string());
 
-    if !requested_props.is_empty() {
-        if requested_props.len() == 1 {
-            let prop_name = &requested_props[0];
+    if !query.has_any_query() {
+        let mut display_meta = meta.clone();
+        if !display_meta.properties.contains_key("Name") {
+            display_meta
+                .properties
+                .insert("Name".to_string(), serde_yaml::Value::String(auto_name));
+        }
+        if !display_meta.properties.contains_key("Parent") {
+            display_meta
+                .properties
+                .insert("Parent".to_string(), serde_yaml::Value::String(auto_parent));
+        }
 
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&display_meta)?);
+        } else {
+            println!("{}", display_meta.to_string()?);
+        }
+        return Ok(());
+    }
+
+    if query.total_targets_count() == 1 {
+        if let Some(prop_name) = query.properties.first() {
             if prop_name.eq_ignore_ascii_case("ClassName") {
                 if json_mode {
                     println!("{}", json!({ "ClassName": meta.class_name }));
@@ -67,7 +82,6 @@ pub fn execute(
                 }
                 return Ok(());
             }
-
             if prop_name.eq_ignore_ascii_case("Name") {
                 let name_val = meta
                     .properties
@@ -81,7 +95,6 @@ pub fn execute(
                 }
                 return Ok(());
             }
-
             if prop_name.eq_ignore_ascii_case("Parent") {
                 let parent_val = meta
                     .properties
@@ -95,7 +108,6 @@ pub fn execute(
                 }
                 return Ok(());
             }
-
             if prop_name.eq_ignore_ascii_case("Source") {
                 let init_path = dir_path.join("init.luau");
                 let source_val = if init_path.exists() {
@@ -132,69 +144,140 @@ pub fn execute(
             return Ok(());
         }
 
-        let mut res_map = Map::new();
-        for prop_name in &requested_props {
-            if prop_name.eq_ignore_ascii_case("ClassName") {
-                res_map.insert(
-                    "ClassName".to_string(),
-                    Value::String(meta.class_name.clone()),
-                );
-                continue;
-            }
-            if prop_name.eq_ignore_ascii_case("Name") {
-                let val = meta
-                    .properties
-                    .get("Name")
-                    .and_then(|v| v.as_str().map(String::from))
-                    .unwrap_or(auto_name.clone());
-                res_map.insert("Name".to_string(), Value::String(val));
-                continue;
-            }
-            if prop_name.eq_ignore_ascii_case("Parent") {
-                let val = meta
-                    .properties
-                    .get("Parent")
-                    .and_then(|v| v.as_str().map(String::from))
-                    .unwrap_or(auto_parent.clone());
-                res_map.insert("Parent".to_string(), Value::String(val));
-                continue;
-            }
-            if let Some(val) = meta.properties.get(prop_name) {
-                let json_val = serde_json::to_value(val).unwrap_or(Value::Null);
-                res_map.insert(prop_name.clone(), json_val);
-            }
-        }
-
-        if json_mode {
-            println!("{}", serde_json::to_string_pretty(&res_map)?);
-        } else {
-            for (k, v) in &res_map {
-                let str_val = match v {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
+        if let Some(attr_name) = query.attributes.first() {
+            let attr_val = meta
+                .attributes
+                .as_ref()
+                .and_then(|attrs| attrs.get(attr_name));
+            if json_mode {
+                println!("{}", json!({ "attribute": attr_name, "value": attr_val }));
+            } else if let Some(val) = attr_val {
+                let str_val = match val {
+                    serde_yaml::Value::String(s) => s.clone(),
+                    serde_yaml::Value::Bool(b) => b.to_string(),
+                    serde_yaml::Value::Number(n) => n.to_string(),
+                    other => serde_yaml::to_string(other)?.trim().to_string(),
                 };
-                println!("{}: {}", k.bold(), str_val);
+                println!("{}", str_val);
+            } else {
+                eprintln!(
+                    "{} Attribute '{}' is not set in meta.yaml",
+                    "Warning:".yellow().bold(),
+                    attr_name
+                );
             }
+            return Ok(());
         }
-        return Ok(());
+
+        if let Some(tag_name) = query.tags.first() {
+            let has_tag = meta
+                .tags
+                .as_ref()
+                .is_some_and(|tags| tags.contains(tag_name));
+            if json_mode {
+                println!("{}", json!({ "tag": tag_name, "present": has_tag }));
+            } else {
+                println!("{}", has_tag);
+            }
+            return Ok(());
+        }
+
+        if query.all_attributes {
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&meta.attributes.unwrap_or_default())?
+                );
+            } else if let Some(ref attrs) = meta.attributes {
+                for (k, v) in attrs {
+                    println!("{}: {:?}", k.bold(), v);
+                }
+            }
+            return Ok(());
+        }
+
+        if query.all_tags {
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&meta.tags.unwrap_or_default())?
+                );
+            } else if let Some(ref tags) = meta.tags {
+                for tag in tags {
+                    println!("{}", tag);
+                }
+            }
+            return Ok(());
+        }
     }
 
-    let mut display_meta = meta.clone();
-    if !display_meta.properties.contains_key("Name") {
-        display_meta
-            .properties
-            .insert("Name".to_string(), serde_yaml::Value::String(auto_name));
+    // Multi-item response
+    let mut res_map = Map::new();
+
+    if query.all_properties {
+        res_map.insert(
+            "Properties".to_string(),
+            serde_json::to_value(&meta.properties).unwrap_or(Value::Null),
+        );
+    } else if !query.properties.is_empty() {
+        let mut prop_map = Map::new();
+        for prop_name in &query.properties {
+            if let Some(val) = meta.properties.get(prop_name) {
+                prop_map.insert(
+                    prop_name.clone(),
+                    serde_json::to_value(val).unwrap_or(Value::Null),
+                );
+            }
+        }
+        res_map.insert("Properties".to_string(), Value::Object(prop_map));
     }
-    if !display_meta.properties.contains_key("Parent") {
-        display_meta
-            .properties
-            .insert("Parent".to_string(), serde_yaml::Value::String(auto_parent));
+
+    if query.all_attributes {
+        res_map.insert(
+            "Attributes".to_string(),
+            serde_json::to_value(meta.attributes.unwrap_or_default()).unwrap_or(Value::Null),
+        );
+    } else if !query.attributes.is_empty() {
+        let mut attr_map = Map::new();
+        if let Some(ref attrs) = meta.attributes {
+            for attr_name in &query.attributes {
+                if let Some(val) = attrs.get(attr_name) {
+                    attr_map.insert(
+                        attr_name.clone(),
+                        serde_json::to_value(val).unwrap_or(Value::Null),
+                    );
+                }
+            }
+        }
+        res_map.insert("Attributes".to_string(), Value::Object(attr_map));
+    }
+
+    if query.all_tags {
+        res_map.insert(
+            "Tags".to_string(),
+            serde_json::to_value(meta.tags.unwrap_or_default()).unwrap_or(Value::Null),
+        );
+    } else if !query.tags.is_empty() {
+        let mut matching_tags = Vec::new();
+        if let Some(ref tags) = meta.tags {
+            for tag_name in &query.tags {
+                if tags.contains(tag_name) {
+                    matching_tags.push(tag_name.clone());
+                }
+            }
+        }
+        res_map.insert(
+            "Tags".to_string(),
+            serde_json::to_value(matching_tags).unwrap_or(Value::Null),
+        );
     }
 
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&display_meta)?);
+        println!("{}", serde_json::to_string_pretty(&res_map)?);
     } else {
-        println!("{}", display_meta.to_string()?);
+        for (section, content) in &res_map {
+            println!("{}: {}", section.bold(), content);
+        }
     }
 
     Ok(())
