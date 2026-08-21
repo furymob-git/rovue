@@ -44,6 +44,7 @@ SyncClient.ExpectedAttributes = {} :: { [string]: any }
 SyncClient.ExpectedTags = {} :: { [string]: any }
 SyncClient.ApplyingIncoming = {} :: { [string]: number }
 SyncClient.ApplyingIncomingIds = {} :: { [string]: number }
+SyncClient.LastIncomingApply = {} :: { [string]: number }
 SyncClient.ActiveIncomingTx = {} :: { [string]: boolean }
 SyncClient.PendingTx = {} :: { [string]: boolean }
 SyncClient.PendingReferences = {} :: { any }
@@ -221,8 +222,17 @@ end
 
 function SyncClient.shouldIgnorePropertyChange(inst: Instance, property: string): boolean
 	SyncClient.pruneEchoState()
+	local debugId = inst:GetDebugId()
 	local key = SyncClient.instanceKey(inst)
-	if (SyncClient.ApplyingIncomingIds[inst:GetDebugId()] or 0) > 0
+
+	-- Generic echo guard: if this instance was modified or created by the server
+	-- recently, all cascading property changes fired by Roblox are suppressed.
+	local lastApply = SyncClient.LastIncomingApply[debugId] or SyncClient.LastIncomingApply[key]
+	if lastApply and (os.clock() - lastApply) < ECHO_LOCK_SECONDS then
+		return true
+	end
+
+	if (SyncClient.ApplyingIncomingIds[debugId] or 0) > 0
 		or (SyncClient.ApplyingIncoming[key] or 0) > 0 then
 		return true
 	end
@@ -255,8 +265,15 @@ end
 
 function SyncClient.shouldIgnoreAttributeChange(inst: Instance, attrName: string): boolean
 	SyncClient.pruneEchoState()
+	local debugId = inst:GetDebugId()
 	local key = SyncClient.instanceKey(inst)
-	if (SyncClient.ApplyingIncomingIds[inst:GetDebugId()] or 0) > 0
+
+	local lastApply = SyncClient.LastIncomingApply[debugId] or SyncClient.LastIncomingApply[key]
+	if lastApply and (os.clock() - lastApply) < ECHO_LOCK_SECONDS then
+		return true
+	end
+
+	if (SyncClient.ApplyingIncomingIds[debugId] or 0) > 0
 		or (SyncClient.ApplyingIncoming[key] or 0) > 0 then
 		return true
 	end
@@ -279,8 +296,15 @@ end
 
 function SyncClient.shouldIgnoreTagsChange(inst: Instance): boolean
 	SyncClient.pruneEchoState()
+	local debugId = inst:GetDebugId()
 	local key = SyncClient.instanceKey(inst)
-	if (SyncClient.ApplyingIncomingIds[inst:GetDebugId()] or 0) > 0
+
+	local lastApply = SyncClient.LastIncomingApply[debugId] or SyncClient.LastIncomingApply[key]
+	if lastApply and (os.clock() - lastApply) < ECHO_LOCK_SECONDS then
+		return true
+	end
+
+	if (SyncClient.ApplyingIncomingIds[debugId] or 0) > 0
 		or (SyncClient.ApplyingIncoming[key] or 0) > 0 then
 		return true
 	end
@@ -294,17 +318,23 @@ function SyncClient.beginIncomingApply(inst: Instance)
 	SyncClient.pruneEchoState()
 	local key = SyncClient.instanceKey(inst)
 	local debugId = inst:GetDebugId()
+	local now = os.clock()
+	SyncClient.LastIncomingApply[debugId] = now
+	SyncClient.LastIncomingApply[key] = now
 	SyncClient.ApplyingIncomingIds[debugId] = (SyncClient.ApplyingIncomingIds[debugId] or 0) + 1
 	SyncClient.ApplyingIncoming[key] = (SyncClient.ApplyingIncoming[key] or 0) + 1
 	SyncClient.EchoLocks[key] = {
 		direction = "DISK_TO_STUDIO",
-		expiresAt = os.clock() + ECHO_LOCK_SECONDS,
+		expiresAt = now + ECHO_LOCK_SECONDS,
 	}
 end
 
 function SyncClient.endIncomingApply(inst: Instance, keyOverride: string?)
 	local key = keyOverride or SyncClient.instanceKey(inst)
 	local debugId = inst:GetDebugId()
+	local now = os.clock()
+	SyncClient.LastIncomingApply[debugId] = now
+	SyncClient.LastIncomingApply[key] = now
 	local idCount = SyncClient.ApplyingIncomingIds[debugId] or 1
 	if idCount <= 1 then
 		SyncClient.ApplyingIncomingIds[debugId] = nil
@@ -334,6 +364,9 @@ function SyncClient.init(networkClient: any)
 			end
 			if data.syncRoots ~= nil then
 				SyncClient.SyncRoots = data.syncRoots
+			end
+			if data.reflectionProperties then
+				Serializer.ReflectionProperties = data.reflectionProperties
 			end
 			SyncClient.Verbose = data.verbose == true
 			SyncClient.log("[Rovue SyncClient] Handshake initialized! SyncMode:", SyncClient.SyncMode, "SyncRoots:", SyncClient.SyncRoots)
@@ -636,6 +669,9 @@ end
 
 function SyncClient.isInstanceIgnored(inst: Instance?): boolean
 	if not inst then return false end
+	if inst:IsA("Player") or inst:FindFirstAncestorWhichIsA("Player") then
+		return true
+	end
 	if inst:IsA("Camera") and (inst == workspace.CurrentCamera or inst.Parent == workspace) then
 		return true
 	end
@@ -698,7 +734,9 @@ end
 
 function SyncClient.queuePropertyChange(inst: Instance, propName: string)
 	if not inst or not SyncClient.isInstanceInSyncScope(inst) then return end
-	if propName == "Parent" or propName == "Name" or propName == "ClassName" then return end
+
+	local canonicalName, val = Serializer.PropertyRegistry.readCanonical(inst, propName)
+	if not canonicalName or val == nil then return end
 
 	local key = inst:GetDebugId()
 	local item = SyncClient.Buffer[key] or {
@@ -710,23 +748,9 @@ function SyncClient.queuePropertyChange(inst: Instance, propName: string)
 		timestamp = os.clock(),
 	}
 
-	local propertyKey = propName
-	pcall(function()
-		local val
-		if propName == "Disabled" and inst:IsA("LuaSourceContainer") then
-			-- Roblox may report the legacy Disabled key even though Studio exposes
-			-- the user-facing Enabled property. Keep the disk format canonical.
-			propertyKey = "Enabled"
-			val = not (inst :: any).Disabled
-		else
-			val = (inst :: any)[propName]
-		end
-		if val ~= nil then
-			item.properties[propertyKey] = val
-		end
-	end)
+	item.properties[canonicalName] = val
 
-	if propertyKey == "Source" then
+	if canonicalName == "Source" then
 		item.sourceChanged = true
 	end
 	SyncClient.Buffer[key] = item
@@ -793,6 +817,23 @@ function SyncClient.queueInstanceChange(inst: Instance, detail: string?)
 		if item then
 			item.sourceChanged = true
 		end
+		return
+	end
+	if detail == "ADD" then
+		local key = inst:GetDebugId()
+		local allProps = Serializer.serializeAllProperties(inst)
+		local item = SyncClient.Buffer[key] or {
+			action = "UPDATE",
+			instance = inst,
+			properties = {},
+			attributes = {},
+			tags = nil,
+			timestamp = os.clock(),
+		}
+		for k, v in pairs(allProps) do
+			item.properties[k] = v
+		end
+		SyncClient.Buffer[key] = item
 		return
 	end
 	SyncClient.queuePropertyChange(inst, detail or "")
@@ -1274,7 +1315,7 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 			end)
 		end
 
-		local properties = nil
+		local properties = Serializer.serializeAllProperties(inst)
 		local attributes = nil
 		local rawAttrs = inst:GetAttributes()
 		if next(rawAttrs) ~= nil then
@@ -1289,11 +1330,11 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 
 		table.insert(snapshot, {
 			path = pathStr,
-			className = className,
-			properties = properties,
-			attributes = attributes,
-			tags = tags,
-			scriptContent = scriptContent,
+			ClassName = className,
+			Properties = if next(properties) ~= nil then properties else nil,
+			Attributes = attributes,
+			Tags = tags,
+			ScriptContent = scriptContent,
 		})
 
 		for _, child in ipairs(inst:GetChildren()) do

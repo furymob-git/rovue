@@ -75,14 +75,25 @@ impl ProjectBuilder {
 
         let standard_services = [
             ("Workspace", "Workspace"),
+            ("Players", "Players"),
+            ("Lighting", "Lighting"),
+            ("MaterialService", "MaterialService"),
+            ("ReplicatedFirst", "ReplicatedFirst"),
             ("ReplicatedStorage", "ReplicatedStorage"),
             ("ServerScriptService", "ServerScriptService"),
             ("ServerStorage", "ServerStorage"),
-            ("StarterPlayer", "StarterPlayer"),
             ("StarterGui", "StarterGui"),
-            ("Lighting", "Lighting"),
+            ("StarterPack", "StarterPack"),
+            ("StarterPlayer", "StarterPlayer"),
+            ("Teams", "Teams"),
             ("SoundService", "SoundService"),
-            ("ReplicatedFirst", "ReplicatedFirst"),
+            ("TextChatService", "TextChatService"),
+            ("Chat", "Chat"),
+            ("LocalizationService", "LocalizationService"),
+            ("TestService", "TestService"),
+            ("VoiceChatService", "VoiceChatService"),
+            ("HttpService", "HttpService"),
+            ("JointsService", "JointsService"),
         ];
 
         let mut service_refs = HashMap::new();
@@ -192,35 +203,66 @@ impl ProjectBuilder {
                 }
 
                 if let Some(node) = parsed_dom.get_node(&p) {
-                    let target_parent = if let Some(&svc_ref) = services.get(&node.name) {
-                        svc_ref
-                    } else if let Some(&svc_ref) = services.get(&node.class_name) {
-                        svc_ref
-                    } else if node.name.eq_ignore_ascii_case("server") {
+                    let is_data_model_root = parent_ref == weak_dom.root_ref();
+                    let is_starter_player_root = Some(&parent_ref) == services.get("StarterPlayer");
+
+                    let matched_service_ref = if is_data_model_root {
                         services
-                            .get("ServerScriptService")
+                            .get(&node.name)
+                            .or_else(|| services.get(&node.class_name))
+                            .or_else(|| {
+                                if node.name.eq_ignore_ascii_case("server") {
+                                    services.get("ServerScriptService")
+                                } else if node.name.eq_ignore_ascii_case("client") {
+                                    services.get("StarterPlayerScripts")
+                                } else if node.name.eq_ignore_ascii_case("shared") {
+                                    services.get("ReplicatedStorage")
+                                } else {
+                                    None
+                                }
+                            })
                             .copied()
-                            .unwrap_or(parent_ref)
-                    } else if node.name.eq_ignore_ascii_case("client") {
+                    } else if is_starter_player_root {
                         services
-                            .get("StarterPlayerScripts")
+                            .get(&node.name)
+                            .or_else(|| services.get(&node.class_name))
                             .copied()
-                            .unwrap_or(parent_ref)
-                    } else if node.name.eq_ignore_ascii_case("shared") {
-                        services
-                            .get("ReplicatedStorage")
-                            .copied()
-                            .unwrap_or(parent_ref)
+                    } else {
+                        None
+                    };
+
+                    if let Some(svc_ref) = matched_service_ref {
+                        if let Some(service_inst) = weak_dom.get_by_ref_mut(svc_ref) {
+                            for (prop_name, prop_val) in &node.properties {
+                                if prop_name.eq_ignore_ascii_case("Name")
+                                    || prop_name.eq_ignore_ascii_case("ClassName")
+                                {
+                                    continue;
+                                }
+                                if let Some(variant) = ReflectionEngine::property_to_variant(
+                                    &service_inst.class,
+                                    prop_name,
+                                    prop_val,
+                                ) {
+                                    service_inst
+                                        .properties
+                                        .insert(prop_name.as_str().into(), variant);
+                                }
+                            }
+                        }
+
+                        path_refs.insert(Self::canonical_path(&p), svc_ref);
+                        Self::populate_dom_children(
+                            parsed_dom, &p, weak_dom, svc_ref, services, svc_ref, path_refs,
+                        )?;
+                        continue;
+                    }
+
+                    let instance_parent = if is_data_model_root {
+                        default_target
                     } else {
                         parent_ref
                     };
-
-                    let instance_parent =
-                        if target_parent == parent_ref && parent_ref == weak_dom.root_ref() {
-                            default_target
-                        } else {
-                            target_parent
-                        };
 
                     let mut builder = InstanceBuilder::new(&node.class_name).with_name(&node.name);
 
@@ -305,5 +347,87 @@ impl ProjectBuilder {
 
     fn canonical_path(path: &Path) -> std::path::PathBuf {
         std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_place_builder_merges_workspace_and_services_without_duplicates() {
+        let temp = tempdir().unwrap();
+        let src = temp.path().join("src");
+        let ws = src.join("Workspace");
+        let part = ws.join("Baseplate");
+        let rs = src.join("ReplicatedStorage");
+        let module = rs.join("SharedModule");
+
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join("meta.yaml"), "ClassName: Part\n").unwrap();
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("init.luau"), "return {}\n").unwrap();
+
+        let parsed_dom = ProjectParser::parse_directory(&src).unwrap();
+        let (weak_dom, _root_refs) = ProjectBuilder::build_place_dom(&parsed_dom, &src).unwrap();
+
+        let data_model = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let service_children: Vec<_> = data_model
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .collect();
+
+        // Exactly one Workspace service under DataModel
+        let ws_instances: Vec<_> = service_children
+            .iter()
+            .filter(|i| i.name == "Workspace")
+            .collect();
+        assert_eq!(
+            ws_instances.len(),
+            1,
+            "There should be exactly 1 Workspace in DataModel"
+        );
+
+        let workspace_instance = ws_instances[0];
+        assert_eq!(workspace_instance.class, "Workspace");
+
+        // Workspace should directly contain Baseplate, NOT another Workspace!
+        let ws_children: Vec<_> = workspace_instance
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .collect();
+        assert_eq!(ws_children.len(), 1);
+        assert_eq!(ws_children[0].name, "Baseplate");
+        assert_eq!(ws_children[0].class, "Part");
+
+        // ReplicatedStorage should directly contain SharedModule
+        let rs_instances: Vec<_> = service_children
+            .iter()
+            .filter(|i| i.name == "ReplicatedStorage")
+            .collect();
+        assert_eq!(rs_instances.len(), 1);
+        let rs_children: Vec<_> = rs_instances[0]
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .collect();
+        assert_eq!(rs_children.len(), 1);
+        assert_eq!(rs_children[0].name, "SharedModule");
+
+        // Players service should exist under DataModel, and never be inside ReplicatedStorage
+        let players_instances: Vec<_> = service_children
+            .iter()
+            .filter(|i| i.name == "Players")
+            .collect();
+        assert_eq!(
+            players_instances.len(),
+            1,
+            "There should be exactly 1 Players service in DataModel"
+        );
+        assert_eq!(players_instances[0].class, "Players");
     }
 }

@@ -9,8 +9,10 @@
 --]]
 
 local CollectionService = game:GetService("CollectionService")
+local PropertyRegistry = require(script.PropertyRegistry)
 
 local Serializer = {}
+Serializer.PropertyRegistry = PropertyRegistry
 
 local function numberString(value: number): string
 	return string.format("%g", value)
@@ -332,12 +334,36 @@ function Serializer.deserializeAttribute(current: any, value: any, resolveInstan
 	return Serializer.deserializeValue(current, value, resolveInstance)
 end
 
+Serializer.ReflectionProperties = {} :: { [string]: { string } }
+
+-- Extract all serializable properties from a Roblox Instance dynamically
+-- driven by the reflection database sent by the Rovue server.
+function Serializer.serializeAllProperties(inst: Instance): { [string]: any }
+	local result = {}
+	local propList = Serializer.ReflectionProperties and Serializer.ReflectionProperties[inst.ClassName]
+	if not propList then
+		return result
+	end
+
+	for _, prop in ipairs(propList) do
+		local canonicalName, val = PropertyRegistry.readCanonical(inst, prop)
+		if canonicalName and val ~= nil then
+			local serialized = Serializer.serializeValue(val)
+			if serialized ~= nil then
+				result[canonicalName] = serialized
+			end
+		end
+	end
+
+	return result
+end
+
 -- Extract properties, attributes, and tags from a Roblox Instance.
 function Serializer.serializeInstance(inst: Instance, changedProperties: { [string]: any }?): { [string]: any }
 	local result = {
 		name = inst.Name,
 		className = inst.ClassName,
-		properties = {},
+		properties = Serializer.serializeAllProperties(inst),
 		attributes = {},
 		tags = CollectionService:GetTags(inst),
 	}

@@ -137,7 +137,8 @@ impl RovueServer {
                                 "priority": new_config.priority,
                                 "syncRoots": new_config.sync_roots,
                                 "verbose": verbose_mode,
-                                "sync": new_config.effective_sync_rules()
+                                "sync": new_config.effective_sync_rules(),
+                                "reflectionProperties": ReflectionEngine::serializable_properties_map()
                             }),
                         );
 
@@ -275,7 +276,8 @@ async fn handle_connection(
             "priority": config.priority,
             "syncRoots": config.sync_roots,
             "verbose": verbose,
-            "sync": config.effective_sync_rules()
+            "sync": config.effective_sync_rules(),
+            "reflectionProperties": ReflectionEngine::serializable_properties_map()
         }),
     );
 
@@ -396,11 +398,17 @@ async fn handle_connection(
                 }
 
                 if payload.action == SyncAction::StudioSnapshot {
-                    let instances: Vec<crate::diff::StudioInstanceSnapshot> = payload
-                        .data
-                        .get("instances")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or_default();
+                    let instances: Vec<crate::diff::StudioInstanceSnapshot> =
+                        match payload.data.get("instances") {
+                            Some(val) => match serde_json::from_value(val.clone()) {
+                                Ok(insts) => insts,
+                                Err(e) => {
+                                    warn!("Failed to deserialize Studio snapshot instances: {}", e);
+                                    Vec::new()
+                                }
+                            },
+                            None => Vec::new(),
+                        };
 
                     *latest_studio_snapshot.lock().await = Some(instances.clone());
 
@@ -481,6 +489,7 @@ async fn handle_connection(
                                 inst_list,
                                 &watch_dir_clone,
                                 &config_clone,
+                                Some(&sync_engine),
                             ) {
                                 eprintln!(
                                     "{} Failed to apply snapshot to disk: {}",
@@ -494,21 +503,36 @@ async fn handle_connection(
                             "✓".green().bold()
                         );
                     } else if choice == "KEEP_DISK" {
-                        println!(
-                            "{} Reconciling: Overwriting Roblox Studio with disk instances...",
-                            "[reconcile:studio]".blue().bold()
-                        );
                         if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir_clone) {
                             let mut node_paths: Vec<PathBuf> =
                                 parsed_dom.nodes.keys().cloned().collect();
                             sort_node_paths_parent_first(&mut node_paths);
-                            for node_path in node_paths {
-                                if let Some(node) = parsed_dom.nodes.get(&node_path) {
+
+                            let total = node_paths.len() as u64;
+                            let pb = if total > 0 {
+                                let pb = indicatif::ProgressBar::new(total);
+                                pb.set_style(
+                                    indicatif::ProgressStyle::default_bar()
+                                        .template("{prefix:.blue.bold} [{bar:30.blue/cyan}] {pos}/{len} ({percent}%) {msg}")
+                                        .unwrap_or_else(|_| indicatif::ProgressStyle::default_bar())
+                                        .progress_chars("━╾─"),
+                                );
+                                pb.set_prefix("[sync:studio]");
+                                Some(pb)
+                            } else {
+                                None
+                            };
+
+                            for node_path in &node_paths {
+                                if let Some(node) = parsed_dom.nodes.get(node_path) {
                                     let roblox_path = SyncEngine::map_path_to_roblox(
                                         &node.path,
                                         &watch_dir_clone,
                                         &config_clone,
                                     );
+                                    if let Some(ref pb) = pb {
+                                        pb.set_message(roblox_path.clone());
+                                    }
                                     let create_payload = SyncPayload::new(
                                         SyncAction::CreateInstance,
                                         json!({
@@ -547,6 +571,12 @@ async fn handle_connection(
                                         }
                                     }
                                 }
+                                if let Some(ref pb) = pb {
+                                    pb.inc(1);
+                                }
+                            }
+                            if let Some(pb) = pb {
+                                pb.finish_and_clear();
                             }
                         }
                         println!(
@@ -702,6 +732,17 @@ fn handle_incoming_payload(
         .get("path")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+
+    let class_name = payload
+        .data
+        .get("ClassName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if class_name == "Player" {
+        return Ok(());
+    }
+
     if verbose {
         println!(
             "{} [Studio -> Disk] {}: {}",

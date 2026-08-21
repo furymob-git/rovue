@@ -5,7 +5,36 @@ use rovue_core::config::RovueConfig;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-fn model_root_name(config: Option<&RovueConfig>, source_dir: &Path) -> Option<String> {
+fn clean_project_name(candidate: Option<&str>, project_dir: &Path) -> String {
+    let trimmed = candidate
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..");
+
+    if let Some(name) = trimmed {
+        let path_candidate = Path::new(name);
+        if let Some(file_name) = path_candidate
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        {
+            return file_name.to_string();
+        }
+        return name.to_string();
+    }
+
+    let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let resolved_dir =
+        std::fs::canonicalize(project_dir).unwrap_or_else(|_| current_dir.join(project_dir));
+
+    resolved_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Project".to_string())
+}
+
+fn model_root_name(config: Option<&RovueConfig>, project_dir: &Path) -> Option<String> {
     let config = config?;
 
     let rules = config.effective_sync_rules();
@@ -15,38 +44,27 @@ fn model_root_name(config: Option<&RovueConfig>, source_dir: &Path) -> Option<St
             .name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .filter(|name| !name.is_empty() && *name != "." && *name != "..")
         {
-            return Some(name.to_string());
+            return Some(clean_project_name(Some(name), project_dir));
         }
 
-        if let Some(name) = rule
-            .target
-            .trim()
-            .rsplit(['.', '/'])
-            .find(|part| !part.is_empty() && !part.eq_ignore_ascii_case("game"))
-        {
+        if let Some(name) = rule.target.trim().rsplit(['.', '/']).find(|part| {
+            !part.is_empty() && !part.eq_ignore_ascii_case("game") && *part != "." && *part != ".."
+        }) {
             return Some(name.to_string());
         }
     }
 
     if rules.len() > 1 {
-        let name = config.name.trim();
-        if !name.is_empty() {
-            return Some(name.to_string());
-        }
+        return Some(clean_project_name(Some(&config.name), project_dir));
     }
 
-    // A single root rule targeting `game` has no useful target leaf. In that
-    // case the project name is the least surprising fallback.
-    if rules.len() == 1 && !config.name.trim().is_empty() {
-        return Some(config.name.trim().to_string());
+    if rules.len() == 1 {
+        return Some(clean_project_name(Some(&config.name), project_dir));
     }
 
-    source_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_string)
+    Some(clean_project_name(None, project_dir))
 }
 
 pub fn execute(
@@ -75,17 +93,20 @@ pub fn execute(
         }
     }
 
-    let config_opt = RovueConfig::load_from_dir(Path::new("."))
-        .or_else(|_| RovueConfig::load_from_dir(&path))
-        .ok();
+    let (config_opt, project_dir) = if let Ok(cfg) = RovueConfig::load_from_dir(Path::new(".")) {
+        (Some(cfg), PathBuf::from("."))
+    } else if let Ok(cfg) = RovueConfig::load_from_dir(&path) {
+        let p = path.clone();
+        (Some(cfg), p)
+    } else {
+        (None, PathBuf::from("."))
+    };
 
     let mut inferred_kind: Option<&str> = None;
     let mut project_name: Option<String> = None;
 
     if let Some(ref cfg) = config_opt {
-        if !cfg.name.is_empty() && cfg.name != "RovueProject" {
-            project_name = Some(cfg.name.clone());
-        }
+        project_name = Some(clean_project_name(Some(&cfg.name), &project_dir));
         for rule in cfg.effective_sync_rules() {
             let t = rule.target.trim();
             if t.starts_with("game.Workspace")
@@ -97,7 +118,7 @@ pub fn execute(
                 if project_name.is_none() {
                     let parts: Vec<&str> = t.split('.').collect();
                     if let Some(&last_part) = parts.last() {
-                        if !last_part.is_empty() {
+                        if !last_part.is_empty() && last_part != "." && last_part != ".." {
                             project_name = Some(last_part.to_string());
                         }
                     }
@@ -118,13 +139,7 @@ pub fn execute(
         true
     };
 
-    let default_name = project_name.unwrap_or_else(|| {
-        if is_place {
-            "place".to_string()
-        } else {
-            "model".to_string()
-        }
-    });
+    let default_name = project_name.unwrap_or_else(|| clean_project_name(None, &project_dir));
 
     let format_xml = use_xml
         || output
@@ -244,5 +259,26 @@ mod tests {
             model_root_name(Some(&config), Path::new("src")),
             Some("Nodeal".to_string())
         );
+    }
+
+    #[test]
+    fn test_clean_project_name_never_produces_dots() {
+        let temp = std::env::temp_dir().join(format!("rovue-build-test-{}", std::process::id()));
+        let game_dir = temp.join("awesome-game");
+        let _ = std::fs::create_dir_all(&game_dir);
+
+        // name: "." should resolve to the folder name "awesome-game", not "."
+        assert_eq!(clean_project_name(Some("."), &game_dir), "awesome-game");
+
+        // name: "./awesome-game/" should resolve to "awesome-game"
+        assert_eq!(
+            clean_project_name(Some("./awesome-game/"), &game_dir),
+            "awesome-game"
+        );
+
+        // name: None should resolve to "awesome-game"
+        assert_eq!(clean_project_name(None, &game_dir), "awesome-game");
+
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

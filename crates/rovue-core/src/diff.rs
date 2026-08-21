@@ -204,17 +204,69 @@ impl DiffEngine {
         studio_snapshot: &[StudioInstanceSnapshot],
         watch_dir: &Path,
         config: &RovueConfig,
+        sync_engine: Option<&SyncEngine>,
     ) -> Result<()> {
+        use indicatif::{ProgressBar, ProgressStyle};
+
+        let total = studio_snapshot.len() as u64;
+        let pb = if total > 0 {
+            let pb = ProgressBar::new(total);
+            pb.set_style(
+                ProgressStyle::default_bar()
+                    .template("{prefix:.cyan.bold} [{bar:30.cyan/blue}] {pos}/{len} ({percent}%) {msg}")
+                    .unwrap_or_else(|_| ProgressStyle::default_bar())
+                    .progress_chars("━╾─"),
+            );
+            pb.set_prefix("[sync:disk]");
+            Some(pb)
+        } else {
+            None
+        };
+
         for item in studio_snapshot {
+            if let Some(ref pb) = pb {
+                pb.set_message(item.path.clone());
+            }
+
             let disk_dir = SyncEngine::map_roblox_to_disk(&item.path, watch_dir, config);
+            let meta_path = disk_dir.join("meta.yaml");
+            let script_path = disk_dir.join("init.luau");
+
+            if let Some(engine) = sync_engine {
+                engine.lock_path(&disk_dir);
+                engine.lock_path(&meta_path);
+                engine.lock_path(&script_path);
+            }
+
             fs::create_dir_all(&disk_dir)?;
 
             // Convert json properties to serde_yaml properties
             let mut yaml_properties = BTreeMap::new();
             if let Some(ref props) = item.properties {
+                let mut mapped_props = serde_json::Map::new();
                 for (k, v) in props {
-                    if let Ok(yaml_val) = serde_yaml::to_value(v) {
-                        yaml_properties.insert(k.clone(), yaml_val);
+                    mapped_props.insert(k.clone(), v.clone());
+                }
+                SyncEngine::map_instance_properties_to_workspace(
+                    &mut mapped_props,
+                    &item.class_name,
+                    watch_dir,
+                    config,
+                );
+                for (k, v) in mapped_props {
+                    let (normalized_key, normalized_value) =
+                        crate::reflection::ReflectionEngine::normalize_script_property(
+                            &item.class_name,
+                            &k,
+                            &v,
+                        );
+                    if let Ok(yaml_val) = serde_yaml::to_value(normalized_value) {
+                        let canonical_key =
+                            crate::reflection::ReflectionEngine::canonicalize_property_name(
+                                &item.class_name,
+                                &normalized_key,
+                            );
+                        yaml_properties.insert(canonical_key, yaml_val);
                     }
                 }
             }
@@ -239,13 +291,25 @@ impl DiffEngine {
                 tags: item.tags.clone(),
             };
 
-            let meta_path = disk_dir.join("meta.yaml");
             meta.save_atomic(&meta_path)?;
 
             if let Some(ref source) = item.script_content {
-                let script_path = disk_dir.join("init.luau");
-                fs::write(script_path, source)?;
+                fs::write(&script_path, source)?;
             }
+
+            if let Some(engine) = sync_engine {
+                engine.lock_path(&disk_dir);
+                engine.lock_path(&meta_path);
+                engine.lock_path(&script_path);
+            }
+
+            if let Some(ref pb) = pb {
+                pb.inc(1);
+            }
+        }
+
+        if let Some(pb) = pb {
+            pb.finish_and_clear();
         }
 
         Ok(())
@@ -330,5 +394,23 @@ mod tests {
             .find(|d| d.path == "ReplicatedStorage/StudioPart")
             .unwrap();
         assert_eq!(added.diff_type, "ADDED_IN_STUDIO");
+    }
+
+    #[test]
+    fn test_studio_snapshot_deserialization() {
+        let json_pascal = serde_json::json!({
+            "path": "Workspace/Part1",
+            "ClassName": "Part",
+            "Properties": { "Anchored": true },
+            "Attributes": {},
+            "Tags": ["TagA"],
+            "ScriptContent": "return true"
+        });
+
+        let parsed: StudioInstanceSnapshot = serde_json::from_value(json_pascal).unwrap();
+        assert_eq!(parsed.path, "Workspace/Part1");
+        assert_eq!(parsed.class_name, "Part");
+        assert_eq!(parsed.tags, Some(vec!["TagA".to_string()]));
+        assert_eq!(parsed.script_content, Some("return true".to_string()));
     }
 }

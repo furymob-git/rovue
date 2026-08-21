@@ -578,6 +578,67 @@ impl ReflectionEngine {
             .collect()
     }
 
+    pub fn serializable_properties_map() -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut result = std::collections::BTreeMap::new();
+        let Ok(db) = get_database() else {
+            return result;
+        };
+
+        for (class_name, _) in &db.classes {
+            let mut props = Vec::new();
+            let mut current_class = Some(*class_name);
+            while let Some(current) = current_class {
+                if let Some(desc) = db.classes.get(current) {
+                    for (prop_name, prop_desc) in &desc.properties {
+                        if prop_desc.tags.contains(&PropertyTag::ReadOnly)
+                            || prop_desc.tags.contains(&PropertyTag::NotScriptable)
+                            || prop_desc.tags.contains(&PropertyTag::Hidden)
+                        {
+                            continue;
+                        }
+                        let prop_str: &str = prop_name.as_ref();
+                        if FILTERED_PROPERTIES.contains(&prop_str) {
+                            continue;
+                        }
+                        if prop_str == "Parent" || prop_str == "Name" || prop_str == "ClassName" {
+                            continue;
+                        }
+                        if (prop_str == "BrickColor" || prop_str == "Color3uint8")
+                            && Self::is_basepart_subclass(class_name)
+                        {
+                            continue;
+                        }
+                        props.push(prop_str.to_string());
+                    }
+                    current_class = desc.superclass;
+                } else {
+                    break;
+                }
+            }
+            props.sort();
+            props.dedup();
+            if !props.is_empty() {
+                result.insert(class_name.to_string(), props);
+            }
+        }
+
+        result
+    }
+
+    pub fn is_basepart_subclass(class_name: &str) -> bool {
+        let Ok(db) = get_database() else {
+            return false;
+        };
+        let mut current = Some(class_name);
+        while let Some(c) = current {
+            if c == "BasePart" {
+                return true;
+            }
+            current = db.classes.get(c).and_then(|d| d.superclass);
+        }
+        false
+    }
+
     pub fn audit_value_compatibility() -> crate::Result<Value> {
         let db = get_database()
             .map_err(|error| crate::RovueError::ReflectionError(error.to_string()))?;
@@ -1702,5 +1763,85 @@ fn parse_color3_components(s: &str) -> Result<(f32, f32, f32), ()> {
         Err(())
     } else {
         Err(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_serializable_properties_map_resolves_inheritance() {
+        let map = ReflectionEngine::serializable_properties_map();
+
+        // Part should contain its own properties (e.g. Shape) + BasePart properties (Anchored, CanCollide, Size, Color, etc.)
+        let part_props = map.get("Part").expect("Part class should exist");
+        assert!(
+            part_props.contains(&"Shape".to_string()),
+            "Part should have Shape"
+        );
+        assert!(
+            part_props.contains(&"Anchored".to_string()),
+            "Part should inherit Anchored from BasePart"
+        );
+        assert!(
+            part_props.contains(&"CanCollide".to_string()),
+            "Part should inherit CanCollide from BasePart"
+        );
+        assert!(
+            part_props.contains(&"Size".to_string()),
+            "Part should inherit Size from BasePart"
+        );
+        assert!(
+            part_props.contains(&"Color".to_string()),
+            "Part should inherit Color from BasePart"
+        );
+        assert!(
+            !part_props.contains(&"BrickColor".to_string()),
+            "Part should NOT have BrickColor (canonical Color is preferred)"
+        );
+        assert!(
+            !part_props.contains(&"Color3uint8".to_string()),
+            "Part should NOT have Color3uint8 (canonical Color is preferred)"
+        );
+        assert!(
+            part_props.contains(&"Transparency".to_string()),
+            "Part should inherit Transparency from BasePart"
+        );
+        assert!(
+            part_props.contains(&"Material".to_string()),
+            "Part should inherit Material from BasePart"
+        );
+        assert!(
+            part_props.contains(&"CFrame".to_string()),
+            "Part should inherit CFrame from BasePart"
+        );
+        assert!(
+            part_props.contains(&"Archivable".to_string()),
+            "Part should inherit Archivable from Instance"
+        );
+
+        // TextLabel should contain its own properties (Text, TextColor3, etc.) + GuiObject properties (Position, Size, BackgroundColor3, etc.)
+        let text_label_props = map.get("TextLabel").expect("TextLabel class should exist");
+        assert!(
+            text_label_props.contains(&"Text".to_string()),
+            "TextLabel should have Text"
+        );
+        assert!(
+            text_label_props.contains(&"TextColor3".to_string()),
+            "TextLabel should have TextColor3"
+        );
+        assert!(
+            text_label_props.contains(&"Position".to_string()),
+            "TextLabel should inherit Position from GuiObject"
+        );
+        assert!(
+            text_label_props.contains(&"Size".to_string()),
+            "TextLabel should inherit Size from GuiObject"
+        );
+        assert!(
+            text_label_props.contains(&"BackgroundColor3".to_string()),
+            "TextLabel should inherit BackgroundColor3 from GuiObject"
+        );
     }
 }
