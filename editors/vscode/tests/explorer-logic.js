@@ -6,6 +6,11 @@ const config = `name: Rovue\nsync:\n  - src: src\n    target: game.Workspace.Rov
 const rules = logic.parseSyncRules(config);
 assert.deepEqual(rules, [{ src: 'src', target: 'game.Workspace.Rovue' }]);
 assert.deepEqual(logic.resolveSyncRoots('C:/project', rules), [path.resolve('C:/project', 'src')]);
+assert.equal(logic.parsePort('name: Rovue\nport: 8080\n'), 8080);
+assert.equal(logic.parsePort('name: Rovue\nport: 7683\n'), 7683);
+assert.equal(logic.parsePort('name: Rovue\n'), undefined);
+assert.equal(logic.parsePort('name: Rovue\nport: -1\n'), undefined);
+assert.equal(logic.parsePort('name: Rovue\nport: 99999\n'), undefined);
 
 const ignored = new Set(['meta.yaml', 'init.luau', '.git']);
 const Directory = 2;

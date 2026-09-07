@@ -6,10 +6,12 @@ import { RovuePropertyEditor } from './propertyEditor';
 import { RovueNode } from './model';
 import { shouldOpenScript } from './logic';
 import { RovueGitDecorationProvider } from './gitDecorations';
+import { RovueServerManager } from './serverManager';
 
 let activeDisposables: vscode.Disposable[] = [];
 let activeExplorer: RovueExplorer | undefined;
 let activePropertyEditor: RovuePropertyEditor | undefined;
+let activeServerManager: RovueServerManager | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   const workspace = vscode.workspace.workspaceFolders?.[0];
@@ -138,10 +140,13 @@ async function initializeRovueProject(
 
   const explorer = new RovueExplorer(config, cli, info);
   const propertyEditor = new RovuePropertyEditor(cli, explorer, context.extensionUri);
+  const serverManager = new RovueServerManager(config, cli, () => explorer.refresh());
   activeExplorer = explorer;
   activePropertyEditor = propertyEditor;
+  activeServerManager = serverManager;
 
   const projectDisposables: vscode.Disposable[] = [
+    serverManager,
     explorer,
     vscode.window.createTreeView('rovueExplorer', {
       treeDataProvider: explorer,
@@ -151,6 +156,15 @@ async function initializeRovueProject(
     vscode.window.registerWebviewViewProvider('rovuePropertyEditor', propertyEditor, {
       webviewOptions: { retainContextWhenHidden: true }
     }),
+    vscode.commands.registerCommand('rovue.startServer', () => serverManager.startServer()),
+    vscode.commands.registerCommand('rovue.stopServer', () => serverManager.stopServer()),
+    vscode.commands.registerCommand('rovue.restartServer', () => serverManager.restartServer()),
+    vscode.commands.registerCommand('rovue.push', () => serverManager.syncToStudio()),
+    vscode.commands.registerCommand('rovue.pull', () => serverManager.syncToDisk()),
+    vscode.commands.registerCommand('rovue.syncToStudio', () => serverManager.syncToStudio()),
+    vscode.commands.registerCommand('rovue.syncToDisk', () => serverManager.syncToDisk()),
+    vscode.commands.registerCommand('rovue.showServerMenu', () => serverManager.showServerMenu()),
+    vscode.commands.registerCommand('rovue.showServerLogs', () => serverManager.showLogs()),
     vscode.commands.registerCommand('rovue.createInstance', (node?: RovueNode) => explorer.createInstance(node || explorer.getSelectedNode())),
     vscode.commands.registerCommand('rovue.renameInstance', (node?: RovueNode) => node && explorer.renameInstance(node)),
     vscode.commands.registerCommand('rovue.moveInstance', (node?: RovueNode) => node && explorer.moveInstance(node)),
@@ -158,6 +172,10 @@ async function initializeRovueProject(
     explorer.onDidChangeTreeData(() => propertyEditor.refresh()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('rovue.showClassNames')) explorer.refresh();
+      if (event.affectsConfiguration('rovue.serverPort')) {
+        serverManager.updateStatusBar();
+        void serverManager.checkHealth();
+      }
     })
   ];
   projectDisposables.push(...explorer.watch());
@@ -170,6 +188,7 @@ function deactivateProject(): void {
   for (const disposable of activeDisposables.splice(0)) disposable.dispose();
   activeExplorer = undefined;
   activePropertyEditor = undefined;
+  activeServerManager = undefined;
   void vscode.commands.executeCommand('setContext', 'rovue.active', false);
 }
 

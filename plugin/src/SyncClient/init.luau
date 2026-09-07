@@ -990,13 +990,14 @@ function SyncClient.handleIncomingPayload(payload: any)
 		return
 	end
 
-	if SyncClient.SyncMode == "toDisk" or SyncClient.SyncMode == "manual" then
-		return
-	end
-
 	local action = payload.action
 	local data = payload.data
 	if not data then return end
+
+	local isForced = data.force == true or payload.force == true
+	if not isForced and (SyncClient.SyncMode == "toDisk" or SyncClient.SyncMode == "manual") then
+		return
+	end
 
 	local incomingPath = data.path or data.oldPath
 	if payload.source == "ROVUE_SERVER"

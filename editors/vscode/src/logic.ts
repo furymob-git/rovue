@@ -44,6 +44,13 @@ export function parseRoot(text: string): string {
   return val || 'src';
 }
 
+export function parsePort(text: string): number | undefined {
+  const match = text.match(/^\s*port:\s*(\d+)\s*$/m);
+  if (!match) return undefined;
+  const parsed = parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= 65535 ? parsed : undefined;
+}
+
 export function resolveSyncRoots(workspaceRoot: string, rules: readonly SyncRuleData[]): string[] {
   return [...new Set(rules.map((rule) => path.resolve(workspaceRoot, rule.src)))];
 }

@@ -397,10 +397,30 @@ pub enum Commands {
         check: bool,
     },
 
-    #[command(about = "Trigger push message to Roblox Studio")]
+    #[command(about = "Manually trigger synchronization with Roblox Studio")]
+    Sync {
+        #[arg(
+            short,
+            long,
+            default_value = "to-studio",
+            help = "Sync direction: to-studio (push to Studio) or to-disk (pull to disk)"
+        )]
+        direction: String,
+
+        #[arg(short, long, help = "Port to connect to (default: 7683)")]
+        port: Option<u16>,
+    },
+
+    #[command(about = "Push disk project into Roblox Studio (alias for sync --direction to-studio)")]
     Push {
-        #[arg(short, long, help = "Custom push message")]
-        message: Option<String>,
+        #[arg(short, long, help = "Port to connect to (default: 7683)")]
+        port: Option<u16>,
+    },
+
+    #[command(about = "Pull Roblox Studio instances to disk (alias for sync --direction to-disk)")]
+    Pull {
+        #[arg(short, long, help = "Port to connect to (default: 7683)")]
+        port: Option<u16>,
     },
 
     #[command(about = "Run the sync test suite through the connected Roblox Studio plugin")]
@@ -687,7 +707,17 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
 
         Commands::Fmt { path, check } => commands::fmt::execute(path, check, json)?,
 
-        Commands::Push { message } => commands::push::execute(message, json)?,
+        Commands::Sync { direction, port } => {
+            commands::sync::execute(&direction, port, json).await?;
+        }
+
+        Commands::Push { port } => {
+            commands::push::execute(port, json).await?;
+        }
+
+        Commands::Pull { port } => {
+            commands::pull::execute(port, json).await?;
+        }
 
         Commands::Test {
             timeout,

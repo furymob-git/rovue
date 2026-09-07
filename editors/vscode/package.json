@@ -43,6 +43,11 @@
           "type": "boolean",
           "default": false,
           "description": "Show Roblox ClassName next to instances in the Rovue Explorer."
+        },
+        "rovue.serverPort": {
+          "type": "integer",
+          "default": 7683,
+          "description": "Port for the Rovue WebSocket server. Default: 7683 (can also be configured in rovue.yaml)."
         }
       }
     },
@@ -59,6 +64,50 @@
       {
         "command": "rovue.setExecutable",
         "title": "Rovue: Select Executable"
+      },
+      {
+        "command": "rovue.startServer",
+        "title": "Rovue: Start Server",
+        "icon": "$(play)"
+      },
+      {
+        "command": "rovue.stopServer",
+        "title": "Rovue: Stop Server",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "rovue.restartServer",
+        "title": "Rovue: Restart Server",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "rovue.push",
+        "title": "Rovue: Push (Disk → Studio)",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "rovue.pull",
+        "title": "Rovue: Pull (Studio → Disk)",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "rovue.syncToStudio",
+        "title": "Rovue: Push (Disk → Studio)",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "rovue.syncToDisk",
+        "title": "Rovue: Pull (Studio → Disk)",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "rovue.showServerMenu",
+        "title": "Rovue: Server & Sync Menu"
+      },
+      {
+        "command": "rovue.showServerLogs",
+        "title": "Rovue: Show Server Logs",
+        "icon": "$(output)"
       },
       {
         "command": "rovue.createInstance",
@@ -113,14 +162,24 @@
     "menus": {
       "view/title": [
         {
+          "command": "rovue.syncToStudio",
+          "when": "view == rovueExplorer && rovue.active",
+          "group": "navigation@1"
+        },
+        {
+          "command": "rovue.syncToDisk",
+          "when": "view == rovueExplorer && rovue.active",
+          "group": "navigation@2"
+        },
+        {
           "command": "rovue.refresh",
           "when": "view == rovueExplorer && rovue.active",
-          "group": "navigation"
+          "group": "navigation@3"
         },
         {
           "command": "rovue.createInstance",
           "when": "view == rovueExplorer && rovue.active",
-          "group": "navigation"
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
