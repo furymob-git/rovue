@@ -78,13 +78,26 @@ end
 local function colorFromValue(value: any): Color3?
 	if typeof(value) == "Color3" then
 		return value
+	elseif typeof(value) == "BrickColor" then
+		return value.Color
 	end
+
 	local text = tostring(value or "")
-	local hex = string.match(text, "^#?(%x%x)(%x%x)(%x%x)$")
-	if hex then
-		local red, green, blue = string.match(text, "^#?(%x%x)(%x%x)(%x%x)$")
+	text = string.gsub(text, "[\"']", "")
+	text = string.match(text, "^%s*(.-)%s*$") or text
+
+	-- 6-digit hex: #RRGGBB or RRGGBB
+	local red, green, blue = string.match(text, "^#?([0-9a-fA-F][0-9a-fA-F])([0-9a-fA-F][0-9a-fA-F])([0-9a-fA-F][0-9a-fA-F])$")
+	if red and green and blue then
 		return Color3.fromRGB(tonumber(red, 16) or 0, tonumber(green, 16) or 0, tonumber(blue, 16) or 0)
 	end
+
+	-- 3-digit hex: #RGB or RGB
+	local r1, g1, b1 = string.match(text, "^#?([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$")
+	if r1 and g1 and b1 then
+		return Color3.fromRGB(tonumber(r1 .. r1, 16) or 0, tonumber(g1 .. g1, 16) or 0, tonumber(b1 .. b1, 16) or 0)
+	end
+
 	local parts = numberParts(value)
 	if #parts >= 3 then
 		if parts[1] <= 1 and parts[2] <= 1 and parts[3] <= 1 then
@@ -92,6 +105,7 @@ local function colorFromValue(value: any): Color3?
 		end
 		return Color3.fromRGB(parts[1], parts[2], parts[3])
 	end
+
 	return nil
 end
 
@@ -101,7 +115,7 @@ end
 function Serializer.deserializeValue(current: any, value: any, resolveInstance: ((string) -> Instance?)?, declaredType: string?): any
 	if value == nil then return nil end
 	local valueType = declaredType or typeof(current)
-	if valueType == "Color3" or valueType == "Color3uint8" then
+	if valueType == "Color3" or valueType == "Color3uint8" or typeof(current) == "Color3" or (type(value) == "string" and string.match(value, "^#?[0-9a-fA-F]+$")) then
 		return colorFromValue(value) or value
 	elseif valueType == "Vector2" then
 		local parts = numberParts(value)
@@ -310,8 +324,19 @@ function Serializer.serializeValue(val: any): any
 			result[tostring(k)] = Serializer.serializeValue(v)
 		end
 		return result
-	else
+	elseif valType == "number" then
+		if val ~= val or val == math.huge or val == -math.huge then
+			return tostring(val)
+		end
 		return val
+	elseif valType == "string" or valType == "boolean" then
+		return val
+	elseif valType == "DateTime" then
+		return val:ToIsoDate()
+	elseif valType == "buffer" then
+		return buffer.tostring(val)
+	else
+		return tostring(val)
 	end
 end
 

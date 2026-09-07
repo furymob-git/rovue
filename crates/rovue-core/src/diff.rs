@@ -8,6 +8,7 @@ use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use tracing::warn;
 
 fn deserialize_optional_map<'de, D>(
     deserializer: D,
@@ -238,7 +239,10 @@ impl DiffEngine {
                 engine.lock_path(&script_path);
             }
 
-            fs::create_dir_all(&disk_dir)?;
+            if let Err(e) = fs::create_dir_all(&disk_dir) {
+                warn!("Failed to create directory {:?}: {}", disk_dir, e);
+                continue;
+            }
 
             // Convert json properties to serde_yaml properties
             let mut yaml_properties = BTreeMap::new();
@@ -291,10 +295,15 @@ impl DiffEngine {
                 tags: item.tags.clone(),
             };
 
-            meta.save_atomic(&meta_path)?;
+            if let Err(e) = meta.save_atomic(&meta_path) {
+                warn!("Failed to save metadata to {:?}: {}", meta_path, e);
+                continue;
+            }
 
             if let Some(ref source) = item.script_content {
-                fs::write(&script_path, source)?;
+                if let Err(e) = fs::write(&script_path, source) {
+                    warn!("Failed to save script to {:?}: {}", script_path, e);
+                }
             }
 
             if let Some(engine) = sync_engine {

@@ -63,6 +63,40 @@ local function getStudioColors()
 	end
 end
 
+local currentWidget: DockWidgetPluginGui? = nil
+
+function DiffModal.init(plugin: Plugin): DockWidgetPluginGui?
+	if currentWidget then
+		return currentWidget
+	end
+
+	local widgetInfo = DockWidgetPluginGuiInfo.new(
+		Enum.InitialDockState.Float,
+		false,
+		false,
+		680,
+		460,
+		500,
+		320
+	)
+
+	local ok, widget = pcall(function()
+		return plugin:CreateDockWidgetPluginGui("RovueDiffWidget", widgetInfo)
+	end)
+	if ok and widget then
+		widget.Title = "Rovue - Differences Between Studio & VS Code"
+		widget.Enabled = false
+		currentWidget = widget
+		return widget
+	end
+
+	return currentWidget
+end
+
+function DiffModal.getOrCreateWidget(plugin: Plugin): DockWidgetPluginGui?
+	return DiffModal.init(plugin)
+end
+
 function DiffModal.show(
 	plugin: Plugin,
 	diffItems: { DiffItem },
@@ -73,20 +107,18 @@ function DiffModal.show(
 		return
 	end
 
+	local widget = DiffModal.getOrCreateWidget(plugin)
+	if not widget then
+		warn("[Rovue DiffModal] Failed to get or create Diff widget")
+		return
+	end
+
+	pcall(function()
+		widget:ClearAllChildren()
+	end)
+	widget.Enabled = true
+
 	local colors = getStudioColors()
-
-	local widgetInfo = DockWidgetPluginGuiInfo.new(
-		Enum.InitialDockState.Float,
-		true,
-		false,
-		680,
-		460,
-		500,
-		320
-	)
-
-	local widget = plugin:CreateDockWidgetPluginGui("RovueDiffWidget_" .. tostring(os.clock()), widgetInfo)
-	widget.Title = "Rovue - Differences Between Studio & VS Code"
 
 	local root = Instance.new("Frame")
 	root.Name = "Root"
@@ -269,7 +301,10 @@ function DiffModal.show(
 	)
 
 	local function closeWith(choice: "KEEP_STUDIO" | "KEEP_DISK" | "CANCEL")
-		widget:Destroy()
+		pcall(function()
+			widget.Enabled = false
+			widget:ClearAllChildren()
+		end)
 		onChoice(choice)
 	end
 

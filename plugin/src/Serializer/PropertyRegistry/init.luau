@@ -20,6 +20,13 @@ local IGNORED_PROPERTIES: { [string]: boolean } = {
 	AttributesSerialize = true,
 }
 
+local CLASS_IGNORED_PROPERTIES: { [string]: { [string]: boolean } } = {
+	BasePart = {
+		BrickColor = true, -- Canonical Color (RGB 24-bit) is preferred
+		Color3uint8 = true, -- Internal representation
+	},
+}
+
 type TransformFn = (inst: Instance, propName: string) -> (string?, any)
 
 local PROPERTY_TRANSFORMS: { [string]: TransformFn } = {
@@ -37,9 +44,17 @@ local PROPERTY_TRANSFORMS: { [string]: TransformFn } = {
 }
 
 --- Check if a property is allowed to be tracked and synced for an instance.
-function PropertyRegistry.shouldTrack(_inst: Instance, propName: string): boolean
+function PropertyRegistry.shouldTrack(inst: Instance?, propName: string): boolean
 	if IGNORED_PROPERTIES[propName] then
 		return false
+	end
+
+	if inst then
+		for className, ignoredProps in pairs(CLASS_IGNORED_PROPERTIES) do
+			if ignoredProps[propName] and inst:IsA(className) then
+				return false
+			end
+		end
 	end
 
 	return true

@@ -110,6 +110,8 @@ function Network:_connectLoop()
 							self.verbose = payload.data ~= nil and payload.data.verbose == true
 						end
 						self.OnMessage:Fire(payload)
+					elseif not decodeOk then
+						self:Warn("[Rovue Plugin] Failed to decode incoming WebSocket message: " .. tostring(payload))
 					end
 				end)
 
@@ -149,7 +151,10 @@ function Network:Disconnect()
 	self._trove:Clean()
 	if self.webSocket then
 		pcall(function()
-			(self.webSocket :: any):Close()
+			local ws = self.webSocket :: any
+			if ws then
+				ws:Close()
+			end
 		end)
 		self.webSocket = nil
 	end
@@ -189,9 +194,16 @@ function Network:Send(action: string, data: any)
 		data = data or {},
 	}
 
-	pcall(function()
-		(self.webSocket :: any):Send(HttpService:JSONEncode(payload))
+	local ok, err = pcall(function()
+		local json = HttpService:JSONEncode(payload)
+		local ws = self.webSocket :: any
+		if ws then
+			ws:Send(json)
+		end
 	end)
+	if not ok then
+		warn(string.format("[Rovue Network] Failed to send '%s': %s", tostring(action), tostring(err)))
+	end
 end
 
 return Network

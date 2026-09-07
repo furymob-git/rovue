@@ -57,12 +57,40 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 
 		-- Automatically send initial snapshot to server for diff comparison
 		local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
-		networkClient:Send("STUDIO_SNAPSHOT", { instances = snapshot })
+		local CHUNK_SIZE = 200
+		local totalChunks = math.max(1, math.ceil(#snapshot / CHUNK_SIZE))
+		for i = 1, totalChunks do
+			local chunk = {}
+			local startIndex = (i - 1) * CHUNK_SIZE + 1
+			local endIndex = math.min(i * CHUNK_SIZE, #snapshot)
+			for j = startIndex, endIndex do
+				table.insert(chunk, snapshot[j])
+			end
+			networkClient:Send("STUDIO_SNAPSHOT", {
+				instances = chunk,
+				chunkIndex = i,
+				totalChunks = totalChunks,
+			})
+		end
 
 	elseif payload.action == "REQUEST_SNAPSHOT" then
 		local data = payload.data or {}
 		local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
-		networkClient:Send("STUDIO_SNAPSHOT", { instances = snapshot })
+		local CHUNK_SIZE = 200
+		local totalChunks = math.max(1, math.ceil(#snapshot / CHUNK_SIZE))
+		for i = 1, totalChunks do
+			local chunk = {}
+			local startIndex = (i - 1) * CHUNK_SIZE + 1
+			local endIndex = math.min(i * CHUNK_SIZE, #snapshot)
+			for j = startIndex, endIndex do
+				table.insert(chunk, snapshot[j])
+			end
+			networkClient:Send("STUDIO_SNAPSHOT", {
+				instances = chunk,
+				chunkIndex = i,
+				totalChunks = totalChunks,
+			})
+		end
 
 	elseif payload.action == "SYNC_DIFF_REPORT" then
 		local data = payload.data or {}
@@ -70,8 +98,7 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 		if #diffs > 0 then
 			DiffModal.show(plugin, diffs, function(choice)
 				if choice == "KEEP_STUDIO" then
-					local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
-					networkClient:Send("RECONCILE_CHOICE", { choice = "KEEP_STUDIO", instances = snapshot })
+					networkClient:Send("RECONCILE_CHOICE", { choice = "KEEP_STUDIO" })
 				elseif choice == "KEEP_DISK" then
 					networkClient:Send("RECONCILE_CHOICE", { choice = "KEEP_DISK" })
 				end
@@ -82,6 +109,7 @@ end)
 
 SyncClient.init(networkClient)
 StatusWidget.init(plugin, networkClient)
+DiffModal.init(plugin)
 TestRunner.init(networkClient, SyncClient)
 
 plugin.Unloading:Connect(function()

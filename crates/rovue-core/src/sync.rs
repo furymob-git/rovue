@@ -176,6 +176,41 @@ impl SyncEngine {
         }
     }
 
+    pub fn sanitize_path_segment(segment: &str) -> String {
+        let sanitized = segment
+            .replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+        
+        let trimmed = sanitized.trim_end_matches([' ', '.']);
+        if trimmed.is_empty() {
+            "Unnamed".to_string()
+        } else {
+            let upper = trimmed.to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL"
+                    | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+                    | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            ) {
+                format!("{}_", trimmed)
+            } else {
+                trimmed.to_string()
+            }
+        }
+    }
+
+    pub fn sanitize_relative_path(path: &Path) -> PathBuf {
+        let mut result = PathBuf::new();
+        for component in path.components() {
+            if let std::path::Component::Normal(os_str) = component {
+                let name = os_str.to_string_lossy();
+                result.push(Self::sanitize_path_segment(&name));
+            } else {
+                result.push(component);
+            }
+        }
+        result
+    }
+
     pub fn map_roblox_to_disk(
         roblox_path: &str,
         watch_dir: &Path,
@@ -202,23 +237,26 @@ impl SyncEngine {
             };
 
             if target_clean.is_empty() {
-                if rule.src == Path::new(".") || rule.src.as_os_str().is_empty() {
-                    return PathBuf::from(&norm_clean);
+                let p = if rule.src == Path::new(".") || rule.src.as_os_str().is_empty() {
+                    PathBuf::from(&norm_clean)
                 } else {
-                    return rule.src.join(&norm_clean);
-                }
+                    rule.src.join(&norm_clean)
+                };
+                return Self::sanitize_relative_path(&p);
             } else if norm_clean == target_clean {
-                return rule.src.clone();
+                return Self::sanitize_relative_path(&rule.src);
             } else if norm_clean.starts_with(&format!("{}/", target_clean)) {
                 let sub = norm_clean
                     .strip_prefix(&format!("{}/", target_clean))
                     .unwrap_or("")
                     .trim_matches('/');
-                return rule.src.join(sub);
+                let p = rule.src.join(sub);
+                return Self::sanitize_relative_path(&p);
             }
         }
 
-        watch_dir.join(&norm_clean)
+        let p = watch_dir.join(&norm_clean);
+        Self::sanitize_relative_path(&p)
     }
 
     /// Convert an Instance reference stored relative to the workspace into the
@@ -331,6 +369,7 @@ impl SyncEngine {
     ) -> BTreeMap<String, YamlValue> {
         properties
             .iter()
+            .filter(|(key, _)| !ReflectionEngine::is_shadowed_property(class_name, key.as_str()))
             .map(|(key, value)| {
                 let value = if ReflectionEngine::get_property_type(class_name, key).as_deref()
                     == Some("Instance")

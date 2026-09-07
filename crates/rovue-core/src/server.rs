@@ -398,6 +398,17 @@ async fn handle_connection(
                 }
 
                 if payload.action == SyncAction::StudioSnapshot {
+                    let chunk_index = payload
+                        .data
+                        .get("chunkIndex")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1);
+                    let total_chunks = payload
+                        .data
+                        .get("totalChunks")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1);
+
                     let instances: Vec<crate::diff::StudioInstanceSnapshot> =
                         match payload.data.get("instances") {
                             Some(val) => match serde_json::from_value(val.clone()) {
@@ -410,13 +421,25 @@ async fn handle_connection(
                             None => Vec::new(),
                         };
 
-                    *latest_studio_snapshot.lock().await = Some(instances.clone());
+                    let mut snapshot_lock = latest_studio_snapshot.lock().await;
+                    if chunk_index == 1 || snapshot_lock.is_none() {
+                        *snapshot_lock = Some(instances);
+                    } else if let Some(existing) = snapshot_lock.as_mut() {
+                        existing.extend(instances);
+                    }
+
+                    if chunk_index < total_chunks {
+                        continue;
+                    }
+
+                    let complete_instances = snapshot_lock.clone().unwrap_or_default();
+                    drop(snapshot_lock);
 
                     let parsed_dom =
                         ProjectParser::parse_directory(&watch_dir_clone).unwrap_or_default();
                     let diffs = crate::diff::DiffEngine::compute_diff(
                         &parsed_dom,
-                        &instances,
+                        &complete_instances,
                         &watch_dir_clone,
                         &config_clone,
                     );
@@ -438,9 +461,8 @@ async fn handle_connection(
                             SyncAction::SyncDiffReport,
                             json!({
                                 "diffs": diffs,
-                                "studioCount": instances.len(),
+                                "studioCount": complete_instances.len(),
                                 "diskCount": parsed_dom.nodes.len(),
-                                "instances": instances
                             }),
                         );
                         if let Ok(json_str) = serde_json::to_string(&diff_payload) {

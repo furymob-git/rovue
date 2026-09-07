@@ -1186,7 +1186,8 @@ function SyncClient.retryPendingReferences()
 				local instance = pending.instance
 				SyncClient.beginIncomingApply(instance)
 				pcall(function()
-					(instance :: any)[pending.property] = target
+					local instVal = instance :: any
+					instVal[pending.property] = target
 					SyncClient.rememberExpectedProperty(instance, pending.property)
 				end)
 				SyncClient.endIncomingApply(instance)
@@ -1311,7 +1312,10 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 		local scriptContent = nil
 		if inst:IsA("LuaSourceContainer") then
 			pcall(function()
-				scriptContent = (inst :: any).Source
+				local rawSource = (inst :: any).Source
+				if rawSource and type(rawSource) == "string" then
+					scriptContent = string.gsub(rawSource, "%z", "")
+				end
 			end)
 		end
 
@@ -1321,21 +1325,34 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 		if next(rawAttrs) ~= nil then
 			attributes = {}
 			for k, v in pairs(rawAttrs) do
-				attributes[k] = Serializer.serializeValue(v)
+				pcall(function()
+					attributes[tostring(k)] = Serializer.serializeValue(v)
+				end)
 			end
 		end
 
 		local rawTags = CollectionService:GetTags(inst)
 		local tags = if #rawTags > 0 then rawTags else nil
 
-		table.insert(snapshot, {
+		local item = {
 			path = pathStr,
 			ClassName = className,
 			Properties = if next(properties) ~= nil then properties else nil,
 			Attributes = attributes,
 			Tags = tags,
 			ScriptContent = scriptContent,
-		})
+		}
+
+		local testOk, _ = pcall(function()
+			local HttpService = game:GetService("HttpService")
+			HttpService:JSONEncode(item)
+		end)
+		if not testOk then
+			item.Properties = nil
+			item.Attributes = nil
+		end
+
+		table.insert(snapshot, item)
 
 		for _, child in ipairs(inst:GetChildren()) do
 			processInstance(child)

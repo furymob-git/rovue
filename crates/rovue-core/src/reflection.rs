@@ -603,9 +603,7 @@ impl ReflectionEngine {
                         if prop_str == "Parent" || prop_str == "Name" || prop_str == "ClassName" {
                             continue;
                         }
-                        if (prop_str == "BrickColor" || prop_str == "Color3uint8")
-                            && Self::is_basepart_subclass(class_name)
-                        {
+                        if Self::is_shadowed_property(class_name, prop_str) {
                             continue;
                         }
                         props.push(prop_str.to_string());
@@ -623,6 +621,16 @@ impl ReflectionEngine {
         }
 
         result
+    }
+
+    pub fn is_shadowed_property(class_name: &str, prop_name: &str) -> bool {
+        if Self::is_basepart_subclass(class_name) {
+            let p = prop_name.to_ascii_lowercase();
+            if p == "brickcolor" || p == "color3uint8" {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn is_basepart_subclass(class_name: &str) -> bool {
@@ -847,6 +855,17 @@ impl ReflectionEngine {
         force: bool,
     ) -> crate::Result<String> {
         let canonical_key = Self::validate_and_canonicalize_property(class_name, key, force)?;
+
+        if Self::is_shadowed_property(class_name, &canonical_key) {
+            properties.remove(&canonical_key);
+            return Ok(canonical_key);
+        }
+
+        if canonical_key == "Color" && Self::is_basepart_subclass(class_name) {
+            properties.remove("BrickColor");
+            properties.remove("Color3uint8");
+        }
+
         let duplicate_keys: Vec<String> = properties
             .keys()
             .filter(|existing| {
