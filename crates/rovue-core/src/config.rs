@@ -60,8 +60,10 @@ pub struct SyncRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RovueConfig {
-    #[serde(default = "default_name")]
-    pub name: String,
+    /// Optional project name. When it is absent the project is named after the
+    /// directory holding `rovue.yaml`; see [`RovueConfig::project_name`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default = "default_version")]
     pub version: String,
     #[serde(default = "default_root")]
@@ -86,10 +88,6 @@ fn default_true() -> bool {
 
 fn is_true(val: &bool) -> bool {
     *val
-}
-
-fn default_name() -> String {
-    "RovueProject".to_string()
 }
 
 fn default_version() -> String {
@@ -155,9 +153,34 @@ pub fn default_service_sync_rules(root: &Path) -> Vec<SyncRule> {
 }
 
 impl RovueConfig {
-    pub fn default_project(name: &str) -> Self {
+    /// The name to show for this project.
+    ///
+    /// An explicit `name:` in `rovue.yaml` always wins. Without one the project
+    /// is named after the directory that holds the config file, the way a git
+    /// repository with no configured name falls back to its folder.
+    /// `project_dir` should be the resolved (absolute) directory.
+    pub fn project_name(&self, project_dir: &Path) -> String {
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            return name.to_string();
+        }
+
+        project_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != ".")
+            .map(str::to_string)
+            .unwrap_or_else(|| "RovueProject".to_string())
+    }
+
+    pub fn default_project(name: Option<&str>) -> Self {
         Self {
-            name: name.to_string(),
+            name: name.map(str::to_string),
             version: "0.0.0".to_string(),
             root: PathBuf::from("src"),
             port: 7683,
@@ -169,9 +192,9 @@ impl RovueConfig {
         }
     }
 
-    pub fn minimal_project(name: &str) -> Self {
+    pub fn minimal_project(name: Option<&str>) -> Self {
         Self {
-            name: name.to_string(),
+            name: name.map(str::to_string),
             version: "0.0.0".to_string(),
             root: PathBuf::from("src"),
             port: 7683,

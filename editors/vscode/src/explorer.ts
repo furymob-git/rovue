@@ -22,18 +22,35 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   private readonly explorerOrders: ReadonlyMap<string, number>;
   private readonly creatableClasses: readonly string[];
   private readonly icons = new RobloxIconManager();
+  private readonly configs: readonly WorkspaceConfig[];
+  private readonly cliFor: (cwd: string) => RovueCli;
 
   public constructor(
-    private readonly config: WorkspaceConfig,
-    private readonly cli: RovueCli,
+    configs: readonly WorkspaceConfig[],
+    cliFor: (cwd: string) => RovueCli,
     editorInfo: { classes: readonly string[]; explorerOrders: ReadonlyMap<string, number> }
   ) {
+    this.configs = configs;
+    this.cliFor = cliFor;
     this.creatableClasses = editorInfo.classes;
     this.explorerOrders = editorInfo.explorerOrders;
 
     this.icons.initialize();
-    for (const sourceRoot of config.sourceRoots()) {
-      this.roots.push(this.makeRoot(sourceRoot));
+    if (configs.length <= 1) {
+      const config = configs[0];
+      if (config) {
+        // A single project keeps the historical flat layout: hidden source
+        // roots surface their instance directories at the top level.
+        for (const sourceRoot of config.sourceRoots()) {
+          this.roots.push(this.makeRoot(sourceRoot, config));
+        }
+      }
+    } else {
+      // Multiple projects are grouped under one folder node each, like Git
+      // repositories in a workspace.
+      for (const config of configs) {
+        this.roots.push(this.makeProjectRoot(config));
+      }
     }
   }
 
@@ -43,12 +60,10 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
   public refresh(node?: RovueNode): void {
     if (node) {
-      node.childrenLoaded = false;
-      node.children = undefined;
+      this.invalidate(node);
     } else {
       for (const root of this.roots) {
-        root.childrenLoaded = false;
-        root.children = undefined;
+        this.invalidate(root);
       }
     }
     // Sync roots are hidden implementation nodes. Refresh the visible tree
@@ -127,7 +142,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       const sourceName = path.basename(sourcePath);
       const destination = path.join(targetPath, sourceName);
       try {
-        await this.cli.runJson(['mv', sourcePath, destination]);
+        await this.cliForNode(target).runJson(['mv', sourcePath, destination]);
       } catch (error) {
         void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
         return;
@@ -165,7 +180,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
     const destination = path.join(targetPath, source.name);
     try {
-      await this.cli.runJson(['mv', sourcePath, destination]);
+      await this.cliForNode(source).runJson(['mv', sourcePath, destination]);
     } catch (error) {
       void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
@@ -204,7 +219,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       representativeUri = vscode.Uri.file(fsPath);
     }
     item.resourceUri = representativeUri;
-    item.contextValue = node.isRoot ? 'rovue.root' : 'rovue.instance';
+    item.contextValue = node.isProjectRoot ? 'rovue.project' : node.isRoot ? 'rovue.root' : 'rovue.instance';
     const showClassNames = vscode.workspace.getConfiguration('rovue').get<boolean>('showClassNames', false);
     item.description = !node.isRoot && showClassNames ? node.className : undefined;
     item.iconPath = this.icons.getIcon(node.isRoot ? 'GeneratedFolder' : node.className, node.runContext);
@@ -223,6 +238,10 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       const hiddenChildren = (await Promise.all(hiddenRoots.map((root) => this.loadChildren(root)))).flat();
       return [...hiddenChildren, ...visibleRoots];
     }
+    // Project group nodes own precomputed source roots, not a directory listing.
+    if (node.isProjectRoot) {
+      return node.children || [];
+    }
     return this.loadChildren(node);
   }
 
@@ -236,6 +255,11 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       void vscode.window.showWarningMessage('No synced Rovue folder is configured.');
       return;
     }
+    if (parent?.isProjectRoot || (!parent && root.isProjectRoot)) {
+      void vscode.window.showInformationMessage('Rovue: Expand a project and select a folder before creating an instance.');
+      return;
+    }
+
     const parentPath = parent && !parent.isRoot ? this.fsPath(parent) : this.fsPath(root);
 
     const classNames = this.creatableClasses;
@@ -258,7 +282,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
     const name = await vscode.window.showInputBox({ prompt: 'Instance name', value: classPick.label });
     if (!name) return;
-    await this.cli.runJson(['mk', classPick.label, parentPath, '--Name', name]);
+    await this.cliForNode(parent ?? root).runJson(['mk', classPick.label, parentPath, '--Name', name]);
     this.refresh(parent);
   }
 
@@ -266,14 +290,14 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     const name = await vscode.window.showInputBox({ prompt: `Rename ${node.name}`, value: node.name });
     if (!name || name === node.name) return;
     const destination = path.join(path.dirname(this.fsPath(node)), name);
-    await this.cli.runJson(['mv', this.fsPath(node), destination]);
+    await this.cliForNode(node).runJson(['mv', this.fsPath(node), destination]);
     this.refresh(node.parent);
   }
 
   public async moveInstance(node: RovueNode): Promise<void> {
     const target = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Move here' });
     if (!target?.[0]) return;
-    await this.cli.runJson(['mv', this.fsPath(node), path.join(target[0].fsPath, node.name)]);
+    await this.cliForNode(node).runJson(['mv', this.fsPath(node), path.join(target[0].fsPath, node.name)]);
     this.refresh(node.parent);
     this.refresh();
   }
@@ -281,7 +305,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   public async deleteInstance(node: RovueNode): Promise<void> {
     const answer = await vscode.window.showWarningMessage(`Delete ${node.name}?`, { modal: true }, 'Delete');
     if (answer !== 'Delete') return;
-    await this.cli.runJson(['rm', this.fsPath(node), '--force']);
+    await this.cliForNode(node).runJson(['rm', this.fsPath(node), '--force']);
     if (node.parent) {
       node.parent.hasChildren = await this.countDirectories(vscode.Uri.parse(node.parent.uri)) > 0;
     }
@@ -293,8 +317,63 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   }
 
   public workspaceRelativePath(node: RovueNode): string {
-    const relative = path.relative(path.resolve(this.config.root), path.resolve(this.fsPath(node)));
+    const config = this.configFor(node);
+    const relative = path.relative(path.resolve(config.root), path.resolve(this.fsPath(node)));
     return (relative || '.').split(path.sep).join('/');
+  }
+
+  /** The project that owns a node, so CLI operations run in the right cwd. */
+  private configFor(node: RovueNode): WorkspaceConfig {
+    const target = path.resolve(this.fsPath(node));
+    for (const config of this.configs) {
+      const projectRoot = path.resolve(config.root);
+      if (target === projectRoot || target.startsWith(`${projectRoot}${path.sep}`)) {
+        return config;
+      }
+    }
+    return this.configs[0];
+  }
+
+  private cliForNode(node: RovueNode): RovueCli {
+    return this.cliFor(this.configFor(node).root);
+  }
+
+  /** The project directory that owns a node; used by the property editor. */
+  public projectRootFor(node: RovueNode): string {
+    return this.configFor(node).root;
+  }
+
+  private invalidate(node: RovueNode): void {
+    if (node.isProjectRoot) {
+      for (const child of node.children || []) {
+        child.childrenLoaded = false;
+        child.children = undefined;
+      }
+      return;
+    }
+    node.childrenLoaded = false;
+    node.children = undefined;
+  }
+
+  private makeProjectRoot(config: WorkspaceConfig): RovueNode {
+    const project: RovueNode = {
+      id: vscode.Uri.file(config.root).toString(),
+      uri: vscode.Uri.file(config.root).toString(),
+      isRoot: true,
+      isProjectRoot: true,
+      hidden: false,
+      name: config.name,
+      className: 'Folder',
+      hasInitScript: false,
+      hasChildren: false,
+      childrenLoaded: true,
+      children: [],
+      parent: undefined
+    };
+    project.children = config.sourceRoots().map((sourceRoot) => this.makeRoot(sourceRoot, config));
+    for (const child of project.children) child.parent = project;
+    project.hasChildren = project.children.length > 0;
+    return project;
   }
 
   private updateNodeUris(node: RovueNode, directory: string): void {
@@ -305,8 +384,8 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     }
   }
 
-  private makeRoot(rootPath: string): RovueNode {
-    const rule = this.config.read().sync?.find((item) => path.resolve(this.config.root, item.src) === rootPath);
+  private makeRoot(rootPath: string, config: WorkspaceConfig): RovueNode {
+    const rule = config.read().sync?.find((item) => path.resolve(config.root, item.src) === rootPath);
     const metadata = this.readMetadataSync(rootPath);
     const hasMetadata = fs.existsSync(path.join(rootPath, META_FILE));
     const name = rule?.name || metadata.name || path.basename(rootPath) || 'Rovue';
@@ -457,7 +536,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   }
 
   public watch(): vscode.Disposable[] {
-    const pattern = new vscode.RelativePattern(this.config.workspaceFolder, '**/*');
+    const pattern = new vscode.RelativePattern(this.configs[0].workspaceFolder, '**/*');
     const watcher = vscode.workspace.createFileSystemWatcher(pattern);
     const handle = (uri: vscode.Uri) => { void this.refreshForUri(uri); };
     return [

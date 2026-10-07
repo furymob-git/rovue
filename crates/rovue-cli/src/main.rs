@@ -69,10 +69,13 @@ pub enum ImportFormat {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    #[command(alias = "new", about = "Initialize a new Rovue project")]
+    #[command(about = "Initialize a new Rovue project")]
     Init {
-        #[arg(help = "Project directory name")]
-        name: String,
+        #[arg(help = "Project directory to initialize (default: current directory)")]
+        path: Option<String>,
+
+        #[arg(short, long, help = "Overwrite an existing rovue.yaml")]
+        force: bool,
 
         #[arg(short, long, help = "Template type (default, minimal, plugin, model)")]
         template: Option<String>,
@@ -98,6 +101,12 @@ pub enum Commands {
 
         #[arg(long, help = "Disable automatic sourcemap generation")]
         no_sourcemap: bool,
+
+        #[arg(
+            long,
+            help = "Disable the Studio reconciliation modal (used by forced push/pull runs)"
+        )]
+        no_reconcile: bool,
 
         #[arg(short, long, help = "Enable verbose debug logs")]
         verbose: bool,
@@ -411,7 +420,9 @@ pub enum Commands {
         port: Option<u16>,
     },
 
-    #[command(about = "Push disk project into Roblox Studio (alias for sync --direction to-studio)")]
+    #[command(
+        about = "Push disk project into Roblox Studio (alias for sync --direction to-studio)"
+    )]
     Push {
         #[arg(short, long, help = "Port to connect to (default: 7683)")]
         port: Option<u16>,
@@ -474,9 +485,12 @@ async fn main() {
 
 async fn run(cli: Cli, json: bool) -> Result<()> {
     match cli.command {
-        Commands::Init { name, template } => {
-            let p = Some(PathBuf::from(name.clone()));
-            commands::init::execute(p, Some(name), false, false, template, json)?;
+        Commands::Init {
+            path,
+            force,
+            template,
+        } => {
+            commands::init::execute(path, force, template, json)?;
         }
 
         Commands::Serve {
@@ -485,12 +499,22 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             watch_dir,
             mode,
             no_sourcemap,
+            no_reconcile,
             verbose,
         } => {
             let p = port.unwrap_or(7683);
             let addr = address.unwrap_or_else(|| "127.0.0.1".to_string());
-            let dir = watch_dir.unwrap_or_else(|| PathBuf::from("src"));
-            commands::serve::execute(p, addr, dir, mode, no_sourcemap, verbose, json).await?;
+            commands::serve::execute(
+                p,
+                addr,
+                watch_dir,
+                mode,
+                no_sourcemap,
+                no_reconcile,
+                verbose,
+                json,
+            )
+            .await?;
         }
 
         Commands::Build {

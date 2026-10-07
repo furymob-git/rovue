@@ -345,10 +345,21 @@ export class RovueServerManager implements vscode.Disposable {
   public async syncToDisk(): Promise<void> {
     const isOnline = await this.checkHealth();
     if (!isOnline) {
-      void vscode.window.showWarningMessage(
-        `Rovue server is not running on port ${this.port}. Roblox Studio must be connected to pull instances to disk.`
+      const answer = await vscode.window.showWarningMessage(
+        `Rovue server is not running on port ${this.port}. Would you like to start it now to pull?`,
+        'Start Server & Pull',
+        'Cancel'
       );
-      return;
+      if (answer === 'Start Server & Pull') {
+        await this.startServer();
+        const ready = await this.probePort(this.port);
+        if (!ready) {
+          void vscode.window.showErrorMessage('Could not complete pull: Rovue server failed to start.');
+          return;
+        }
+      } else {
+        return;
+      }
     }
 
     this.isSyncing = true;

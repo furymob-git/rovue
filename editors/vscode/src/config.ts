@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { parsePort, parseRoot, parseSyncRules, resolveSyncRoots } from './logic';
+import { parseName, parsePort, parseRoot, parseSyncRules, resolveSyncRoots } from './logic';
 
 export interface SyncRule {
   src: string;
@@ -15,11 +15,81 @@ export interface RovueConfig {
   port?: number;
 }
 
+const DISCOVERY_IGNORED = new Set([
+  '.git',
+  '.vscode',
+  '.freebuff',
+  '.gemini',
+  'node_modules',
+  'target',
+  'dist',
+  'build',
+  'bin'
+]);
+
+/**
+ * Find Rovue project roots in the workspace, git-style: a directory with a
+ * `rovue.yaml` is a project, and its subdirectories are not scanned further.
+ * This lets a workspace that contains several projects show each one as a
+ * folder instead of only activating when `rovue.yaml` sits at the workspace
+ * root.
+ */
+export function discoverRovueProjects(folder: vscode.WorkspaceFolder): string[] {
+  const results: string[] = [];
+
+  const walk = (dir: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    if (entries.some((entry) => entry.isFile() && entry.name === 'rovue.yaml')) {
+      results.push(dir);
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || DISCOVERY_IGNORED.has(entry.name) || entry.name.startsWith('.')) {
+        continue;
+      }
+      walk(path.join(dir, entry.name));
+    }
+  };
+
+  walk(folder.uri.fsPath);
+  return results;
+}
+
 export class WorkspaceConfig {
-  public constructor(public readonly workspaceFolder: vscode.WorkspaceFolder) {}
+  private readonly projectDir: string;
+
+  public constructor(
+    public readonly workspaceFolder: vscode.WorkspaceFolder,
+    projectDir?: string
+  ) {
+    this.projectDir = projectDir ?? workspaceFolder.uri.fsPath;
+  }
 
   public get root(): string {
-    return this.workspaceFolder.uri.fsPath;
+    return this.projectDir;
+  }
+
+  /**
+   * Display name for a project node. A `name:` declared in `rovue.yaml` wins;
+   * otherwise the project is named after its directory, like the CLI.
+   */
+  public get name(): string {
+    if (this.exists()) {
+      try {
+        const declared = parseName(fs.readFileSync(this.configPath, 'utf8'));
+        if (declared) return declared;
+      } catch {
+        // Fall through to the directory name.
+      }
+    }
+    return path.basename(this.projectDir) || this.projectDir;
   }
 
   public get port(): number {

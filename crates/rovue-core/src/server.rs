@@ -1,6 +1,8 @@
-use crate::config::{RovueConfig, SyncMode};
+use crate::config::{PriorityOption, RovueConfig, SyncMode};
 use crate::parser::ProjectParser;
-use crate::protocol::{SyncAction, SyncPayload};
+use crate::protocol::{
+    is_compatible_protocol_version, SyncAction, SyncPayload, CURRENT_PROTOCOL_VERSION,
+};
 use crate::reflection::ReflectionEngine;
 use crate::sync::SyncEngine;
 use crate::watcher::{CoreWatcher, FileChangeEvent};
@@ -8,6 +10,7 @@ use crate::yaml::MetaFile;
 use crate::{Result, RovueError};
 use colored::Colorize;
 use futures_util::{SinkExt, StreamExt};
+use notify::RecursiveMode;
 use serde_json::json;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -32,9 +35,14 @@ pub struct RovueServer {
     pub mode_override: Option<SyncMode>,
     pub enable_sourcemap: bool,
     pub verbose: bool,
+    /// When false, the server never asks Studio to reconcile conflicts. This is
+    /// set by forced CLI syncs (`push`/`pull`) so Studio does not open the
+    /// diff modal while a manual operation is running.
+    pub reconcile: bool,
 }
 
 impl RovueServer {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mut config: RovueConfig,
         address: &str,
@@ -43,6 +51,7 @@ impl RovueServer {
         mode_override: Option<SyncMode>,
         enable_sourcemap: bool,
         verbose: bool,
+        reconcile: bool,
     ) -> Self {
         if let Some(mode) = mode_override {
             config.sync_mode = mode;
@@ -55,6 +64,7 @@ impl RovueServer {
             mode_override,
             enable_sourcemap,
             verbose,
+            reconcile,
         }
     }
 
@@ -85,8 +95,24 @@ impl RovueServer {
 
         let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (file_tx, mut file_rx) = mpsc::unbounded_channel::<FileChangeEvent>();
-        let _watcher =
-            CoreWatcher::start_watching(&[self.watch_dir.clone(), current_dir.clone()], file_tx)?;
+        // Watch the sync directory recursively. When it lives inside the project
+        // root, watch the root only non-recursively so `rovue.yaml` edits are
+        // seen without the backend emitting duplicate events for every synced
+        // file (which previously produced double Disk -> Studio updates).
+        let watch_targets: Vec<(PathBuf, RecursiveMode)> = if self.watch_dir == current_dir {
+            vec![(current_dir.clone(), RecursiveMode::Recursive)]
+        } else if self.watch_dir.starts_with(&current_dir) {
+            vec![
+                (self.watch_dir.clone(), RecursiveMode::Recursive),
+                (current_dir.clone(), RecursiveMode::NonRecursive),
+            ]
+        } else {
+            vec![
+                (self.watch_dir.clone(), RecursiveMode::Recursive),
+                (current_dir.clone(), RecursiveMode::Recursive),
+            ]
+        };
+        let _watcher = CoreWatcher::start_watching(&watch_targets, file_tx)?;
 
         let clients_clone = Arc::clone(&clients);
         let test_clients_clone = Arc::clone(&test_clients);
@@ -133,13 +159,15 @@ impl RovueServer {
                         let handshake_payload = SyncPayload::new(
                             SyncAction::SyncHandshake,
                             json!({
-                                "name": new_config.name,
+                                "protocolVersion": CURRENT_PROTOCOL_VERSION,
+                                "name": new_config.project_name(&base_dir_clone),
                                 "version": new_config.version,
                                 "placeId": new_config.place_id,
                                 "syncMode": new_config.sync_mode,
                                 "priority": new_config.priority,
                                 "syncRoots": new_config.sync_roots,
                                 "verbose": verbose_mode,
+                                "reconcile": reconcile_enabled(&new_config, self.reconcile),
                                 "sync": new_config.effective_sync_rules(),
                                 "reflectionProperties": ReflectionEngine::serializable_properties_map()
                             }),
@@ -207,9 +235,11 @@ impl RovueServer {
             let latest_studio_snapshot_ref = Arc::clone(&latest_studio_snapshot);
             let pending_disk_sync_ref = Arc::clone(&pending_disk_sync);
             let sync_ref = sync_engine.clone();
-            let current_cfg = config_state.lock().await.clone();
+            let config_state_ref = Arc::clone(&config_state);
             let watch_dir_ref = self.watch_dir.clone();
+            let project_dir_ref = current_dir.clone();
             let verbose = self.verbose;
+            let reconcile = self.reconcile;
 
             tokio::spawn(async move {
                 if let Err(e) = handle_connection(
@@ -220,9 +250,11 @@ impl RovueServer {
                     latest_studio_snapshot_ref,
                     pending_disk_sync_ref,
                     sync_ref,
-                    current_cfg,
+                    config_state_ref,
                     watch_dir_ref,
+                    project_dir_ref,
                     verbose,
+                    reconcile,
                 )
                 .await
                 {
@@ -235,6 +267,15 @@ impl RovueServer {
 
         Ok(())
     }
+}
+
+/// Reconcile (the Studio diff modal) is only meaningful when the project asks
+/// for it. `priority: disk|studio` resolves conflicts automatically, and forced
+/// CLI syncs disable it entirely.
+fn reconcile_enabled(config: &RovueConfig, server_allows_reconcile: bool) -> bool {
+    server_allows_reconcile
+        && config.priority == PriorityOption::Ask
+        && config.sync_mode == SyncMode::Bidirectional
 }
 
 fn sort_node_paths_parent_first(paths: &mut [PathBuf]) {
@@ -255,10 +296,15 @@ async fn handle_connection(
     latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>>,
     pending_disk_sync: Arc<Mutex<Option<Tx>>>,
     sync_engine: SyncEngine,
-    config: RovueConfig,
+    config_state: Arc<Mutex<RovueConfig>>,
     watch_dir: PathBuf,
+    project_dir: PathBuf,
     verbose: bool,
+    reconcile: bool,
 ) -> Result<()> {
+    let config = config_state.lock().await.clone();
+    // Projects without a `name:` in `rovue.yaml` are known by their folder.
+    let project_name = config.project_name(&project_dir);
     let ws_stream = accept_async(stream)
         .await
         .map_err(|e| RovueError::Generic(e.to_string()))?;
@@ -278,13 +324,15 @@ async fn handle_connection(
     let handshake_payload = SyncPayload::new(
         SyncAction::SyncHandshake,
         json!({
-            "name": config.name,
+            "protocolVersion": CURRENT_PROTOCOL_VERSION,
+            "name": project_name,
             "version": config.version,
             "placeId": config.place_id,
             "syncMode": config.sync_mode,
             "priority": config.priority,
             "syncRoots": config.sync_roots,
             "verbose": verbose,
+            "reconcile": reconcile_enabled(&config, reconcile),
             "sync": config.effective_sync_rules(),
             "reflectionProperties": ReflectionEngine::serializable_properties_map()
         }),
@@ -325,9 +373,7 @@ async fn handle_connection(
                         &node.class_name,
                     ),
                     "Attributes": node.attributes.clone().unwrap_or_default(),
-                    "AttributesComplete": true,
-                    "Tags": node.tags.clone().unwrap_or_default(),
-                    "TagsComplete": true
+                    "Tags": node.tags.clone().unwrap_or_default()
                 }),
             );
             if let Ok(json_str) = serde_json::to_string(&create_payload) {
@@ -364,15 +410,32 @@ async fn handle_connection(
         }
     });
 
-    let sync_mode = config.sync_mode;
-    let config_clone = config.clone();
     let watch_dir_clone = watch_dir.clone();
     let mut studio_transaction_id = None;
     let mut registered_as_test_client = false;
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
-            if let Ok(payload) = serde_json::from_str::<SyncPayload>(&text) {
+            let parsed = serde_json::from_str::<SyncPayload>(&text);
+            if let Ok(payload) = parsed {
+                // Reject peers that advertise an incompatible protocol instead
+                // of letting them silently corrupt synchronized state.
+                if !is_compatible_protocol_version(payload.protocol_version) {
+                    if verbose {
+                        warn!(
+                            "Ignoring payload with incompatible protocol version {} (server {})",
+                            payload.protocol_version, CURRENT_PROTOCOL_VERSION
+                        );
+                    }
+                    continue;
+                }
+
+                // Re-read the live configuration so `rovue.yaml` edits apply to
+                // Studio clients that are already connected.
+                let current_config = config_state.lock().await.clone();
+                let sync_mode = current_config.sync_mode;
+                let config_clone = current_config;
+
                 if payload.source == "TEST_RUNNER" && !registered_as_test_client {
                     test_clients.lock().await.push(tx.clone());
                     registered_as_test_client = true;
@@ -447,41 +510,40 @@ async fn handle_connection(
                             "[sync:disk]".cyan().bold(),
                             complete_instances.len()
                         );
-                        let res = crate::diff::DiffEngine::apply_studio_snapshot_to_disk(
+                        let ack = overwrite_disk_from_studio(
                             &complete_instances,
                             &watch_dir_clone,
                             &config_clone,
-                            Some(&sync_engine),
+                            &sync_engine,
                         );
-                        let ack = match res {
-                            Ok(()) => {
-                                println!(
-                                    "{} Disk successfully updated from Roblox Studio.",
-                                    "✓".green().bold()
-                                );
-                                SyncPayload::new(
-                                    SyncAction::Ack,
-                                    json!({
-                                        "status": "success",
-                                        "action": "FORCE_OVERWRITE_DISK",
-                                        "instancesCount": complete_instances.len()
-                                    }),
-                                )
-                            }
-                            Err(e) => {
-                                eprintln!("{} Failed to apply snapshot to disk: {}", "✗".red().bold(), e);
-                                SyncPayload::new(
-                                    SyncAction::Ack,
-                                    json!({
-                                        "status": "error",
-                                        "action": "FORCE_OVERWRITE_DISK",
-                                        "error": e.to_string()
-                                    }),
-                                )
-                            }
-                        };
                         if let Ok(json_str) = serde_json::to_string(&ack) {
                             let _ = requester_tx.send(Message::Text(json_str));
+                        }
+                        continue;
+                    }
+
+                    // Forced CLI syncs and an automatic conflict policy must
+                    // not open Studio's reconciliation modal. Resolve here.
+                    if !reconcile_enabled(&config_clone, reconcile) {
+                        let ack = match config_clone.priority {
+                            PriorityOption::Disk => {
+                                overwrite_studio_from_disk(
+                                    &clients,
+                                    &watch_dir_clone,
+                                    &config_clone,
+                                )
+                                .await?
+                            }
+                            PriorityOption::Studio => overwrite_disk_from_studio(
+                                &complete_instances,
+                                &watch_dir_clone,
+                                &config_clone,
+                                &sync_engine,
+                            ),
+                            PriorityOption::Ask => continue,
+                        };
+                        if let Ok(json_str) = serde_json::to_string(&ack) {
+                            let _ = tx.send(Message::Text(json_str));
                         }
                         continue;
                     }
@@ -558,40 +620,12 @@ async fn handle_connection(
                         };
 
                         if let Some(ref inst_list) = instances {
-                            let inst_count = inst_list.len();
-                            let res = crate::diff::DiffEngine::apply_studio_snapshot_to_disk(
+                            let ack = overwrite_disk_from_studio(
                                 inst_list,
                                 &watch_dir_clone,
                                 &config_clone,
-                                Some(&sync_engine),
+                                &sync_engine,
                             );
-                            let ack = match res {
-                                Ok(()) => {
-                                    println!(
-                                        "{} Disk successfully updated from Roblox Studio.",
-                                        "✓".green().bold()
-                                    );
-                                    SyncPayload::new(
-                                        SyncAction::Ack,
-                                        json!({
-                                            "status": "success",
-                                            "action": "FORCE_OVERWRITE_DISK",
-                                            "instancesCount": inst_count
-                                        }),
-                                    )
-                                }
-                                Err(e) => {
-                                    eprintln!("{} Failed to apply snapshot to disk: {}", "✗".red().bold(), e);
-                                    SyncPayload::new(
-                                        SyncAction::Ack,
-                                        json!({
-                                            "status": "error",
-                                            "action": "FORCE_OVERWRITE_DISK",
-                                            "error": e.to_string()
-                                        }),
-                                    )
-                                }
-                            };
                             if let Ok(json_str) = serde_json::to_string(&ack) {
                                 let _ = tx.send(Message::Text(json_str));
                             }
@@ -608,103 +642,33 @@ async fn handle_connection(
                             broadcast_payload(&clients, &req).await;
                         }
                     } else if choice == "KEEP_DISK" {
-                        if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir_clone) {
-                            let mut node_paths: Vec<PathBuf> =
-                                parsed_dom.nodes.keys().cloned().collect();
-                            sort_node_paths_parent_first(&mut node_paths);
-
-                            let total = node_paths.len() as u64;
-                            let pb = if total > 0 {
-                                let pb = indicatif::ProgressBar::new(total);
-                                pb.set_style(
-                                    indicatif::ProgressStyle::default_bar()
-                                        .template("{prefix:.blue.bold} [{bar:30.blue/cyan}] {pos}/{len} ({percent}%) {msg}")
-                                        .unwrap_or_else(|_| indicatif::ProgressStyle::default_bar())
-                                        .progress_chars("━╾─"),
+                        match overwrite_studio_from_disk(&clients, &watch_dir_clone, &config_clone)
+                            .await
+                        {
+                            Ok(ack) => {
+                                if let Ok(json_str) = serde_json::to_string(&ack) {
+                                    let _ = tx.send(Message::Text(json_str));
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "{} Failed to update Roblox Studio: {}",
+                                    "✗".red().bold(),
+                                    e
                                 );
-                                pb.set_prefix("[sync:studio]");
-                                Some(pb)
-                            } else {
-                                None
-                            };
-
-                            for node_path in &node_paths {
-                                if let Some(node) = parsed_dom.nodes.get(node_path) {
-                                    let roblox_path = SyncEngine::map_path_to_roblox(
-                                        &node.path,
-                                        &watch_dir_clone,
-                                        &config_clone,
-                                    );
-                                    if let Some(ref pb) = pb {
-                                        pb.set_message(roblox_path.clone());
-                                    }
-                                    let create_payload = SyncPayload::new(
-                                        SyncAction::CreateInstance,
-                                        json!({
-                                            "path": roblox_path,
-                                            "ClassName": node.class_name,
-                                            "Properties": SyncEngine::map_instance_properties_to_roblox(
-                                                &node.properties,
-                                                &node.class_name,
-                                                &watch_dir_clone,
-                                                &config_clone,
-                                            ),
-                                            "PropertyTypes": SyncEngine::instance_property_types(
-                                                &node.properties,
-                                                &node.class_name,
-                                            ),
-                                            "Attributes": node.attributes.clone().unwrap_or_default(),
-                                            "AttributesComplete": true,
-                                            "Tags": node.tags.clone().unwrap_or_default(),
-                                            "TagsComplete": true,
-                                            "force": true
-                                        }),
-                                    );
-                                    if let Ok(json_str) = serde_json::to_string(&create_payload) {
-                                        let msg = Message::Text(json_str);
-                                        let mut client_list = clients.lock().await;
-                                        client_list.retain(|client_tx| client_tx.send(msg.clone()).is_ok());
-                                    }
-                                    if let Some(ref script_code) = node.script_content {
-                                        let script_payload = SyncPayload::new(
-                                            SyncAction::UpdateScript,
-                                            json!({
-                                                "path": roblox_path,
-                                                "content": script_code,
-                                                "force": true
-                                            }),
-                                        );
-                                        if let Ok(json_str) = serde_json::to_string(&script_payload)
-                                        {
-                                            let msg = Message::Text(json_str);
-                                            let mut client_list = clients.lock().await;
-                                            client_list.retain(|client_tx| client_tx.send(msg.clone()).is_ok());
-                                        }
-                                    }
+                                let ack = SyncPayload::new(
+                                    SyncAction::Ack,
+                                    json!({
+                                        "status": "error",
+                                        "action": "FORCE_OVERWRITE_STUDIO",
+                                        "error": e.to_string()
+                                    }),
+                                );
+                                if let Ok(json_str) = serde_json::to_string(&ack) {
+                                    let _ = tx.send(Message::Text(json_str));
                                 }
-                                if let Some(ref pb) = pb {
-                                    pb.inc(1);
-                                }
-                            }
-                            if let Some(pb) = pb {
-                                pb.finish_and_clear();
-                            }
-                            let ack = SyncPayload::new(
-                                SyncAction::Ack,
-                                json!({
-                                    "status": "success",
-                                    "action": "FORCE_OVERWRITE_STUDIO",
-                                    "nodesCount": total
-                                }),
-                            );
-                            if let Ok(json_str) = serde_json::to_string(&ack) {
-                                let _ = tx.send(Message::Text(json_str));
                             }
                         }
-                        println!(
-                            "{} Roblox Studio successfully updated from disk.",
-                            "✓".green().bold()
-                        );
                     }
                     continue;
                 }
@@ -736,6 +700,8 @@ async fn handle_connection(
                     &config_clone,
                     verbose,
                 )?;
+            } else if verbose {
+                warn!("Ignoring unreadable sync payload: {}", text);
             }
         }
     }
@@ -785,6 +751,147 @@ async fn broadcast_payload(clients: &Arc<Mutex<Vec<Tx>>>, payload: &SyncPayload)
     let message = Message::Text(json_str);
     let mut client_list = clients.lock().await;
     client_list.retain(|tx| tx.send(message.clone()).is_ok());
+}
+
+/// Push the entire disk project into Studio, creating or updating every
+/// instance. Used by `push`, forced reconcile, and `priority: disk`.
+async fn overwrite_studio_from_disk(
+    clients: &Arc<Mutex<Vec<Tx>>>,
+    watch_dir: &Path,
+    config: &RovueConfig,
+) -> Result<SyncPayload> {
+    let parsed_dom = ProjectParser::parse_directory(watch_dir)?;
+    let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
+    sort_node_paths_parent_first(&mut node_paths);
+
+    let total = node_paths.len() as u64;
+    let pb = if total > 0 {
+        let pb = indicatif::ProgressBar::new(total);
+        pb.set_style(
+            indicatif::ProgressStyle::default_bar()
+                .template("{prefix:.blue.bold} [{bar:30.blue/cyan}] {pos}/{len} ({percent}%) {msg}")
+                .unwrap_or_else(|_| indicatif::ProgressStyle::default_bar())
+                .progress_chars("━╾─"),
+        );
+        pb.set_prefix("[sync:studio]");
+        Some(pb)
+    } else {
+        None
+    };
+
+    for node_path in &node_paths {
+        if let Some(node) = parsed_dom.nodes.get(node_path) {
+            let roblox_path = SyncEngine::map_path_to_roblox(&node.path, watch_dir, config);
+            if let Some(ref pb) = pb {
+                pb.set_message(roblox_path.clone());
+            }
+            let create_payload = SyncPayload::new(
+                SyncAction::CreateInstance,
+                json!({
+                    "path": roblox_path,
+                    "ClassName": node.class_name,
+                    "Properties": SyncEngine::map_instance_properties_to_roblox(
+                        &node.properties,
+                        &node.class_name,
+                        watch_dir,
+                        config,
+                    ),
+                    "PropertyTypes": SyncEngine::instance_property_types(
+                        &node.properties,
+                        &node.class_name,
+                    ),
+                    "Attributes": node.attributes.clone().unwrap_or_default(),
+                    "Tags": node.tags.clone().unwrap_or_default(),
+                    "force": true
+                }),
+            );
+            if let Ok(json_str) = serde_json::to_string(&create_payload) {
+                let message = Message::Text(json_str);
+                let mut client_list = clients.lock().await;
+                client_list.retain(|client_tx| client_tx.send(message.clone()).is_ok());
+            }
+            if let Some(ref script_code) = node.script_content {
+                let script_payload = SyncPayload::new(
+                    SyncAction::UpdateScript,
+                    json!({
+                        "path": roblox_path,
+                        "content": script_code,
+                        "force": true
+                    }),
+                );
+                if let Ok(json_str) = serde_json::to_string(&script_payload) {
+                    let message = Message::Text(json_str);
+                    let mut client_list = clients.lock().await;
+                    client_list.retain(|client_tx| client_tx.send(message.clone()).is_ok());
+                }
+            }
+        }
+        if let Some(ref pb) = pb {
+            pb.inc(1);
+        }
+    }
+    if let Some(pb) = pb {
+        pb.finish_and_clear();
+    }
+
+    println!(
+        "{} Roblox Studio successfully updated from disk.",
+        "✓".green().bold()
+    );
+    Ok(SyncPayload::new(
+        SyncAction::Ack,
+        json!({
+            "status": "success",
+            "action": "FORCE_OVERWRITE_STUDIO",
+            "nodesCount": total
+        }),
+    ))
+}
+
+/// Overwrite disk with a Studio snapshot. Used by `pull`, forced reconcile, and
+/// `priority: studio`.
+fn overwrite_disk_from_studio(
+    instances: &[crate::diff::StudioInstanceSnapshot],
+    watch_dir: &Path,
+    config: &RovueConfig,
+    sync_engine: &SyncEngine,
+) -> SyncPayload {
+    match crate::diff::DiffEngine::apply_studio_snapshot_to_disk(
+        instances,
+        watch_dir,
+        config,
+        Some(sync_engine),
+    ) {
+        Ok(()) => {
+            println!(
+                "{} Disk successfully updated from Roblox Studio.",
+                "✓".green().bold()
+            );
+            SyncPayload::new(
+                SyncAction::Ack,
+                json!({
+                    "status": "success",
+                    "action": "FORCE_OVERWRITE_DISK",
+                    "instancesCount": instances.len()
+                }),
+            )
+        }
+        Err(e) => {
+            eprintln!(
+                "{} Failed to apply snapshot to disk: {}",
+                "✗".red().bold(),
+                e
+            );
+            SyncPayload::new(
+                SyncAction::Ack,
+                json!({
+                    "status": "error",
+                    "action": "FORCE_OVERWRITE_DISK",
+                    "error": e.to_string()
+                }),
+            )
+        }
+    }
 }
 
 fn rewrite_instance_references(
@@ -863,6 +970,28 @@ fn handle_incoming_payload(
 
     if class_name == "Player" {
         return Ok(());
+    }
+
+    // A Studio path outside every sync rule has no disk counterpart: the
+    // permissive fallback mapping would write it next to the project files (a
+    // scoped project once pulled the whole place into `src/`). A rename is still
+    // applied when either side belongs to the project, so moving an instance out
+    // of scope cleans up its disk copy.
+    if !crate::diff::path_is_in_sync_scope(path_str, config) {
+        let old_path_in_scope = payload
+            .data
+            .get("oldPath")
+            .and_then(|value| value.as_str())
+            .is_some_and(|old| crate::diff::path_is_in_sync_scope(old, config));
+        if !old_path_in_scope {
+            if verbose {
+                warn!(
+                    "Ignoring Studio path outside the project's sync rules: {}",
+                    path_str
+                );
+            }
+            return Ok(());
+        }
     }
 
     if verbose {

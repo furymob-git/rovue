@@ -3,12 +3,11 @@
 	Serializer
 	Canonical Roblox value serialization for the Rovue sync protocol.
 
-	The wire format intentionally uses strings for scalar/structured values so it
-	remains compatible with the existing meta.yaml parser. Structured editors in
-	VS Code emit the same canonical formats.
+	Values use the same canonical strings as the disk format (`meta.yaml`), so a
+	value round-trips between Studio, the wire, and the project files unchanged.
+	Structured editors in VS Code emit the same canonical formats.
 --]]
 
-local CollectionService = game:GetService("CollectionService")
 local PropertyRegistry = require(script.PropertyRegistry)
 
 local Serializer = {}
@@ -115,7 +114,10 @@ end
 function Serializer.deserializeValue(current: any, value: any, resolveInstance: ((string) -> Instance?)?, declaredType: string?): any
 	if value == nil then return nil end
 	local valueType = declaredType or typeof(current)
-	if valueType == "Color3" or valueType == "Color3uint8" or typeof(current) == "Color3" or (type(value) == "string" and string.match(value, "^#?[0-9a-fA-F]+$")) then
+	-- Only coerce to a color when the property is actually a color. Matching a
+	-- "hex-looking" string would turn unrelated string/Content values such as
+	-- "abc123" into a Color3.
+	if valueType == "Color3" or valueType == "Color3uint8" or typeof(current) == "Color3" then
 		return colorFromValue(value) or value
 	elseif valueType == "Vector2" then
 		local parts = numberParts(value)
@@ -376,32 +378,6 @@ function Serializer.serializeAllProperties(inst: Instance): { [string]: any }
 			local serialized = Serializer.serializeValue(val)
 			if serialized ~= nil then
 				result[canonicalName] = serialized
-			end
-		end
-	end
-
-	return result
-end
-
--- Extract properties, attributes, and tags from a Roblox Instance.
-function Serializer.serializeInstance(inst: Instance, changedProperties: { [string]: any }?): { [string]: any }
-	local result = {
-		name = inst.Name,
-		className = inst.ClassName,
-		properties = Serializer.serializeAllProperties(inst),
-		attributes = {},
-		tags = CollectionService:GetTags(inst),
-	}
-
-	local rawAttrs = inst:GetAttributes()
-	for k, v in pairs(rawAttrs) do
-		result.attributes[k] = Serializer.serializeAttribute(v)
-	end
-
-	if changedProperties then
-		for propName, propValue in pairs(changedProperties) do
-			if propName ~= "Parent" and propName ~= "Name" and propName ~= "ClassName" then
-				result.properties[propName] = Serializer.serializeValue(propValue)
 			end
 		end
 	end

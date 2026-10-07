@@ -16,8 +16,14 @@ pub struct CoreWatcher {
 }
 
 impl CoreWatcher {
+    /// Watch a set of `(path, mode)` pairs.
+    ///
+    /// Overlapping recursive watches (for example `src` nested inside the
+    /// project root) make the backend emit the same event twice. Callers should
+    /// watch the sync directory recursively and any extra root (such as the
+    /// project root holding `rovue.yaml`) non-recursively.
     pub fn start_watching(
-        watch_paths: &[PathBuf],
+        watch_paths: &[(PathBuf, RecursiveMode)],
         sender: tokio_mpsc::UnboundedSender<FileChangeEvent>,
     ) -> Result<Self> {
         let (tx, rx) = channel();
@@ -25,11 +31,11 @@ impl CoreWatcher {
         let mut watcher = RecommendedWatcher::new(tx, Config::default())
             .map_err(|e| RovueError::Generic(e.to_string()))?;
 
-        for path in watch_paths {
+        for (path, mode) in watch_paths {
             if path.exists() {
                 let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
                 watcher
-                    .watch(&canonical, RecursiveMode::Recursive)
+                    .watch(&canonical, *mode)
                     .map_err(|e| RovueError::Generic(e.to_string()))?;
             }
         }

@@ -1,9 +1,0 @@
-ClassName: TextButton
-Properties:
-  Size: 0, 160, 1, 0
-  BackgroundColor3: "#0078D4"
-  Text: "Keep Disk Version"
-  TextColor3: "#FFFFFF"
-  Font: SourceSansBold
-  TextSize: 14
-  BorderSizePixel: 0

@@ -1,7 +1,11 @@
 --!strict
 --[[
 	Network
-	Full WebSocket Native Client for Rovue Studio Plugin using Packages.Signal and Trove
+	WebSocket client for the Rovue server, built on the Studio WebStream API.
+
+	The URL is not baked in: `SetUrl` retargets an idle or live client, which is
+	what the settings panel drives. Connection state is observable through
+	`OnStateChanged` so the UI can stay truthful without polling.
 --]]
 
 local HttpService = game:GetService("HttpService")
@@ -11,15 +15,25 @@ local Trove = require(Packages.Trove)
 
 local Network = {}
 Network.__index = Network
+
 Network.PROTOCOL_VERSION = 1
+Network.DEFAULT_URL = "ws://127.0.0.1:7683"
+
+local RETRY_DELAY_SECONDS = 3
+local HELLO_FALLBACK_SECONDS = 0.5
 
 export type NetworkClient = {
 	url: string,
 	connected: boolean,
+	state: string,
 	verbose: boolean,
 	OnMessage: any,
+	OnStateChanged: any,
 	Connect: (self: any) -> (),
 	Disconnect: (self: any) -> (),
+	Reconnect: (self: any) -> (),
+	SetUrl: (self: any, url: string) -> (),
+	IsConnected: (self: any) -> boolean,
 	SetVerbose: (self: any, verbose: boolean) -> (),
 	IsVerbose: (self: any) -> boolean,
 	Log: (self: any, ...any) -> (),
@@ -29,15 +43,50 @@ export type NetworkClient = {
 
 function Network.new(url: string?): NetworkClient
 	local self = setmetatable({}, Network)
-	self.url = url or "ws://127.0.0.1:7683"
+	self.url = url or Network.DEFAULT_URL
 	self.connected = false
+	self.state = "idle"
 	self.verbose = false
 	self._connecting = false
-	self.OnMessage = Signal()
-	self.webSocket = nil
 	self._isActive = false
+	self._reconnectImmediately = false
+	self._helloSent = false
+	self.OnMessage = Signal()
+	self.OnStateChanged = Signal()
+	self.webSocket = nil
 	self._trove = Trove.new()
 	return (self :: any) :: NetworkClient
+end
+
+local function setState(self: any, state: string)
+	if self.state == state then
+		return
+	end
+	self.state = state
+	self.connected = state == "connected"
+	self.OnStateChanged:Fire(state, self.url)
+end
+
+local function sendHello(self: any)
+	if self._helloSent or not self.webSocket then
+		return
+	end
+	self._helloSent = true
+	self:Send("CLIENT_HELLO", {
+		placeId = game.PlaceId,
+		jobId = game.JobId,
+	})
+end
+
+local function closeSocket(self: any)
+	local socket = self.webSocket
+	self.webSocket = nil
+	self._helloSent = false
+	if socket then
+		pcall(function()
+			socket:Close()
+		end)
+	end
 end
 
 function Network:Connect()
@@ -45,20 +94,53 @@ function Network:Connect()
 		return
 	end
 	self._isActive = true
+	self:Log("[Rovue Plugin] Connecting to " .. self.url .. " ...")
 	task.spawn(function()
 		self:_connectLoop()
 	end)
 end
 
+--[[
+	Drops the current socket and retries right away instead of waiting for the
+	next retry tick. Used by the settings panel after the address changes.
+]]
+function Network:Reconnect()
+	if not self._isActive then
+		return
+	end
+	self._reconnectImmediately = true
+	self._connecting = false
+	setState(self, "disconnected")
+	closeSocket(self)
+	self._trove:Clean()
+end
+
+function Network:SetUrl(url: string)
+	if url == "" or url == self.url then
+		return
+	end
+	self.url = url
+	if self._isActive then
+		self:Log("[Rovue Plugin] Server address changed, reconnecting to " .. url)
+		self:Reconnect()
+	end
+end
+
+function Network:IsConnected(): boolean
+	return self.connected
+end
+
 function Network:_connectLoop()
-	local retryDelay = 3
 	while self._isActive do
 		if not self.connected and not self._connecting then
 			self._connecting = true
+			self._reconnectImmediately = false
 			-- Verbosity is granted by each server handshake; never carry it
 			-- across a reconnect before the new server has authorized it.
 			self.verbose = false
 			self._trove:Clean()
+			closeSocket(self)
+			setState(self, "connecting")
 
 			local success, client = pcall(function()
 				return (HttpService :: any):CreateWebStreamClient(Enum.WebStreamClientType.WebSocket, {
@@ -73,13 +155,10 @@ function Network:_connectLoop()
 					if (client :: any).Opened then
 						self._trove:Connect((client :: any).Opened, function()
 							if not self.connected then
-								self.connected = true
 								self._connecting = false
+								setState(self, "connected")
 								self:Log("[Rovue Plugin] Connected to Rovue server!")
-								self:Send("CLIENT_HELLO", {
-									placeId = game.PlaceId,
-									jobId = game.JobId,
-								})
+								sendHello(self)
 							end
 						end)
 					end
@@ -87,8 +166,9 @@ function Network:_connectLoop()
 
 				self._trove:Connect(client.MessageReceived, function(rawMsg)
 					if not self.connected then
-						self.connected = true
+						self._helloSent = false
 						self._connecting = false
+						setState(self, "connected")
 						self:Log("[Rovue Plugin] Connected to Rovue server!")
 					end
 
@@ -120,44 +200,39 @@ function Network:_connectLoop()
 						if self.connected then
 							self:Warn("[Rovue Plugin] WebSocket Connection Closed.")
 						end
-						self.connected = false
 						self._connecting = false
 						self.webSocket = nil
+						self._helloSent = false
+						setState(self, "disconnected")
 					end)
 				end)
 
-				task.spawn(function()
-					task.wait(0.2)
-					if self.webSocket == client and not self.connected then
-						self:Send("CLIENT_HELLO", {
-							placeId = game.PlaceId,
-							jobId = game.JobId,
-						})
+				-- Some Studio builds do not fire `Opened` reliably; make sure the
+				-- server still learns who we are.
+				task.delay(HELLO_FALLBACK_SECONDS, function()
+					if self._isActive and self.webSocket == client and not self._helloSent then
+						sendHello(self)
 					end
 				end)
 			else
 				self._connecting = false
-				self:Log("[Rovue Plugin] Server offline at " .. self.url .. " (Retrying in 3s...)")
+				setState(self, "disconnected")
+				self:Log("[Rovue Plugin] Server offline at " .. self.url .. " (Retrying...)")
 			end
 		end
-		task.wait(retryDelay)
+
+		local delay = if self._reconnectImmediately then 0.05 else RETRY_DELAY_SECONDS
+		task.wait(delay)
 	end
 end
 
 function Network:Disconnect()
 	self._isActive = false
-	self.connected = false
 	self._connecting = false
+	self._helloSent = false
+	closeSocket(self)
 	self._trove:Clean()
-	if self.webSocket then
-		pcall(function()
-			local ws = self.webSocket :: any
-			if ws then
-				ws:Close()
-			end
-		end)
-		self.webSocket = nil
-	end
+	setState(self, "idle")
 	self:Log("[Rovue Plugin] WebSocket Disconnected.")
 end
 

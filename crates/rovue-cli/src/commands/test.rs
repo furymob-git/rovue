@@ -277,7 +277,7 @@ pub async fn execute(
     let suites = parse_suites(&suite_names)?;
     let cwd = std::env::current_dir()?;
     let config = RovueConfig::load_from_dir(&cwd)
-        .unwrap_or_else(|_| RovueConfig::default_project("RovueE2E"));
+        .unwrap_or_else(|_| RovueConfig::default_project(Some("RovueE2E")));
     if matches!(config.sync_mode, SyncMode::ToDisk | SyncMode::Manual) {
         bail!("E2E sync tests require bidirectional or toStudio sync mode");
     }

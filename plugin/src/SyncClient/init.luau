@@ -48,6 +48,7 @@ SyncClient.LastIncomingApply = {} :: { [string]: number }
 SyncClient.ActiveIncomingTx = {} :: { [string]: boolean }
 SyncClient.PendingTx = {} :: { [string]: boolean }
 SyncClient.PendingReferences = {} :: { any }
+SyncClient.ObjectValues = {} :: { [Instance]: boolean }
 SyncClient.InstanceTroves = {} :: { [Instance]: any }
 SyncClient.CachedPaths = {} :: { [Instance]: string }
 SyncClient.LastSyncedSource = {} :: { [string]: string }
@@ -162,8 +163,8 @@ function SyncClient.incomingMatchesExpected(payload: any): boolean
 	if not instance then return true end
 	local key = SyncClient.instanceKey(instance)
 	local expectedProperties = SyncClient.ExpectedProperties[key] or {}
-	local properties = data.Properties or data.properties or {}
-	local propertyTypes = data.PropertyTypes or data.propertyTypes or {}
+	local properties = data.Properties or {}
+	local propertyTypes = data.PropertyTypes or {}
 	for property, value in pairs(properties) do
 		local canonical = SyncClient.canonicalPropertyName(instance, property)
 		local expected = expectedProperties[canonical]
@@ -178,7 +179,7 @@ function SyncClient.incomingMatchesExpected(payload: any): boolean
 		end
 	end
 	local expectedAttributes = SyncClient.ExpectedAttributes[key] or {}
-	for attribute, value in pairs(data.Attributes or data.attributes or {}) do
+	for attribute, value in pairs(data.Attributes or {}) do
 		local expected = expectedAttributes[attribute]
 		if not expected or fingerprint(value) ~= expected.fingerprint then
 			return false
@@ -190,9 +191,9 @@ function SyncClient.incomingMatchesExpected(payload: any): boolean
 			return false
 		end
 	end
-	if data.Tags ~= nil or data.tags ~= nil then
+	if data.Tags ~= nil then
 		local expectedTags = SyncClient.ExpectedTags[key]
-		if not expectedTags or tagsFingerprint(data.Tags or data.tags or {}) ~= expectedTags.fingerprint then
+		if not expectedTags or tagsFingerprint(data.Tags or {}) ~= expectedTags.fingerprint then
 			return false
 		end
 	end
@@ -399,6 +400,7 @@ function SyncClient.setupListeners()
 	table.clear(SyncClient.CachedPaths)
 	table.clear(SyncClient.Buffer)
 	table.clear(SyncClient.PendingReferences)
+	table.clear(SyncClient.ObjectValues)
 	SyncClient.IsActive = true
 
 	SyncClient.setupTagListeners()
@@ -468,6 +470,9 @@ function SyncClient.bindInstance(inst: Instance)
 	local instTrove = SyncClient._listenersTrove:Extend()
 	SyncClient.InstanceTroves[inst] = instTrove
 	SyncClient.CachedPaths[inst] = inst:GetFullName()
+	if inst:IsA("ObjectValue") then
+		SyncClient.ObjectValues[inst] = true
+	end
 
 	local lastTagSet = {}
 	for _, tag in ipairs(CollectionService:GetTags(inst)) do
@@ -563,6 +568,7 @@ function SyncClient.unbindInstance(inst: Instance)
 	if trove then
 		SyncClient.InstanceTroves[inst] = nil
 		SyncClient.CachedPaths[inst] = nil
+		SyncClient.ObjectValues[inst] = nil
 		trove:Clean()
 	end
 end
@@ -840,23 +846,19 @@ function SyncClient.queueInstanceChange(inst: Instance, detail: string?)
 end
 
 function SyncClient.clearReferencesToInstance(target: Instance, suppressSync: boolean)
-	local seen = {}
-	for _, container in ipairs(SyncClient.getStudioContainers()) do
-		for _, candidate in ipairs(container:GetDescendants()) do
-			if not seen[candidate] then
-				seen[candidate] = true
-				local candidateValue = candidate :: any
-				if candidate:IsA("ObjectValue") and candidateValue.Value == target then
-					if suppressSync then
-						SyncClient.beginIncomingApply(candidate)
-						candidateValue.Value = nil
-						SyncClient.rememberExpectedProperty(candidate, "Value")
-						SyncClient.endIncomingApply(candidate)
-					else
-						candidateValue.Value = nil
-						SyncClient.queuePropertyChange(candidate, "Value")
-					end
-				end
+	-- Iterate the tracked ObjectValue index instead of every descendant of every
+	-- container. Removing a large subtree is otherwise quadratic.
+	for candidate in pairs(SyncClient.ObjectValues) do
+		local candidateValue = candidate :: any
+		if candidate.Parent and candidateValue.Value == target then
+			if suppressSync then
+				SyncClient.beginIncomingApply(candidate)
+				candidateValue.Value = nil
+				SyncClient.rememberExpectedProperty(candidate, "Value")
+				SyncClient.endIncomingApply(candidate)
+			else
+				candidateValue.Value = nil
+				SyncClient.queuePropertyChange(candidate, "Value")
 			end
 		end
 	end
@@ -1023,10 +1025,10 @@ function SyncClient.handleIncomingPayload(payload: any)
 	elseif action == "CREATE_INSTANCE" or action == "UPDATE_PROPERTY" then
 		local pathStr = data.path
 		local className = data.ClassName or "Folder"
-		local properties = data.Properties or data.properties or {}
-		local propertyTypes = data.PropertyTypes or data.propertyTypes or {}
-		local attributes = data.Attributes or data.attributes or {}
-		local tags = data.Tags or data.tags or {}
+		local properties = data.Properties or {}
+		local propertyTypes = data.PropertyTypes or {}
+		local attributes = data.Attributes or {}
+		local tags = data.Tags or {}
 
 		local instance = SyncClient.getOrCreatePath(pathStr, className)
 		if instance then
@@ -1066,14 +1068,12 @@ function SyncClient.handleIncomingPayload(payload: any)
 					SyncClient.rememberExpectedAttribute(instance, ak)
 				end)
 			end
-			if data.AttributesComplete == true then
-				for existingName, _ in pairs(instance:GetAttributes()) do
-					if attributes[existingName] == nil then
-						pcall(function()
-							instance:SetAttribute(existingName, nil)
-							SyncClient.rememberExpectedAttribute(instance, existingName)
-						end)
-					end
+			for existingName, _ in pairs(instance:GetAttributes()) do
+				if attributes[existingName] == nil then
+					pcall(function()
+						instance:SetAttribute(existingName, nil)
+						SyncClient.rememberExpectedAttribute(instance, existingName)
+					end)
 				end
 			end
 
@@ -1082,7 +1082,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 				desiredTags[tag] = true
 			end
 			for _, currentTag in ipairs(CollectionService:GetTags(instance)) do
-				if data.TagsComplete == true and not desiredTags[currentTag] then
+				if not desiredTags[currentTag] then
 					pcall(function()
 						CollectionService:RemoveTag(instance, currentTag)
 					end)
@@ -1093,9 +1093,7 @@ function SyncClient.handleIncomingPayload(payload: any)
 					CollectionService:AddTag(instance, tag)
 				end)
 			end
-			if data.TagsComplete == true or #tags > 0 then
-				SyncClient.rememberExpectedTags(instance)
-			end
+			SyncClient.rememberExpectedTags(instance)
 
 			SyncClient.endIncomingApply(instance)
 			SyncClient.retryPendingReferences()
@@ -1212,6 +1210,7 @@ function SyncClient.stop()
 	table.clear(SyncClient.CachedPaths)
 	table.clear(SyncClient.Buffer)
 	table.clear(SyncClient.PendingReferences)
+	table.clear(SyncClient.ObjectValues)
 	SyncClient.log("[Rovue SyncClient] Tracking stopped and listeners cleaned.")
 end
 
@@ -1245,6 +1244,38 @@ function SyncClient.resolvePath(pathStr: string): Instance?
 	return current
 end
 
+--[[
+	Creates one child instance, or returns nil when Roblox refuses the class.
+
+	Services (`Workspace`, `Players`, `Lighting`, ...), `Terrain` and
+	`StarterPlayerScripts` are not creatable: `Instance.new` throws for them, so
+	an unguarded call spams the output once per path segment. Returning nil lets
+	the caller skip the payload and report the path once instead.
+]]
+function SyncClient.createChild(parent: Instance, className: string, name: string, pathStr: string): Instance?
+	local ok, created = pcall(Instance.new, className)
+	if not ok or not created then
+		local message = string.format(
+			"[Rovue SyncClient] Cannot create a %s named '%s' at '%s'. Is that path inside the project's sync rules?",
+			className,
+			name,
+			pathStr
+		)
+		warn(message)
+		local network = SyncClient.Network
+		if network and network.Warn then
+			pcall(function()
+				network:Warn(message)
+			end)
+		end
+		return nil
+	end
+
+	created.Name = name
+	created.Parent = parent
+	return created
+end
+
 function SyncClient.getOrCreatePath(pathStr: string, className: string): Instance?
 	if not pathStr or pathStr == "" then
 		return nil
@@ -1264,14 +1295,12 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 			end)
 		end
 		if not child then
-			if i == #parts then
-				child = Instance.new(className)
-				child.Name = part
-				child.Parent = current
-			else
-				child = Instance.new("Folder")
-				child.Name = part
-				child.Parent = current
+			local wanted = if i == #parts then className else "Folder"
+			child = SyncClient.createChild(current, wanted, part, pathStr)
+			if not child then
+				-- The rest of this path would live under an instance that cannot
+				-- exist, so drop the whole payload instead of retrying it.
+				return nil
 			end
 		end
 		current = child
@@ -1282,7 +1311,7 @@ end
 
 function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): { any }
 	local snapshot = {}
-	local targetServices = {}
+	local scopes: { Instance } = {}
 	local shouldSyncRoots = if syncRoots ~= nil then syncRoots else SyncClient.SyncRoots
 
 	if syncRules and #syncRules > 0 then
@@ -1292,14 +1321,31 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 			clean = string.gsub(clean, "^DataModel%.", "")
 			clean = string.gsub(clean, "^game/", "")
 			clean = string.gsub(clean, "^DataModel/", "")
-			local topService = string.match(clean, "^([^/%.]+)") or clean
-			if topService ~= "" then
-				targetServices[topService] = true
+			clean = string.gsub(clean, "^/+", "")
+			clean = string.gsub(clean, "/+$", "")
+
+			-- Walk the rule's own target rather than the service that contains it:
+			-- a project scoped to `game.Workspace.Rovue` must not pull all of
+			-- `Workspace` (Terrain, Camera, every map part) onto disk. A target
+			-- that does not exist yet contributes nothing, which is exactly what
+			-- tells the diff that Studio still has to create it.
+			if clean == "" or clean == "game" or clean == "DataModel" then
+				table.insert(scopes, game)
+			else
+				local scope = SyncClient.resolvePath(clean)
+				if scope then
+					table.insert(scopes, scope)
+				end
 			end
 		end
 	else
 		for _, serviceName in ipairs(DEFAULT_SERVICES) do
-			targetServices[serviceName] = true
+			local ok, service = pcall(function()
+				return game:GetService(serviceName)
+			end)
+			if ok and service then
+				table.insert(scopes, service)
+			end
 		end
 	end
 
@@ -1360,17 +1406,27 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 		end
 	end
 
-	for serviceName, _ in pairs(targetServices) do
-		local ok, service = pcall(function()
-			return game:GetService(serviceName)
-		end)
-		if ok and service then
-			if shouldSyncRoots ~= false then
-				processInstance(service)
-			else
-				for _, child in ipairs(service:GetChildren()) do
+	-- Overlapping rules (`src` plus a nested `src/ui`) must not send the same
+	-- instance twice, so a scope nested inside an already walked one is skipped.
+	local walkedScopes: { Instance } = {}
+	for _, scope in ipairs(scopes) do
+		local covered = false
+		for _, walked in ipairs(walkedScopes) do
+			if scope == walked or scope:IsDescendantOf(walked) then
+				covered = true
+				break
+			end
+		end
+		if not covered then
+			table.insert(walkedScopes, scope)
+			if scope == game or shouldSyncRoots == false then
+				-- `game` is not a syncable instance, and `syncRoots: false`
+				-- mirrors only the contents of each scope.
+				for _, child in ipairs(scope:GetChildren()) do
 					processInstance(child)
 				end
+			else
+				processInstance(scope)
 			end
 		end
 	end

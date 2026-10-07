@@ -37,6 +37,7 @@ export interface RovueNode {
   uri: string;
   parent?: RovueNode;
   readonly isRoot?: boolean;
+  readonly isProjectRoot?: boolean;
   readonly hidden?: boolean;
   readonly hasInitScript?: boolean;
   name: string;

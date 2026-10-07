@@ -5,22 +5,28 @@ use rovue_core::server::RovueServer;
 use serde_json::json;
 use std::path::PathBuf;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn execute(
     port: u16,
     address: String,
-    watch_dir: PathBuf,
+    watch_dir: Option<PathBuf>,
     mode_override: Option<SyncMode>,
     no_sourcemap: bool,
+    no_reconcile: bool,
     verbose: bool,
     json_mode: bool,
 ) -> Result<()> {
     let current_dir = std::env::current_dir()?;
     let mut config = RovueConfig::load_from_dir(&current_dir)
-        .unwrap_or_else(|_| RovueConfig::default_project("RovueProject"));
+        .unwrap_or_else(|_| RovueConfig::default_project(None));
 
     if let Some(mode) = mode_override {
         config.sync_mode = mode;
     }
+
+    // An explicit `--watch-dir` wins; otherwise follow the project's `root`
+    // (defaulting to `src`) so custom layouts sync the right directory.
+    let watch_dir = watch_dir.unwrap_or_else(|| config.root.clone());
 
     let active_mode = config.sync_mode;
 
@@ -54,6 +60,7 @@ pub async fn execute(
         mode_override,
         !no_sourcemap,
         verbose,
+        !no_reconcile,
     );
 
     server.run().await?;

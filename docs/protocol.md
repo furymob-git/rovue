@@ -14,7 +14,20 @@ Every sync message uses the following JSON envelope:
 }
 ```
 
-`protocolVersion` is optional when reading messages so older plugin messages remain valid. New server messages advertise the current version. The protocol version is centralized in the Rust core and the plugin network client.
+`protocolVersion` is required on every message. The version is centralized in the Rust core and the plugin network client and is enforced in both directions: the server drops payloads that advertise an incompatible version, and the plugin aborts the session when the server handshake advertises one it does not speak. There is no leniency for missing or older versions.
+
+## Handshake fields
+
+`SYNC_HANDSHAKE.data` carries the resolved project configuration:
+
+- `protocolVersion` — the server's protocol version;
+- `name`, `version`, `placeId` — project identity (a non-zero `placeId` must match the open place);
+- `syncMode` — `bidirectional`, `toStudio`, `toDisk`, or `manual`;
+- `priority` — `ask`, `disk`, or `studio`;
+- `reconcile` — whether Studio should collect an initial snapshot and open the reconciliation
+  widget. It is `true` only for `bidirectional` projects with `priority: ask`; forced
+  `push`/`pull` runs and automatic conflict policies set it to `false`;
+- `syncRoots`, `sync`, and `reflectionProperties` — sync scope and the reflected property map.
 
 ## Current actions
 
@@ -36,13 +49,14 @@ Every sync message uses the following JSON envelope:
 
 Unknown actions must be rejected or reported instead of being silently interpreted as a different action.
 
-## Compatibility rules
+## Protocol rules
 
-1. New envelope fields must be optional when reading.
+1. Every envelope must carry the current `protocolVersion`; a payload with a missing or different version is rejected before it can touch synchronized state.
 2. Existing action names and payload keys must not be renamed without a protocol version change.
-3. `transactionId` identifies one logical change and must be preserved in acknowledgements.
-4. Path mapping belongs to the configuration/path-mapping layer, not to individual plugin features.
-5. Conflict resolution and acknowledgement semantics are still being hardened; the current version is a compatibility baseline, not a claim of complete distributed transaction semantics.
+3. Envelope fields that both peers exchange are mandatory; they are not made optional "just in case".
+4. `transactionId` identifies one logical change and must be preserved in acknowledgements.
+5. Path mapping belongs to the configuration/path-mapping layer, not to individual plugin features.
+6. Conflict resolution and acknowledgement semantics are still being hardened; the current version is a compatibility baseline, not a claim of complete distributed transaction semantics.
 
 ## Studio test runner
 

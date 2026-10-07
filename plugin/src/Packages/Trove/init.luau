@@ -30,7 +30,7 @@ type TroveInternal = Trove & {
 }
 
 export type Trackable =
-	| Instance
+	Instance
 	| RBXScriptConnection
 	| ConnectionLike
 	| ConnectionLikeMetatable

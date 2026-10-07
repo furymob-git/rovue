@@ -44,6 +44,17 @@ export function parseRoot(text: string): string {
   return val || 'src';
 }
 
+/**
+ * The project name, but only when `rovue.yaml` declares one at the top level.
+ * `rovue init` leaves it out on purpose so the folder name is the fallback.
+ */
+export function parseName(text: string): string | undefined {
+  const match = text.match(/^name:\s*(.*?)\s*$/m);
+  if (!match) return undefined;
+  const val = unquote(match[1]);
+  return val || undefined;
+}
+
 export function parsePort(text: string): number | undefined {
   const match = text.match(/^\s*port:\s*(\d+)\s*$/m);
   if (!match) return undefined;

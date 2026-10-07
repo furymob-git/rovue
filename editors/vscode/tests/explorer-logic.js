@@ -9,6 +9,11 @@ assert.deepEqual(logic.resolveSyncRoots('C:/project', rules), [path.resolve('C:/
 assert.equal(logic.parsePort('name: Rovue\nport: 8080\n'), 8080);
 assert.equal(logic.parsePort('name: Rovue\nport: 7683\n'), 7683);
 assert.equal(logic.parsePort('name: Rovue\n'), undefined);
+assert.equal(logic.parseName('name: Rovue\nsync:\n  - src: src\n    target: game.Workspace\n'), 'Rovue');
+assert.equal(logic.parseName('name: "My Game"\n'), 'My Game');
+assert.equal(logic.parseName('root: src\n'), undefined);
+// A sync rule's `name:` is nested, so it must not become the project name.
+assert.equal(logic.parseName('root: src\nsync:\n  - name: Workspace\n    src: src\n    target: game.Workspace\n'), undefined);
 assert.equal(logic.parsePort('name: Rovue\nport: -1\n'), undefined);
 assert.equal(logic.parsePort('name: Rovue\nport: 99999\n'), undefined);
 

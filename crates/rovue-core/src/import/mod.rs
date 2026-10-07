@@ -157,11 +157,14 @@ pub fn import_rojo(options: &RojoImportOptions) -> Result<ImportReport> {
     }
 
     let config = RovueConfig {
+        // The Rojo project's own name, when it has one; otherwise the imported
+        // project is named after its folder like any other Rovue project.
         name: project
             .get("name")
             .and_then(JsonValue::as_str)
-            .unwrap_or("RovueProject")
-            .to_string(),
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string),
         version: "0.1.0".to_string(),
         root: PathBuf::from("."),
         port: 7683,

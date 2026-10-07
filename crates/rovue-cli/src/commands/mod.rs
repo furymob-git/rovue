@@ -12,6 +12,7 @@ pub mod push;
 pub mod reset;
 pub mod rm;
 pub mod serve;
+pub mod session;
 pub mod set;
 pub mod sourcemap;
 pub mod sync;

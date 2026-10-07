@@ -61,12 +61,12 @@ impl MetaFile {
             for (k, v) in map {
                 let key_str = k.as_str().unwrap_or_default();
                 match key_str {
-                    "ClassName" | "className" => {
+                    "ClassName" => {
                         if let Some(s) = v.as_str() {
                             class_name = s.to_string();
                         }
                     }
-                    "Properties" | "properties" => {
+                    "Properties" => {
                         if let serde_yaml::Value::Mapping(p_map) = v {
                             for (pk, pv) in p_map {
                                 if let Some(pk_str) = pk.as_str() {
@@ -75,7 +75,7 @@ impl MetaFile {
                             }
                         }
                     }
-                    "Attributes" | "attributes" => {
+                    "Attributes" => {
                         if let serde_yaml::Value::Mapping(a_map) = v {
                             let mut attr_map = BTreeMap::new();
                             for (ak, av) in a_map {
@@ -86,7 +86,7 @@ impl MetaFile {
                             attributes = Some(attr_map);
                         }
                     }
-                    "Tags" | "tags" => {
+                    "Tags" => {
                         if let serde_yaml::Value::Sequence(seq) = v {
                             let tag_list = seq
                                 .into_iter()

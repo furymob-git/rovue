@@ -584,7 +584,7 @@ impl ReflectionEngine {
             return result;
         };
 
-        for (class_name, _) in &db.classes {
+        for class_name in db.classes.keys() {
             let mut props = Vec::new();
             let mut current_class = Some(*class_name);
             while let Some(current) = current_class {
@@ -596,7 +596,7 @@ impl ReflectionEngine {
                         {
                             continue;
                         }
-                        let prop_str: &str = prop_name.as_ref();
+                        let prop_str: &str = prop_name;
                         if FILTERED_PROPERTIES.contains(&prop_str) {
                             continue;
                         }

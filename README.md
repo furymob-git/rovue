@@ -55,15 +55,22 @@ Build the plugin from `plugin/src`, then import the generated `.rbxm` file into 
 rovue build --path plugin/src --output build/rovue-roblox-plugin.rbxm --target model
 ```
 
-The plugin connects to `ws://127.0.0.1:7683` by default. Rovue and the plugin are silent by default; add `--verbose` to `rovue serve` (or `rovue test`) when you need diagnostic logs. This only controls Rovue/plugin diagnostics, not `print` calls made by your own Roblox scripts.
+The plugin connects to `ws://127.0.0.1:7683` by default and can be pointed anywhere: the **Rovue** panel has a server address field that accepts `host`, `host:port` or a full `ws://host:port` URL, plus auto-connect and verbose-log toggles. Those preferences are persisted per user with `plugin:SetSetting`.
+
+The toolbar adds **Rovue Sync** (start/stop the session), **Panel**, **Push** and **Pull**. The panel follows the Studio theme (it reads `settings().Studio.Theme`, so it matches light/dark and custom themes) and shows the connection state, the project advertised by the server, one-click sync actions and the activity log. The reconciliation window lists differences with a virtualized list, so projects with thousands of differing instances open instantly; diffs can be filtered by kind and searched by path.
+
+Rovue and the plugin are silent by default; add `--verbose` to `rovue serve` (or `rovue test`) when you need diagnostic logs. This only controls Rovue/plugin diagnostics, not `print` calls made by your own Roblox scripts.
 
 ### 3. Create and serve a project
 
 ```bash
-rovue init MyGame
+rovue init            # rovue.yaml in the current directory
+rovue init MyGame     # creates ./MyGame with `name: MyGame` in rovue.yaml
 cd MyGame
 rovue serve --verbose
 ```
+
+`rovue init` without an argument does not ask for a name and creates no folder: it writes `rovue.yaml` where you ran it and leaves `name:` out, so the project is known by the folder holding the config. Pass a directory to create it and record its name explicitly. Use `--force` to overwrite an existing `rovue.yaml`.
 
 Then enable the Rovue plugin in Studio and click **Toggle Sync**.
 
@@ -142,6 +149,12 @@ sync:
 Supported sync modes are `bidirectional`, `toStudio`, `toDisk`, and `manual`.
 Rules are evaluated in order and can route source folders to Roblox dot paths.
 
+`priority` controls conflict handling when Studio connects: `ask` (the default) opens the
+reconciliation widget, `disk` overwrites Studio with the filesystem, and `studio` overwrites
+the filesystem with Studio. Forced `push`/`pull`/`sync` runs never reconcile; they always
+apply the requested direction. `serve` watches `--watch-dir`, falling back to the project's
+`root` (default `src`).
+
 ### `meta.yaml`
 
 ```yaml
@@ -171,7 +184,7 @@ Run `rovue --help` or `rovue <command> --help` for the complete interface.
 
 | Command | What it does |
 |---|---|
-| `init <name>` / `new <name>` | Initialize a project and its sync directory (`new` is a compatibility alias) |
+| `init <name>` | Initialize a project and its sync directory |
 | `import rojo` | Convert a Rojo project into a separate Rovue project |
 | `serve` | Start the WebSocket server and filesystem watcher |
 | `build` | Export a `.rbxl`, `.rbxlx`, `.rbxm`, or `.rbxmx` file |
@@ -205,6 +218,10 @@ rovue build --path src --output build/Shared.rbxmx --target model --xml
 ```
 
 Most commands also support the global `--json` option for machine-readable output.
+
+`push`, `pull`, and `sync` reuse a running `rovue serve` when one is available. Otherwise they
+start a temporary server, wait until the Studio plugin connects, apply the sync, and shut the
+server down again — no separate `serve` session is required.
 
 ### End-to-end test suites
 
@@ -292,14 +309,17 @@ A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset a
 - YAML metadata parsing and atomic writes.
 - Binary and XML place/model building.
 - Studio plugin with reconnect handling, buffering, serialization, UI, and cleanup.
+- VS Code extension with an explorer, property editor, git-style project discovery (nested
+  `rovue.yaml` folders are grouped as projects), and server lifecycle management.
 
 ### Still evolving
 
 - End-to-end WebSocket and Roblox Studio integration tests are available through `rovue test`.
 - The Studio test protocol covers sync directions, conflict handling, echo suppression, references, and cleanup.
-- A complete Luau minification pass behind `build --minify`.
-- VS Code extension implementation, currently a scaffold.
-- Conflict priority policy beyond handshake metadata and UI foundations.
+- `build --minify` and `sourcemap --non-strict` are not implemented yet and fail fast instead
+  of silently reporting success.
+- Conflict priority is applied on connect (`priority: ask|disk|studio`); deeper per-instance
+  policies are still being designed.
 
 ## <img src="assets/icons/handshake.svg" width="28" height="28" align="top" /> Contributing
 

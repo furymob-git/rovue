@@ -13,10 +13,14 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
   private propertyUpdateQueue: Promise<void> = Promise.resolve();
 
   public constructor(
-    private readonly cli: RovueCli,
+    private readonly cliFor: (cwd: string) => RovueCli,
     private readonly explorer: RovueExplorer,
     private readonly extensionUri?: vscode.Uri
   ) {}
+
+  private cliForNode(node: RovueNode): RovueCli {
+    return this.cliFor(this.explorer.projectRootFor(node));
+  }
 
   public resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -81,7 +85,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     this.propertyUpdateQueue = this.propertyUpdateQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.cli.runJson(['set', this.explorer.fsPath(node), '-a', name, value]);
+        await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), '-a', name, value]);
         if (this.node === node) await this.render();
       })
       .catch((error) => {
@@ -94,7 +98,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     this.propertyUpdateQueue = this.propertyUpdateQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.cli.runJson(['reset', this.explorer.fsPath(node), '-a', name]);
+        await this.cliForNode(node).runJson(['reset', this.explorer.fsPath(node), '-a', name]);
         if (this.node === node) await this.render();
       })
       .catch((error) => {
@@ -140,7 +144,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     this.propertyUpdateQueue = this.propertyUpdateQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.cli.runJson(['set', this.explorer.fsPath(node), `--${key}`, value]);
+        await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), `--${key}`, value]);
         if (this.node === node) await this.render();
       })
       .catch((error) => {
@@ -158,8 +162,9 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
 
     try {
       const nodePath = this.explorer.fsPath(this.node);
-      const schema = await this.cli.runJson<SchemaResponse>(['get', nodePath, '--schema']);
-      const meta = await this.cli.runJson<MetaResponse>(['get', nodePath, '--all']);
+      const cli = this.cliForNode(this.node);
+      const schema = await cli.runJson<SchemaResponse>(['get', nodePath, '--schema']);
+      const meta = await cli.runJson<MetaResponse>(['get', nodePath, '--all']);
       const components = ['meta.yaml', 'init.luau']
         .filter((fileName) => fs.existsSync(path.join(nodePath, fileName)));
       await this.view.webview.postMessage({ type: 'data', node: toWebviewNode(this.node), schema, meta, components });

@@ -177,9 +177,8 @@ impl SyncEngine {
     }
 
     pub fn sanitize_path_segment(segment: &str) -> String {
-        let sanitized = segment
-            .replace(['<', '>', ':', '"', '|', '?', '*'], "_");
-        
+        let sanitized = segment.replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+
         let trimmed = sanitized.trim_end_matches([' ', '.']);
         if trimmed.is_empty() {
             "Unnamed".to_string()
@@ -187,9 +186,28 @@ impl SyncEngine {
             let upper = trimmed.to_ascii_uppercase();
             if matches!(
                 upper.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL"
-                    | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-                    | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
             ) {
                 format!("{}_", trimmed)
             } else {
@@ -201,11 +219,19 @@ impl SyncEngine {
     pub fn sanitize_relative_path(path: &Path) -> PathBuf {
         let mut result = PathBuf::new();
         for component in path.components() {
-            if let std::path::Component::Normal(os_str) = component {
-                let name = os_str.to_string_lossy();
-                result.push(Self::sanitize_path_segment(&name));
-            } else {
-                result.push(component);
+            match component {
+                std::path::Component::Normal(os_str) => {
+                    let name = os_str.to_string_lossy();
+                    result.push(Self::sanitize_path_segment(&name));
+                }
+                // Never allow a Roblox-provided path to escape the watch root
+                // through `..`, a drive prefix, or a rooted component.
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    continue;
+                }
+                std::path::Component::CurDir => {}
             }
         }
         result
@@ -394,8 +420,7 @@ impl SyncEngine {
     ) -> BTreeMap<String, String> {
         // The plugin needs declared types whenever Studio reports a nil/default
         // value (for example CustomPhysicalProperties) or a compatible Roblox
-        // representation (Font can otherwise look like EnumItem). Keep the
-        // historical helper name for protocol compatibility, but advertise all
+        // representation (Font can otherwise look like EnumItem). Advertise all
         // reflected property types rather than only Instance references.
         properties
             .keys()
@@ -507,9 +532,7 @@ impl SyncEngine {
                     "Properties": Self::map_instance_properties_to_roblox(&meta.properties, &meta.class_name, base_dir, config),
                     "PropertyTypes": Self::instance_property_types(&meta.properties, &meta.class_name),
                     "Attributes": meta.attributes.unwrap_or_default(),
-                    "AttributesComplete": true,
-                    "Tags": meta.tags.unwrap_or_default(),
-                    "TagsComplete": true
+                    "Tags": meta.tags.unwrap_or_default()
                 }),
             );
             return Ok(Some(payload));
@@ -533,21 +556,34 @@ impl SyncEngine {
             .and_then(|s| s.to_str())
             .unwrap_or_default();
 
-        if filename == "init.luau" {
+        // Removing the last pieces of an instance (its directory is gone) must
+        // remove the Studio instance deterministically, no matter which child
+        // file the platform reports first. Otherwise a deleted script folder
+        // can survive in Studio as an empty script.
+        if filename == "init.luau" || filename == "meta.yaml" {
             let parent = path.parent().unwrap_or_else(|| Path::new("."));
-            let roblox_path = Self::map_path_to_roblox(parent, base_dir, config);
-            let payload = SyncPayload::new(
-                SyncAction::UpdateScript,
-                json!({
-                    "path": roblox_path,
-                    "content": ""
-                }),
-            );
-            return Ok(Some(payload));
-        }
-
-        if filename == "meta.yaml" {
-            // Deleting meta.yaml alone does not remove directory instance
+            if !parent.exists() {
+                let roblox_path = Self::map_path_to_roblox(parent, base_dir, config);
+                let payload = SyncPayload::new(
+                    SyncAction::RemoveInstance,
+                    json!({
+                        "path": roblox_path
+                    }),
+                );
+                return Ok(Some(payload));
+            }
+            if filename == "init.luau" {
+                let roblox_path = Self::map_path_to_roblox(parent, base_dir, config);
+                let payload = SyncPayload::new(
+                    SyncAction::UpdateScript,
+                    json!({
+                        "path": roblox_path,
+                        "content": ""
+                    }),
+                );
+                return Ok(Some(payload));
+            }
+            // Deleting meta.yaml alone does not remove a directory instance.
             return Ok(None);
         }
 
@@ -562,7 +598,7 @@ impl SyncEngine {
     }
 
     pub fn process_file_change(&self, path: &Path) -> Result<Option<SyncPayload>> {
-        let dummy_config = RovueConfig::default_project("RovueProject");
+        let dummy_config = RovueConfig::default_project(None);
         let base_dir = path.ancestors().nth(2).unwrap_or(Path::new("."));
         self.process_file_change_with_config(path, base_dir, &dummy_config)
     }
@@ -574,8 +610,40 @@ mod tests {
     use crate::config::SyncRule;
 
     #[test]
+    fn sanitize_relative_path_rejects_parent_dir_escapes() {
+        assert_eq!(
+            SyncEngine::sanitize_relative_path(Path::new("../../etc/passwd")),
+            PathBuf::from("etc/passwd")
+        );
+        assert_eq!(
+            SyncEngine::sanitize_relative_path(Path::new("a/../../b")),
+            PathBuf::from("a/b")
+        );
+    }
+
+    #[test]
+    fn removing_files_from_a_deleted_instance_directory_emits_remove_instance() {
+        let temp = tempfile::tempdir().unwrap();
+        let watch_dir = temp.path().join("src");
+        let instance_dir = watch_dir.join("Thing");
+        fs::create_dir_all(&instance_dir).unwrap();
+        fs::write(instance_dir.join("init.luau"), "print(1)").unwrap();
+        fs::remove_dir_all(&instance_dir).unwrap();
+
+        let config = RovueConfig::default_project(Some("Removal"));
+        let engine = SyncEngine::new();
+        for file in ["init.luau", "meta.yaml"] {
+            let payload = engine
+                .process_file_remove_with_config(&instance_dir.join(file), &watch_dir, &config)
+                .unwrap()
+                .expect("a removed instance file should emit a payload");
+            assert_eq!(payload.action, SyncAction::RemoveInstance);
+        }
+    }
+
+    #[test]
     fn imported_root_rule_maps_paths_from_watch_directory() {
-        let mut config = RovueConfig::default_project("Imported");
+        let mut config = RovueConfig::default_project(Some("Imported"));
         config.sync = Some(vec![SyncRule {
             name: None,
             src: PathBuf::from("."),
@@ -618,7 +686,7 @@ mod tests {
 
     #[test]
     fn instance_reference_round_trips_between_workspace_and_roblox_paths() {
-        let mut config = RovueConfig::default_project("InstanceRefs");
+        let mut config = RovueConfig::default_project(Some("InstanceRefs"));
         config.sync = Some(vec![SyncRule {
             name: None,
             src: PathBuf::from("src/Shared"),
@@ -639,7 +707,7 @@ mod tests {
 
     #[test]
     fn default_root_instance_reference_round_trips() {
-        let config = RovueConfig::default_project("DefaultRefs");
+        let config = RovueConfig::default_project(Some("DefaultRefs"));
         assert_eq!(
             SyncEngine::instance_reference_to_roblox(
                 "src/Workspace/Target",
@@ -668,7 +736,7 @@ mod tests {
 
     #[test]
     fn multiple_sync_rules_keep_paths_isolated() {
-        let mut config = RovueConfig::default_project("MultipleRules");
+        let mut config = RovueConfig::default_project(Some("MultipleRules"));
         config.sync = Some(vec![
             SyncRule {
                 name: None,
@@ -698,7 +766,7 @@ mod tests {
 
     #[test]
     fn raw_studio_instance_reference_maps_back_to_workspace_path() {
-        let config = RovueConfig::default_project("RawRefs");
+        let config = RovueConfig::default_project(Some("RawRefs"));
         assert_eq!(
             SyncEngine::instance_reference_to_workspace(
                 "Workspace.Nodeal.Target",
@@ -711,7 +779,7 @@ mod tests {
 
     #[test]
     fn imported_root_rule_maps_studio_paths_back_to_disk() {
-        let mut config = RovueConfig::default_project("Imported");
+        let mut config = RovueConfig::default_project(Some("Imported"));
         config.sync = Some(vec![SyncRule {
             name: None,
             src: PathBuf::from("."),
@@ -727,7 +795,7 @@ mod tests {
             PathBuf::from("ReplicatedStorage/Shared")
         );
 
-        let default_config = RovueConfig::default_project("Default");
+        let default_config = RovueConfig::default_project(Some("Default"));
         assert_eq!(
             SyncEngine::map_roblox_to_disk(
                 "game/Workspace/Baseplate",

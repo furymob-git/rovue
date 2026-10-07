@@ -17,3 +17,7 @@ graphify-out
 
 scripts/
 *.vsix
+
+plugin/*.rbxm
+plugin/*.rbxl
+build/

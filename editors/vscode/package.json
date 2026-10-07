@@ -17,7 +17,8 @@
     "Visualization"
   ],
   "activationEvents": [
-    "workspaceContains:rovue.yaml"
+    "workspaceContains:rovue.yaml",
+    "workspaceContains:**/rovue.yaml"
   ],
   "main": "./dist/extension.js",
   "files": [

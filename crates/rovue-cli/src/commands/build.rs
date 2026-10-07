@@ -57,11 +57,11 @@ fn model_root_name(config: Option<&RovueConfig>, project_dir: &Path) -> Option<S
     }
 
     if rules.len() > 1 {
-        return Some(clean_project_name(Some(&config.name), project_dir));
+        return Some(clean_project_name(config.name.as_deref(), project_dir));
     }
 
     if rules.len() == 1 {
-        return Some(clean_project_name(Some(&config.name), project_dir));
+        return Some(clean_project_name(config.name.as_deref(), project_dir));
     }
 
     Some(clean_project_name(None, project_dir))
@@ -75,6 +75,10 @@ pub fn execute(
     minify: bool,
     json_mode: bool,
 ) -> Result<()> {
+    if minify {
+        bail!("--minify is not implemented yet; remove the flag to build without minification");
+    }
+
     let mut explicit_target_kind: Option<String> = None;
 
     if let Some(ref t_str) = target {
@@ -106,7 +110,7 @@ pub fn execute(
     let mut project_name: Option<String> = None;
 
     if let Some(ref cfg) = config_opt {
-        project_name = Some(clean_project_name(Some(&cfg.name), &project_dir));
+        project_name = Some(clean_project_name(cfg.name.as_deref(), &project_dir));
         for rule in cfg.effective_sync_rules() {
             let t = rule.target.trim();
             if t.starts_with("game.Workspace")
@@ -185,8 +189,7 @@ pub fn execute(
                 "status": "success",
                 "output": output_file.display().to_string(),
                 "target": if is_place { "place" } else { "model" },
-                "format": format_str,
-                "minified": minify
+                "format": format_str
             })
         );
     } else {
@@ -211,7 +214,7 @@ mod tests {
 
     #[test]
     fn model_root_uses_single_sync_display_name() {
-        let mut config = RovueConfig::default_project("Project");
+        let mut config = RovueConfig::default_project(Some("Project"));
         config.sync = Some(vec![SyncRule {
             name: Some("Nodeal".to_string()),
             src: PathBuf::from("src"),
@@ -226,7 +229,7 @@ mod tests {
 
     #[test]
     fn model_root_uses_project_name_for_multiple_syncs() {
-        let mut config = RovueConfig::default_project("Nodeal");
+        let mut config = RovueConfig::default_project(Some("Nodeal"));
         config.sync = Some(vec![
             SyncRule {
                 name: Some("Shared".to_string()),
@@ -248,7 +251,7 @@ mod tests {
 
     #[test]
     fn model_root_derives_single_sync_target_when_display_name_is_missing() {
-        let mut config = RovueConfig::default_project("Project");
+        let mut config = RovueConfig::default_project(Some("Project"));
         config.sync = Some(vec![SyncRule {
             name: None,
             src: PathBuf::from("src"),

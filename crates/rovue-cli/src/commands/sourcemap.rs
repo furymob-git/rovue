@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use colored::Colorize;
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use rovue_core::config::RovueConfig;
@@ -13,17 +13,27 @@ pub fn execute(
     path: Option<PathBuf>,
     watch: bool,
     pretty: bool,
-    _non_strict: bool,
+    non_strict: bool,
     json_mode: bool,
 ) -> Result<()> {
+    if non_strict {
+        bail!("--non-strict is not implemented yet; remove the flag to generate a sourcemap");
+    }
+
     let current_dir = std::env::current_dir()?;
     let root_src = path.unwrap_or_else(|| current_dir.join("src"));
 
-    let config = RovueConfig::load_from_dir(&current_dir)
+    let (config, project_dir) = match RovueConfig::load_from_dir(&current_dir)
         .or_else(|_| RovueConfig::load_from_dir(&root_src))
-        .unwrap_or_else(|_| RovueConfig::default_project("RovueProject"));
+    {
+        Ok(config) => (config, current_dir.clone()),
+        Err(_) => (RovueConfig::default_project(None), current_dir.clone()),
+    };
 
-    generate_and_write(&root_src, &output, &config.name, pretty, json_mode)?;
+    // A project with no `name:` is named after its folder.
+    let project_name = config.project_name(&project_dir);
+
+    generate_and_write(&root_src, &output, &project_name, pretty, json_mode)?;
 
     if watch {
         if !json_mode {
@@ -53,7 +63,7 @@ pub fn execute(
                     }
                     last_regen = Instant::now();
 
-                    match generate_and_write(&root_src, &output, &config.name, pretty, json_mode) {
+                    match generate_and_write(&root_src, &output, &project_name, pretty, json_mode) {
                         Ok(_) => {}
                         Err(e) => {
                             if !json_mode {

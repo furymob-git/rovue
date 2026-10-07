@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { RovueCli } from './cli';
-import { WorkspaceConfig } from './config';
+import { discoverRovueProjects, WorkspaceConfig } from './config';
 import { RovueExplorer } from './explorer';
 import { RovuePropertyEditor } from './propertyEditor';
 import { RovueNode } from './model';
@@ -26,18 +26,21 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerFileDecorationProvider(gitDecorations)
   );
 
-  const config = new WorkspaceConfig(workspace);
   registerStandaloneCommands(context);
   const activateProject = () => {
-    if (config.exists()) {
-      activateRovueProject(context, config);
-    } else {
+    // Discover projects anywhere in the workspace, not only at its root, so a
+    // folder that contains several Rovue projects still activates.
+    const projectDirs = discoverRovueProjects(workspace);
+    if (projectDirs.length === 0) {
+      deactivateProject();
       void vscode.commands.executeCommand('setContext', 'rovue.active', false);
+      return;
     }
+    activateRovueProject(context, projectDirs.map((dir) => new WorkspaceConfig(workspace, dir)));
   };
 
   activateProject();
-  const configWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(workspace, 'rovue.yaml'));
+  const configWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(workspace, '**/rovue.yaml'));
   let configActivationScheduled = false;
   const scheduleProjectActivation = () => {
     if (configActivationScheduled) return;
@@ -69,7 +72,7 @@ function registerStandaloneCommands(context: vscode.ExtensionContext): void {
       }
       const executable = new RovueCli({ cwd: workspace.uri.fsPath, executable: configuredExecutable() });
       try {
-        await executable.runJson(['new', '.']);
+        await executable.runJson(['init']);
         void vscode.window.showInformationMessage('Rovue project initialized.');
       } catch (error) {
         void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
@@ -112,17 +115,19 @@ function registerStandaloneCommands(context: vscode.ExtensionContext): void {
   );
 }
 
-function activateRovueProject(context: vscode.ExtensionContext, config: WorkspaceConfig): void {
+function activateRovueProject(context: vscode.ExtensionContext, configs: WorkspaceConfig[]): void {
   deactivateProject();
-  const cli = new RovueCli({ cwd: config.root, executable: configuredExecutable() });
-  void initializeRovueProject(context, config, cli);
+  const primary = configs[0];
+  const cli = new RovueCli({ cwd: primary.root, executable: configuredExecutable() });
+  void initializeRovueProject(context, configs, cli);
 }
 
 async function initializeRovueProject(
   context: vscode.ExtensionContext,
-  config: WorkspaceConfig,
+  configs: WorkspaceConfig[],
   cli: RovueCli
 ): Promise<void> {
+  const config = configs[0];
   let info: { classes: string[]; explorerOrders: ReadonlyMap<string, number> };
   try {
     const editorInfo = await cli.getEditorInfo();
@@ -138,8 +143,16 @@ async function initializeRovueProject(
     return;
   }
 
-  const explorer = new RovueExplorer(config, cli, info);
-  const propertyEditor = new RovuePropertyEditor(cli, explorer, context.extensionUri);
+  const explorer = new RovueExplorer(
+    configs,
+    (cwd) => new RovueCli({ cwd, executable: configuredExecutable() }),
+    info
+  );
+  const propertyEditor = new RovuePropertyEditor(
+    (cwd) => new RovueCli({ cwd, executable: configuredExecutable() }),
+    explorer,
+    context.extensionUri
+  );
   const serverManager = new RovueServerManager(config, cli, () => explorer.refresh());
   activeExplorer = explorer;
   activePropertyEditor = propertyEditor;

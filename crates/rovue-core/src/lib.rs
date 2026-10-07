@@ -143,7 +143,7 @@ mod tests {
         let config: RovueConfig =
             serde_yaml::from_str(config_yaml).expect("Failed to parse config");
 
-        assert_eq!(config.name, "TestGame");
+        assert_eq!(config.name.as_deref(), Some("TestGame"));
         assert_eq!(config.version, "0.0.0");
         assert_eq!(config.port, 7683);
         assert_eq!(config.sync_mode, SyncMode::Bidirectional);
@@ -153,6 +153,13 @@ mod tests {
             .effective_sync_rules()
             .iter()
             .any(|r| r.target == "ReplicatedStorage"));
+
+        // A config without `name:` is valid: the project is named after the
+        // directory holding it.
+        let unnamed: RovueConfig =
+            serde_yaml::from_str("root: src\n").expect("Failed to parse unnamed config");
+        assert_eq!(unnamed.name, None);
+        assert!(!unnamed.to_yaml_string().unwrap().contains("name:"));
 
         let empty_sync_yaml = "name: TestGame\nsync: []\n";
         let empty_config: RovueConfig =

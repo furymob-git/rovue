@@ -1,67 +1,53 @@
 --!strict
 --[[
 	DiffModal
-	State-of-the-art Studio-Native DockWidget UI for Structural Differences & Reconciliation
+	Studio-native reconciliation window.
+
+	The difference list is virtualized: only the rows inside the visible window
+	are instantiated, so a project with tens of thousands of differences opens
+	instantly and scrolls smoothly. Differences can be filtered by kind and
+	searched by path before choosing which side wins.
 --]]
+
+local Theme = require(script.Parent.Theme)
+local Components = require(script.Parent.Components)
 
 local DiffModal = {}
 
+local WIDGET_ID = "RovueDiffWidget"
+local HEADER_HEIGHT = 86
+local FOOTER_HEIGHT = 52
+local ROW_HEIGHT = 44
+
 export type DiffItem = {
 	path: string,
-	className: string,
+	className: string?,
 	diffType: "ADDED_IN_STUDIO" | "ADDED_ON_DISK" | "MODIFIED" | "DELETED",
-	details: string,
+	details: string?,
 	studioSource: string?,
 	diskSource: string?,
 }
 
-local function getStudioColors()
-	local isDark = true
-	pcall(function()
-		local theme = settings().Studio.Theme
-		isDark = theme:GetColor(Enum.StudioStyleGuideColor.MainBackground).R < 0.5
-	end)
+local DIFF_KINDS: { [string]: { label: string, text: string, background: string } } = {
+	ADDED_IN_STUDIO = { label = "Studio only", text = "Success", background = "SuccessBackground" },
+	ADDED_ON_DISK = { label = "Disk only", text = "Info", background = "Surface" },
+	MODIFIED = { label = "Modified", text = "Warning", background = "WarningBackground" },
+	DELETED = { label = "Removed", text = "Danger", background = "DangerBackground" },
+}
 
-	if isDark then
-		return {
-			Background = Color3.fromRGB(30, 30, 30),
-			CardBackground = Color3.fromRGB(40, 40, 40),
-			CardBorder = Color3.fromRGB(55, 55, 55),
-			Text = Color3.fromRGB(240, 240, 240),
-			SubText = Color3.fromRGB(160, 160, 160),
-			HeaderBg = Color3.fromRGB(24, 24, 24),
-			AddedGreen = Color3.fromRGB(40, 180, 80),
-			AddedGreenBg = Color3.fromRGB(20, 60, 30),
-			ModifiedYellow = Color3.fromRGB(230, 180, 40),
-			ModifiedYellowBg = Color3.fromRGB(70, 55, 15),
-			DeletedRed = Color3.fromRGB(230, 70, 70),
-			DeletedRedBg = Color3.fromRGB(70, 20, 20),
-			PrimaryBtn = Color3.fromRGB(0, 122, 255),
-			PrimaryBtnHover = Color3.fromRGB(30, 144, 255),
-			SecondaryBtn = Color3.fromRGB(50, 50, 50),
-			SecondaryBtnHover = Color3.fromRGB(65, 65, 65),
-		}
-	else
-		return {
-			Background = Color3.fromRGB(245, 245, 245),
-			CardBackground = Color3.fromRGB(255, 255, 255),
-			CardBorder = Color3.fromRGB(215, 215, 215),
-			Text = Color3.fromRGB(30, 30, 30),
-			SubText = Color3.fromRGB(110, 110, 110),
-			HeaderBg = Color3.fromRGB(235, 235, 235),
-			AddedGreen = Color3.fromRGB(30, 150, 60),
-			AddedGreenBg = Color3.fromRGB(220, 250, 230),
-			ModifiedYellow = Color3.fromRGB(180, 130, 10),
-			ModifiedYellowBg = Color3.fromRGB(255, 245, 200),
-			DeletedRed = Color3.fromRGB(200, 40, 40),
-			DeletedRedBg = Color3.fromRGB(255, 220, 220),
-			PrimaryBtn = Color3.fromRGB(0, 122, 255),
-			PrimaryBtnHover = Color3.fromRGB(20, 100, 220),
-			SecondaryBtn = Color3.fromRGB(230, 230, 230),
-			SecondaryBtnHover = Color3.fromRGB(215, 215, 215),
-		}
-	end
+-- Roblox paths all start with `game/`; showing it on every row wastes the
+-- width that matters when a project tree is deep.
+local function displayPath(path: string): string
+	return (string.gsub(path or "", "^game/", ""))
 end
+
+local FILTERS = {
+	{ name = "all", label = "All" },
+	{ name = "ADDED_IN_STUDIO", label = "Studio only" },
+	{ name = "ADDED_ON_DISK", label = "Disk only" },
+	{ name = "MODIFIED", label = "Modified" },
+	{ name = "DELETED", label = "Removed" },
+}
 
 local currentWidget: DockWidgetPluginGui? = nil
 
@@ -74,20 +60,20 @@ function DiffModal.init(plugin: Plugin): DockWidgetPluginGui?
 		Enum.InitialDockState.Float,
 		false,
 		false,
-		680,
-		460,
-		500,
+		720,
+		480,
+		520,
 		320
 	)
 
 	local ok, widget = pcall(function()
-		return plugin:CreateDockWidgetPluginGui("RovueDiffWidget", widgetInfo)
+		return plugin:CreateDockWidgetPluginGui(WIDGET_ID, widgetInfo)
 	end)
 	if ok and widget then
-		widget.Title = "Rovue - Differences Between Studio & VS Code"
+		widget.Title = "Rovue · Studio ↔ disk differences"
+		widget.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 		widget.Enabled = false
 		currentWidget = widget
-		return widget
 	end
 
 	return currentWidget
@@ -97,6 +83,11 @@ function DiffModal.getOrCreateWidget(plugin: Plugin): DockWidgetPluginGui?
 	return DiffModal.init(plugin)
 end
 
+--[[
+	Shows the reconciliation window. `onChoice` receives KEEP_STUDIO (disk is
+	overwritten with Studio), KEEP_DISK (Studio is overwritten with disk) or
+	CANCEL.
+]]
 function DiffModal.show(
 	plugin: Plugin,
 	diffItems: { DiffItem },
@@ -109,210 +100,243 @@ function DiffModal.show(
 
 	local widget = DiffModal.getOrCreateWidget(plugin)
 	if not widget then
-		warn("[Rovue DiffModal] Failed to get or create Diff widget")
+		warn("[Rovue DiffModal] Could not create the differences window")
 		return
 	end
 
-	pcall(function()
-		widget:ClearAllChildren()
-	end)
+	Components.clear(widget)
 	widget.Enabled = true
+	Theme.watch()
 
-	local colors = getStudioColors()
+	local activeFilter = "all"
+	local query = ""
+	local visible: { DiffItem } = {}
+	-- Declared before the widgets that call it, then bound to the real
+	-- implementation once the list exists.
+	local refresh = function() end
 
-	local root = Instance.new("Frame")
-	root.Name = "Root"
-	root.Size = UDim2.new(1, 0, 1, 0)
-	root.BackgroundColor3 = colors.Background
-	root.BorderSizePixel = 0
-	root.Parent = widget
+	local root = Components.frame({ parent = widget, Name = "Root", Size = UDim2.new(1, 0, 1, 0) })
+	Theme.bind(root, "BackgroundColor3", "Window")
+	root.BackgroundTransparency = 0
 
-	-- Header
-	local header = Instance.new("Frame")
-	header.Name = "Header"
-	header.Size = UDim2.new(1, 0, 0, 56)
-	header.BackgroundColor3 = colors.HeaderBg
-	header.BorderSizePixel = 0
-	header.Parent = root
+	-- Header ----------------------------------------------------------------
+	local header = Components.frame({
+		parent = root,
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, HEADER_HEIGHT),
+	})
+	Theme.bind(header, "BackgroundColor3", "Header")
+	header.BackgroundTransparency = 0
 
-	local headerTitle = Instance.new("TextLabel")
-	headerTitle.Name = "Title"
-	headerTitle.Text = "Structural Differences Detected"
-	headerTitle.Font = Enum.Font.GothamBold
-	headerTitle.TextSize = 16
-	headerTitle.TextColor3 = colors.Text
-	headerTitle.TextXAlignment = Enum.TextXAlignment.Left
-	headerTitle.Position = UDim2.new(0, 16, 0, 10)
-	headerTitle.Size = UDim2.new(1, -32, 0, 20)
-	headerTitle.BackgroundTransparency = 1
-	headerTitle.Parent = header
+	Components.label({
+		parent = header,
+		Name = "Title",
+		Position = UDim2.new(0, 14, 0, 10),
+		Size = UDim2.new(1, -28, 0, 20),
+		Text = "Differences between Studio and disk",
+		TextSize = 14,
+		bold = true,
+		token = "HeaderText",
+	})
 
-	local headerSubtitle = Instance.new("TextLabel")
-	headerSubtitle.Name = "Subtitle"
-	headerSubtitle.Text = string.format("%d difference(s) between Roblox Studio and disk. Choose how you want to reconcile:", #diffItems)
-	headerSubtitle.Font = Enum.Font.Gotham
-	headerSubtitle.TextSize = 12
-	headerSubtitle.TextColor3 = colors.SubText
-	headerSubtitle.TextXAlignment = Enum.TextXAlignment.Left
-	headerSubtitle.Position = UDim2.new(0, 16, 0, 32)
-	headerSubtitle.Size = UDim2.new(1, -32, 0, 16)
-	headerSubtitle.BackgroundTransparency = 1
-	headerSubtitle.Parent = header
+	local subtitle = Components.label({
+		parent = header,
+		Name = "Subtitle",
+		Position = UDim2.new(0, 14, 0, 30),
+		Size = UDim2.new(1, -28, 0, 14),
+		Text = "",
+		TextSize = 11,
+		token = "SubText",
+	})
 
-	-- Scroll list
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Name = "DiffList"
-	scroll.Position = UDim2.new(0, 12, 0, 64)
-	scroll.Size = UDim2.new(1, -24, 1, -128)
-	scroll.BackgroundColor3 = colors.Background
-	scroll.BorderSizePixel = 0
-	scroll.ScrollBarThickness = 6
-	scroll.CanvasSize = UDim2.new(0, 0, 0, #diffItems * 64)
-	scroll.Parent = root
+	local chips = Components.chipGroup({
+		parent = header,
+		Position = UDim2.new(0, 10, 0, 52),
+		Size = UDim2.new(1, -186, 0, 24),
+		onSelect = function(name: string)
+			activeFilter = name
+			refresh()
+		end,
+	})
 
-	local listLayout = Instance.new("UIListLayout")
-	listLayout.Padding = UDim.new(0, 6)
-	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	listLayout.Parent = scroll
+	for index, filter in ipairs(FILTERS) do
+		chips:add(filter.name, filter.label, index)
+	end
 
-	for index, item in ipairs(diffItems) do
-		local card = Instance.new("Frame")
-		card.Name = "DiffCard_" .. index
-		card.Size = UDim2.new(1, -8, 0, 56)
-		card.BackgroundColor3 = colors.CardBackground
-		card.BorderSizePixel = 0
-		card.LayoutOrder = index
-		card.Parent = scroll
+	local search = Components.input({
+		parent = header,
+		Name = "Search",
+		Position = UDim2.new(1, -168, 0, 53),
+		Size = UDim2.new(0, 152, 0, 22),
+		PlaceholderText = "Filter by path…",
+	})
 
-		local cardCorner = Instance.new("UICorner")
-		cardCorner.CornerRadius = UDim.new(0, 6)
-		cardCorner.Parent = card
+	-- List ------------------------------------------------------------------
+	local list
+	list = Components.virtualList({
+		parent = root,
+		Name = "DiffList",
+		Position = UDim2.new(0, 12, 0, HEADER_HEIGHT + 6),
+		Size = UDim2.new(1, -24, 1, -(HEADER_HEIGHT + FOOTER_HEIGHT + 12)),
+		rowHeight = ROW_HEIGHT,
+		spacing = 2,
+		count = 0,
+		emptyText = "No difference matches the current filter.",
+		render = function(row: Frame, index: number)
+			local item = visible[index]
+			if not item then
+				return
+			end
+			local kind = DIFF_KINDS[item.diffType] or DIFF_KINDS.MODIFIED
 
-		local cardStroke = Instance.new("UIStroke")
-		cardStroke.Color = colors.CardBorder
-		cardStroke.Thickness = 1
-		cardStroke.Parent = card
+			local accent = Components.frame({
+				parent = row,
+				Name = "Accent",
+				Size = UDim2.new(0, 3, 1, 0),
+				token = kind.text,
+				transparency = 0,
+			})
+			Components.corner(accent, 2)
 
-		-- Badge
-		local badge = Instance.new("Frame")
-		badge.Name = "Badge"
-		badge.Size = UDim2.new(0, 100, 0, 22)
-		badge.Position = UDim2.new(0, 10, 0, 8)
-		badge.BorderSizePixel = 0
-		badge.Parent = card
+			Components.badge({
+				parent = row,
+				Name = "Kind",
+				Position = UDim2.new(0, 10, 0, 4),
+				Size = UDim2.new(0, 96, 0, 18),
+				Text = kind.label,
+				token = kind.text,
+				backgroundToken = kind.background,
+			})
 
-		local badgeCorner = Instance.new("UICorner")
-		badgeCorner.CornerRadius = UDim.new(0, 4)
-		badgeCorner.Parent = badge
+			Components.label({
+				parent = row,
+				Name = "Path",
+				Position = UDim2.new(0, 114, 0, 4),
+				Size = UDim2.new(1, -124, 0, 18),
+				Text = string.format("%s  (%s)", displayPath(item.path), item.className or "Instance"),
+				TextSize = 13,
+				bold = true,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				token = "DiffPath",
+			})
 
-		local badgeLabel = Instance.new("TextLabel")
-		badgeLabel.Size = UDim2.new(1, 0, 1, 0)
-		badgeLabel.Font = Enum.Font.GothamBold
-		badgeLabel.TextSize = 11
-		badgeLabel.BackgroundTransparency = 1
-		badgeLabel.Parent = badge
+			Components.label({
+				parent = row,
+				Name = "Details",
+				Position = UDim2.new(0, 10, 0, 24),
+				Size = UDim2.new(1, -20, 0, 14),
+				Text = item.details or "",
+				TextSize = 11,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				token = "SubText",
+			})
+		end,
+	})
 
-		if item.diffType == "ADDED_IN_STUDIO" then
-			badge.BackgroundColor3 = colors.AddedGreenBg
-			badgeLabel.TextColor3 = colors.AddedGreen
-			badgeLabel.Text = "+ Studio Only"
-		elseif item.diffType == "ADDED_ON_DISK" then
-			badge.BackgroundColor3 = colors.AddedGreenBg
-			badgeLabel.TextColor3 = colors.AddedGreen
-			badgeLabel.Text = "+ Disk Only"
-		elseif item.diffType == "MODIFIED" then
-			badge.BackgroundColor3 = colors.ModifiedYellowBg
-			badgeLabel.TextColor3 = colors.ModifiedYellow
-			badgeLabel.Text = "~ Modified"
+	-- Footer ----------------------------------------------------------------
+	local footer = Components.frame({
+		parent = root,
+		Name = "Footer",
+		Position = UDim2.new(0, 0, 1, -FOOTER_HEIGHT),
+		Size = UDim2.new(1, 0, 0, FOOTER_HEIGHT),
+	})
+	Theme.bind(footer, "BackgroundColor3", "Header")
+	footer.BackgroundTransparency = 0
+	Components.divider({ parent = footer, Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 1) })
+
+	local cancelButton = Components.button({
+		parent = footer,
+		Name = "CancelButton",
+		Position = UDim2.new(0, 12, 0, 11),
+		Size = UDim2.new(0, 88, 0, 30),
+		Text = "Cancel",
+	})
+
+	local keepStudioButton = Components.button({
+		parent = footer,
+		Name = "KeepStudioButton",
+		Position = UDim2.new(1, -400, 0, 11),
+		Size = UDim2.new(0, 192, 0, 30),
+		Text = "Keep Studio (pull to disk)",
+		variant = "dialog",
+		textSize = 12,
+	})
+
+	local keepDiskButton = Components.button({
+		parent = footer,
+		Name = "KeepDiskButton",
+		Position = UDim2.new(1, -200, 0, 11),
+		Size = UDim2.new(0, 192, 0, 30),
+		Text = "Keep Disk (push to Studio)",
+		variant = "primary",
+		textSize = 12,
+	})
+
+	-- Behaviour -------------------------------------------------------------
+
+	local function applyFilter()
+		table.clear(visible)
+		local needle = string.lower(query)
+		for _, item in ipairs(diffItems) do
+			local matchesKind = activeFilter == "all" or item.diffType == activeFilter
+			local matchesQuery = needle == ""
+				or string.find(string.lower(item.path or ""), needle, 1, true) ~= nil
+			if matchesKind and matchesQuery then
+				table.insert(visible, item)
+			end
+		end
+	end
+
+	refresh = function()
+		applyFilter()
+		list:setCount(#visible)
+		list:scrollTo(1)
+		local shown = #visible
+		local total = #diffItems
+		if shown == total then
+			subtitle.Text = string.format("%d difference(s) found. Choose which side wins.", total)
 		else
-			badge.BackgroundColor3 = colors.DeletedRedBg
-			badgeLabel.TextColor3 = colors.DeletedRed
-			badgeLabel.Text = "- Removed"
+			subtitle.Text = string.format("Showing %d of %d difference(s).", shown, total)
 		end
 
-		local pathLabel = Instance.new("TextLabel")
-		pathLabel.Name = "Path"
-		pathLabel.Text = item.path .. "  (" .. (item.className or "Instance") .. ")"
-		pathLabel.Font = Enum.Font.GothamSemibold
-		pathLabel.TextSize = 13
-		pathLabel.TextColor3 = colors.Text
-		pathLabel.TextXAlignment = Enum.TextXAlignment.Left
-		pathLabel.Position = UDim2.new(0, 118, 0, 10)
-		pathLabel.Size = UDim2.new(1, -128, 0, 18)
-		pathLabel.BackgroundTransparency = 1
-		pathLabel.Parent = card
-
-		local detailLabel = Instance.new("TextLabel")
-		detailLabel.Name = "Details"
-		detailLabel.Text = item.details or ""
-		detailLabel.Font = Enum.Font.Gotham
-		detailLabel.TextSize = 11
-		detailLabel.TextColor3 = colors.SubText
-		detailLabel.TextXAlignment = Enum.TextXAlignment.Left
-		detailLabel.Position = UDim2.new(0, 10, 0, 32)
-		detailLabel.Size = UDim2.new(1, -20, 0, 16)
-		detailLabel.BackgroundTransparency = 1
-		detailLabel.Parent = card
+		for _, filter in ipairs(FILTERS) do
+			local count = 0
+			if filter.name == "all" then
+				count = total
+			else
+				for _, item in ipairs(diffItems) do
+					if item.diffType == filter.name then
+						count += 1
+					end
+				end
+			end
+			chips:setLabel(filter.name, string.format("%s (%d)", filter.label, count))
+		end
 	end
 
-	-- Footer Actions
-	local footer = Instance.new("Frame")
-	footer.Name = "Footer"
-	footer.Size = UDim2.new(1, 0, 0, 56)
-	footer.Position = UDim2.new(0, 0, 1, -56)
-	footer.BackgroundColor3 = colors.HeaderBg
-	footer.BorderSizePixel = 0
-	footer.Parent = root
+	chips:setActive("all")
+	refresh()
 
-	local function makeButton(name: string, text: string, bg: Color3, pos: UDim2, size: UDim2)
-		local btn = Instance.new("TextButton")
-		btn.Name = name
-		btn.Text = text
-		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = 12
-		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-		btn.BackgroundColor3 = bg
-		btn.Position = pos
-		btn.Size = size
-		btn.BorderSizePixel = 0
-		btn.AutoButtonColor = true
-		btn.Parent = footer
-
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(0, 6)
-		corner.Parent = btn
-		return btn
-	end
-
-	local keepStudioBtn = makeButton(
-		"KeepStudioBtn",
-		"Keep Studio (Pull to Disk)",
-		colors.AddedGreen,
-		UDim2.new(1, -440, 0, 12),
-		UDim2.new(0, 205, 0, 34)
-	)
-
-	local keepDiskBtn = makeButton(
-		"KeepDiskBtn",
-		"Keep Disk (Push to Studio)",
-		colors.PrimaryBtn,
-		UDim2.new(1, -225, 0, 12),
-		UDim2.new(0, 205, 0, 34)
-	)
+	search:GetPropertyChangedSignal("Text"):Connect(function()
+		query = search.Text
+		refresh()
+	end)
 
 	local function closeWith(choice: "KEEP_STUDIO" | "KEEP_DISK" | "CANCEL")
 		pcall(function()
 			widget.Enabled = false
-			widget:ClearAllChildren()
+			Components.clear(widget)
 		end)
 		onChoice(choice)
 	end
 
-	keepStudioBtn.MouseButton1Click:Connect(function()
+	cancelButton.MouseButton1Click:Connect(function()
+		closeWith("CANCEL")
+	end)
+	keepStudioButton.MouseButton1Click:Connect(function()
 		closeWith("KEEP_STUDIO")
 	end)
-
-	keepDiskBtn.MouseButton1Click:Connect(function()
+	keepDiskButton.MouseButton1Click:Connect(function()
 		closeWith("KEEP_DISK")
 	end)
 end
