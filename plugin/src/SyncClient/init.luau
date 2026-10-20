@@ -7,25 +7,27 @@
 local CollectionService = game:GetService("CollectionService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
 local RunService = game:GetService("RunService")
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local Serializer = require(script.Parent.Serializer)
+local DefaultsProbe = require(script.Parent.DefaultsProbe)
 local Packages = script.Parent.Packages
 local Trove = require(Packages.Trove)
 
-local DEFAULT_SERVICES = {
-	"Workspace",
-	"Players",
-	"Lighting",
-	"MaterialService",
-	"ReplicatedFirst",
-	"ReplicatedStorage",
-	"ServerScriptService",
-	"ServerStorage",
-	"StarterGui",
-	"StarterPack",
-	"StarterPlayer",
-	"Teams",
-	"SoundService",
-}
+--[[
+	Every instance the DataModel actually has, asked of the API instead of a
+	hardcoded service list, so the plugin follows whatever Roblox adds or removes.
+	Only used when the server sends no sync rules at all.
+--]]
+local function dataModelChildren(): { Instance }
+	local children = {}
+	local ok, result = pcall(function()
+		return game:GetChildren()
+	end)
+	if ok and result then
+		children = result
+	end
+	return children
+end
 
 local IGNORED_PATHS = {
 	"Workspace/Camera",
@@ -38,6 +40,12 @@ SyncClient.SyncMode = "bidirectional"
 SyncClient.SyncRoots = true
 SyncClient.Verbose = false
 SyncClient.SyncRules = {} :: { any }
+-- Protected properties announced by the handshake, stored as
+-- `{ [<Class>]: { [<Property>]: true } }`. The server already pre-expanded the
+-- map over subclasses and limited it to serializable properties, so an exact
+-- `ClassName` lookup is all a caller needs. Empty when an older server sends
+-- none, which is the honest "nothing is protected".
+SyncClient.ProtectedProperties = {} :: { [string]: { [string]: boolean } }
 SyncClient.EchoLocks = {} :: { [string]: any }
 SyncClient.ExpectedProperties = {} :: { [string]: any }
 SyncClient.ExpectedAttributes = {} :: { [string]: any }
@@ -45,14 +53,15 @@ SyncClient.ExpectedTags = {} :: { [string]: any }
 SyncClient.ApplyingIncoming = {} :: { [string]: number }
 SyncClient.ApplyingIncomingIds = {} :: { [string]: number }
 SyncClient.LastIncomingApply = {} :: { [string]: number }
-SyncClient.ActiveIncomingTx = {} :: { [string]: boolean }
-SyncClient.PendingTx = {} :: { [string]: boolean }
 SyncClient.PendingReferences = {} :: { any }
 SyncClient.ObjectValues = {} :: { [Instance]: boolean }
 SyncClient.InstanceTroves = {} :: { [Instance]: any }
 SyncClient.CachedPaths = {} :: { [Instance]: string }
 SyncClient.LastSyncedSource = {} :: { [string]: string }
 SyncClient.Buffer = {} :: { [string]: any }
+-- Paths that already failed to materialize, so a replayed payload does not
+-- print the same explanation again.
+SyncClient.ReportedCreateFailures = {} :: { [string]: boolean }
 SyncClient.DebounceTime = 0.05
 SyncClient.Network = nil :: any
 SyncClient._mainTrove = Trove.new()
@@ -60,8 +69,95 @@ SyncClient._listenersTrove = SyncClient._mainTrove:Extend()
 
 local ECHO_LOCK_SECONDS = 1
 
+--[[
+	Stores the handshake's `protectedProperties` map. The wire shape is
+	`{ "<Class>": ["<Property>", ...] }`; it is normalized once here to a set per
+	class so every omission gate is an O(1) lookup instead of a scan. A missing or
+	malformed map (an older server) yields the empty map: nothing protected.
+]]
+function SyncClient.setProtectedProperties(raw: any)
+	local map: { [string]: { [string]: boolean } } = {}
+	if type(raw) == "table" then
+		for className, properties in pairs(raw) do
+			if type(className) == "string" and type(properties) == "table" then
+				local set: { [string]: boolean } = {}
+				for _, property in ipairs(properties) do
+					if type(property) == "string" then
+						set[property] = true
+					end
+				end
+				if next(set) ~= nil then
+					map[className] = set
+				end
+			end
+		end
+	end
+	SyncClient.ProtectedProperties = map
+end
+
+--[[
+	Whether the server protects `<Property>` on `<Class>`. A protected
+	class+property is never omitted: its value is always written to disk and
+	always sent, even when it happens to equal the class default.
+]]
+function SyncClient.isProtectedProperty(className: string, property: string): boolean
+	local properties = SyncClient.ProtectedProperties[className]
+	return properties ~= nil and properties[property] == true
+end
+
+--[[
+	Drops the properties that only restate the engine.
+
+	A value equal to what a brand-new instance of the class holds is not part of
+	the project: a fresh instance already has it, so sending it would turn every
+	file into a full property dump. The engine is the only authority on that
+	value — Roblox publishes no property default at all — and `DefaultsProbe`
+	reads it from the engine with the same serializer used here, which is what
+	makes comparing the two meaningful.
+
+	When the class default is unknown (an uncreatable class, a probe that failed)
+	nothing is filtered: keeping a value is the safe direction. Values that
+	serialize to a table compare by identity in Luau and therefore never match a
+	default, which is the same safe direction.
+
+	A property the server marked protected is never dropped either, even when it
+	equals the default: that default is exactly the kind the server cannot
+	vouch for, so the absent key is not a truthful "the engine already has it".
+]]
+local function withoutDefaults(className: string, properties: { [string]: any }): { [string]: any }
+	local defaults = DefaultsProbe.defaults(className)
+	if defaults == nil then
+		return properties
+	end
+
+	local kept: { [string]: any } = {}
+	for name, value in pairs(properties) do
+		if SyncClient.isProtectedProperty(className, name) or defaults[name] == nil or defaults[name] ~= value then
+			kept[name] = value
+		end
+	end
+	return kept
+end
+
+--[[
+	Informational output, opt-in. Verbosity comes from either side: the server
+	handshake (`SyncClient.Verbose`) or the plugin's own "Verbose plugin logs"
+	setting, which the panel pushes into the network client. One switch therefore
+	quiets or unquiets every module of the plugin.
+
+	Warnings and errors never go through here: they use `warn` directly, so they
+	are reported even in a silent session.
+]]
 function SyncClient.log(...: any)
-	if SyncClient.Verbose then
+	local verbose = SyncClient.Verbose == true
+	local network = SyncClient.Network
+	if not verbose and network ~= nil then
+		local ok, granted = pcall(function()
+			return network:IsVerbose()
+		end)
+		verbose = ok and granted == true
+	end
+	if verbose then
 		print(...)
 	end
 end
@@ -369,11 +465,26 @@ function SyncClient.init(networkClient: any)
 			if data.reflectionProperties then
 				Serializer.ReflectionProperties = data.reflectionProperties
 			end
+			-- Absent on an older server: reset to the empty map so a previous
+			-- handshake's protected set can never linger into this session.
+			SyncClient.setProtectedProperties(data.protectedProperties)
 			SyncClient.Verbose = data.verbose == true
 			SyncClient.log("[Rovue SyncClient] Handshake initialized! SyncMode:", SyncClient.SyncMode, "SyncRoots:", SyncClient.SyncRoots)
 			SyncClient.setupListeners()
 		else
 			SyncClient.handleIncomingPayload(payload)
+		end
+	end)
+
+	-- The handshake is the only place that raises IsConnected, so a dropped
+	-- socket must be the place that lowers it. Without this, a socket that dies
+	-- unexpectedly leaves IsConnected true, the flush loop keeps draining the
+	-- buffer into a dead socket, and offline edits are silently lost. Only
+	-- `connected` keeps the flag up; every other state tears it down, and the
+	-- next handshake raises it again.
+	SyncClient._mainTrove:Connect(networkClient.OnStateChanged, function(state: string)
+		if state ~= "connected" then
+			SyncClient.IsConnected = false
 		end
 	end)
 
@@ -398,7 +509,11 @@ function SyncClient.setupListeners()
 	table.clear(SyncClient.ApplyingIncoming)
 	table.clear(SyncClient.ApplyingIncomingIds)
 	table.clear(SyncClient.CachedPaths)
-	table.clear(SyncClient.Buffer)
+	-- Queued Studio->Disk edits are deliberately NOT cleared here: this runs on
+	-- every handshake, including the one that follows a reconnect, and dropping
+	-- the buffer would silently discard edits made before the socket dropped.
+	-- The flush loop's own guards (instance still parented, live socket) decide
+	-- which entries are still valid to send.
 	table.clear(SyncClient.PendingReferences)
 	table.clear(SyncClient.ObjectValues)
 	SyncClient.IsActive = true
@@ -418,10 +533,11 @@ function SyncClient.setupListeners()
 				if not SyncClient.IsActive or not SyncClient.IsConnected then return end
 				local scriptInst = document:GetScript()
 				if scriptInst and SyncClient.isInstanceInSyncScope(scriptInst) then
+					-- An apply already in flight is suppressed by
+					-- shouldIgnorePropertyChange above (it consults ApplyingIncoming).
 					if SyncClient.shouldIgnorePropertyChange(scriptInst, "Source") then return end
 
 					local debugId = scriptInst:GetDebugId()
-					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
 
 					local currentSource = scriptInst.Source
 					if SyncClient.LastSyncedSource[debugId] and SyncClient.LastSyncedSource[debugId] == currentSource then
@@ -444,19 +560,41 @@ function SyncClient.bindContainer(container: Instance)
 		if not SyncClient.IsActive then return end
 		SyncClient.bindInstance(descendant)
 		if SyncClient.isInstanceInSyncScope(descendant) then
-			SyncClient.queueInstanceChange(descendant, "ADD")
+			-- A move is seen from here as an addition as well. When the rename
+			-- for it is already queued the whole instance travels with that, and
+			-- writing it out again would describe the same instance twice.
+			if SyncClient.pendingRename(descendant) == nil then
+				SyncClient.queueInstanceChange(descendant, "ADD")
+			end
 		end
 	end)
 
 	SyncClient._listenersTrove:Connect(container.DescendantRemoving, function(descendant)
 		if not SyncClient.IsActive then return end
-		local cachedPath = SyncClient.CachedPaths[descendant]
-		local wasInScope = cachedPath ~= nil and SyncClient.isPathInSyncScope(cachedPath)
-		if wasInScope then
-			SyncClient.clearReferencesToInstance(descendant, false)
-			SyncClient.queueInstanceRemove(descendant)
-		end
-		SyncClient.unbindInstance(descendant)
+		--[[
+			This fires as soon as the instance stops being a descendant of the
+			container — which includes being *moved* elsewhere, not only being
+			deleted. Treating a move as a deletion reported a remove for the old
+			path and unbound the instance, which disconnected the very listener
+			that owns the move: the disk kept a full copy at the old path and the
+			new path was only ever described by an addition.
+
+			So the decision is deferred by one step and taken on the only honest
+			signal there is: an instance that still has a parent was moved (the
+			Parent listener reports the rename), and one without a parent is gone.
+		]]
+		task.defer(function()
+			if not SyncClient.IsActive then return end
+			if descendant.Parent ~= nil then return end
+
+			local cachedPath = SyncClient.CachedPaths[descendant]
+			local wasInScope = cachedPath ~= nil and SyncClient.isPathInSyncScope(cachedPath)
+			if wasInScope then
+				SyncClient.clearReferencesToInstance(descendant, false)
+				SyncClient.queueInstanceRemove(descendant)
+			end
+			SyncClient.unbindInstance(descendant)
+		end)
 	end)
 
 	for _, child in ipairs(container:GetDescendants()) do
@@ -507,8 +645,8 @@ function SyncClient.bindInstance(inst: Instance)
 		checkTags()
 
 		if not SyncClient.IsActive or not SyncClient.IsConnected then return end
-		local debugId = inst:GetDebugId()
-		if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
+		-- An apply already in flight is suppressed by shouldIgnorePropertyChange
+		-- below (it consults ApplyingIncoming).
 		if SyncClient.shouldIgnorePropertyChange(inst, property) then return end
 
 		if property == "Name" then
@@ -552,8 +690,8 @@ function SyncClient.bindInstance(inst: Instance)
 		checkTags()
 
 		if not SyncClient.IsActive or not SyncClient.IsConnected then return end
-		local debugId = inst:GetDebugId()
-		if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
+		-- An apply already in flight is suppressed by shouldIgnoreAttributeChange
+		-- below (it consults ApplyingIncoming).
 		if SyncClient.shouldIgnoreAttributeChange(inst, attrName) then return end
 
 		if SyncClient.isInstanceInSyncScope(inst) then
@@ -584,8 +722,8 @@ function SyncClient.setupTagListeners()
 			SyncClient._listenersTrove:Connect(CollectionService:GetInstanceAddedSignal(tagName), function(inst)
 				if not SyncClient.IsActive or not SyncClient.IsConnected then return end
 				if SyncClient.isInstanceInSyncScope(inst) then
-					local debugId = inst:GetDebugId()
-					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
+					-- An apply already in flight is suppressed by
+					-- shouldIgnoreTagsChange below (it consults ApplyingIncoming).
 					if SyncClient.shouldIgnoreTagsChange(inst) then return end
 					SyncClient.log("[Rovue SyncClient] Tag ADDED:", tagName, "to:", inst:GetFullName())
 					SyncClient.queueTagsChange(inst)
@@ -595,8 +733,8 @@ function SyncClient.setupTagListeners()
 			SyncClient._listenersTrove:Connect(CollectionService:GetInstanceRemovedSignal(tagName), function(inst)
 				if not SyncClient.IsActive or not SyncClient.IsConnected then return end
 				if SyncClient.isInstanceInSyncScope(inst) then
-					local debugId = inst:GetDebugId()
-					if SyncClient.ActiveIncomingTx[debugId] or SyncClient.PendingTx[debugId] then return end
+					-- An apply already in flight is suppressed by
+					-- shouldIgnoreTagsChange below (it consults ApplyingIncoming).
 					if SyncClient.shouldIgnoreTagsChange(inst) then return end
 					SyncClient.log("[Rovue SyncClient] Tag REMOVED:", tagName, "from:", inst:GetFullName())
 					SyncClient.queueTagsChange(inst)
@@ -644,8 +782,7 @@ function SyncClient.getStudioContainers(): { Instance }
 		end
 	end
 
-	for _, serviceName in ipairs(DEFAULT_SERVICES) do
-		local service = game:GetService(serviceName) or game:FindFirstChild(serviceName)
+	for _, service in ipairs(dataModelChildren()) do
 		if service and not seen[service] then
 			seen[service] = true
 			table.insert(containers, service)
@@ -729,8 +866,7 @@ function SyncClient.isInstanceInSyncScope(inst: Instance): boolean
 		return false
 	end
 
-	for _, serviceName in ipairs(DEFAULT_SERVICES) do
-		local service = game:GetService(serviceName)
+	for _, service in ipairs(dataModelChildren()) do
 		if service and (inst == service or inst:IsDescendantOf(service)) then
 			return true
 		end
@@ -753,8 +889,23 @@ function SyncClient.queuePropertyChange(inst: Instance, propName: string)
 		tags = nil,
 		timestamp = os.clock(),
 	}
+	item.resetProperties = item.resetProperties or {}
 
-	item.properties[canonicalName] = val
+	-- A value that came back to the class default is not a value to write: on
+	-- disk an absent property means exactly that, so the file has to lose the key
+	-- instead of restating what the engine already does. `Source` is left out of
+	-- the comparison because it rides its own channel (the `init.luau` file).
+	-- A protected property is left out too: its default is exactly the kind the
+	-- server cannot vouch for, so it is always sent and never reset to default.
+	local protected = SyncClient.isProtectedProperty(inst.ClassName, canonicalName)
+	local defaults = if canonicalName == "Source" or protected then nil else DefaultsProbe.defaults(inst.ClassName)
+	if defaults ~= nil and defaults[canonicalName] ~= nil and defaults[canonicalName] == Serializer.serializeValue(val) then
+		item.properties[canonicalName] = nil
+		item.resetProperties[canonicalName] = true
+	else
+		item.properties[canonicalName] = val
+		item.resetProperties[canonicalName] = nil
+	end
 
 	if canonicalName == "Source" then
 		item.sourceChanged = true
@@ -827,7 +978,9 @@ function SyncClient.queueInstanceChange(inst: Instance, detail: string?)
 	end
 	if detail == "ADD" then
 		local key = inst:GetDebugId()
-		local allProps = Serializer.serializeAllProperties(inst)
+		-- Only what is not a default: the rest is what a fresh instance already
+		-- holds, and the file would only repeat the engine.
+		local meaningful = withoutDefaults(inst.ClassName, Serializer.serializeAllProperties(inst))
 		local item = SyncClient.Buffer[key] or {
 			action = "UPDATE",
 			instance = inst,
@@ -836,8 +989,17 @@ function SyncClient.queueInstanceChange(inst: Instance, detail: string?)
 			tags = nil,
 			timestamp = os.clock(),
 		}
-		for k, v in pairs(allProps) do
+		for k, v in pairs(meaningful) do
 			item.properties[k] = v
+		end
+		-- An addition is the first time the project sees this instance, so the
+		-- whole instance travels: its class and properties, and for a script its
+		-- content — `Source` is stripped from the property payload (it rides
+		-- `UPDATE_SCRIPT`), and without it an instance that entered the project
+		-- by being moved in would land on disk as an empty file.
+		item.added = true
+		if inst:IsA("LuaSourceContainer") then
+			item.sourceChanged = true
 		end
 		SyncClient.Buffer[key] = item
 		return
@@ -885,10 +1047,29 @@ function SyncClient.refreshCachedPaths(root: Instance)
 	end
 end
 
+--[[
+	A move gets a buffer slot of its own.
+
+	Studio reports a reparent in several ways at once — the parent change, plus
+	the removal and the addition a reparent is — and they all arrive inside one
+	debounce window. Kept in the instance's ordinary slot, the rename was
+	overwritten by whichever event came last, so the move was reported as an
+	update at the new path while the old directory stayed behind. Sharing nothing
+	with the property slot means the three can never displace each other, in any
+	order the engine chooses.
+]]
+function SyncClient.renameSlot(debugId: string): string
+	return "rename:" .. debugId
+end
+
+function SyncClient.pendingRename(inst: Instance): any
+	if not inst then return nil end
+	return SyncClient.Buffer[SyncClient.renameSlot(inst:GetDebugId())]
+end
+
 function SyncClient.queueInstanceRename(inst: Instance, oldPath: string, newPath: string)
 	if not inst then return end
-	local key = inst:GetDebugId()
-	SyncClient.Buffer[key] = {
+	SyncClient.Buffer[SyncClient.renameSlot(inst:GetDebugId())] = {
 		action = "RENAME",
 		instance = inst,
 		oldPath = oldPath,
@@ -952,16 +1133,25 @@ function SyncClient.flushBuffer()
 					table.insert(removedAttrs, attrName)
 				end
 
+				local resetProps = {}
+				for propertyName, _ in pairs(item.resetProperties or {}) do
+					if propertyName ~= "Source" then
+						table.insert(resetProps, propertyName)
+					end
+				end
+
 				local hasPropertyUpdate = next(serializedProps) ~= nil
 					or next(serializedAttrs) ~= nil
 					or #removedAttrs > 0
+					or #resetProps > 0
 					or item.tags ~= nil
-				if hasPropertyUpdate or not sourceChanged then
+				if hasPropertyUpdate or not sourceChanged or item.added == true then
 					SyncClient.log("[Rovue SyncClient] Pushing UPDATE_PROPERTY for:", robloxPath)
 					SyncClient.Network:Send("UPDATE_PROPERTY", {
 						path = robloxPath,
 						ClassName = inst.ClassName,
 						Properties = serializedProps,
+						ResetProperties = resetProps,
 						Attributes = serializedAttrs,
 						RemovedAttributes = removedAttrs,
 						Tags = item.tags or CollectionService:GetTags(inst),
@@ -987,6 +1177,38 @@ function SyncClient.flushBuffer()
 	end
 end
 
+local function beginChangeHistoryRecording(): any
+	local ok, token = pcall(function()
+		if ChangeHistoryService and ChangeHistoryService.TryBeginRecording then
+			return ChangeHistoryService:TryBeginRecording("Rovue sync")
+		end
+		return nil
+	end)
+	if ok then
+		return token
+	end
+	return nil
+end
+
+local function finishChangeHistoryRecording(recording: any)
+	if recording == nil then
+		return
+	end
+	pcall(function()
+		if ChangeHistoryService then
+			ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
+		end
+	end)
+end
+
+local function setChangeHistoryWaypointIfNeeded()
+	if ChangeHistoryService and ChangeHistoryService.TryBeginRecording == nil then
+		pcall(function()
+			ChangeHistoryService:SetWaypoint("Rovue sync")
+		end)
+	end
+end
+
 function SyncClient.handleIncomingPayload(payload: any)
 	if not payload or not payload.action or payload.source == "STUDIO" then
 		return
@@ -995,6 +1217,11 @@ function SyncClient.handleIncomingPayload(payload: any)
 	local action = payload.action
 	local data = payload.data
 	if not data then return end
+
+	-- TestRunner drives its own changes directly through the sync client; those
+	-- are not part of a disk sync transaction and should not become undoable
+	-- "Rovue sync" entries.
+	local skipRecording = payload.source == "TEST_RUNNER" or data.testId ~= nil
 
 	local isForced = data.force == true or payload.force == true
 	if not isForced and (SyncClient.SyncMode == "toDisk" or SyncClient.SyncMode == "manual") then
@@ -1016,11 +1243,22 @@ function SyncClient.handleIncomingPayload(payload: any)
 		local content = data.content
 		local instance = SyncClient.resolvePath(pathStr)
 		if instance and instance:IsA("LuaSourceContainer") then
+			local recording = if not skipRecording then beginChangeHistoryRecording() else nil
 			SyncClient.beginIncomingApply(instance)
-			SyncClient.applyScriptSource(instance :: LuaSourceContainer, content)
-			SyncClient.rememberExpectedProperty(instance, "Source")
+			local ok, err = pcall(function()
+				SyncClient.applyScriptSource(instance :: any, content)
+				SyncClient.rememberExpectedProperty(instance, "Source")
+			end)
 			SyncClient.endIncomingApply(instance)
-			SyncClient.log("[Rovue SyncClient] Updated script content for:", pathStr)
+			if not skipRecording then
+				finishChangeHistoryRecording(recording)
+				setChangeHistoryWaypointIfNeeded()
+			end
+			if ok then
+				SyncClient.log("[Rovue SyncClient] Updated script content for:", pathStr)
+			else
+				warn("[Rovue SyncClient] UPDATE_SCRIPT apply failed:", err)
+			end
 		end
 	elseif action == "CREATE_INSTANCE" or action == "UPDATE_PROPERTY" then
 		local pathStr = data.path
@@ -1032,88 +1270,107 @@ function SyncClient.handleIncomingPayload(payload: any)
 
 		local instance = SyncClient.getOrCreatePath(pathStr, className)
 		if instance then
+			local recording = if not skipRecording then beginChangeHistoryRecording() else nil
 			SyncClient.beginIncomingApply(instance)
-			local instanceValue = instance :: any
+			local ok, err = pcall(function()
+				local instanceValue = instance :: any
 
-			for k, v in pairs(properties) do
-				if k ~= "ClassName" and k ~= "Name" and k ~= "Parent" then
-					pcall(function()
-						for pendingIndex = #SyncClient.PendingReferences, 1, -1 do
-							local pending = SyncClient.PendingReferences[pendingIndex]
-							if pending.instance == instance and pending.property == k then
-								table.remove(SyncClient.PendingReferences, pendingIndex)
+				for k, v in pairs(properties) do
+					if k ~= "ClassName" and k ~= "Name" and k ~= "Parent" then
+						pcall(function()
+							for pendingIndex = #SyncClient.PendingReferences, 1, -1 do
+								local pending = SyncClient.PendingReferences[pendingIndex]
+								if pending.instance == instance and pending.property == k then
+									table.remove(SyncClient.PendingReferences, pendingIndex)
+								end
 							end
-						end
-						local current = instanceValue[k]
-						local decoded = Serializer.deserializeValue(current, v, SyncClient.resolvePath, propertyTypes[k])
-						if propertyTypes[k] == "Instance" and type(v) == "string" and decoded == nil then
-							instanceValue[k] = nil
-							table.insert(SyncClient.PendingReferences, {
-								instance = instance,
-								property = k,
-								path = v,
-							})
-						else
-							instanceValue[k] = decoded
-							SyncClient.rememberExpectedProperty(instance, k)
-						end
-					end)
+							local current = instanceValue[k]
+							local decoded = Serializer.deserializeValue(current, v, SyncClient.resolvePath, propertyTypes[k])
+							if propertyTypes[k] == "Instance" and type(v) == "string" and decoded == nil then
+								instanceValue[k] = nil
+								table.insert(SyncClient.PendingReferences, {
+									instance = instance,
+									property = k,
+									path = v,
+								})
+							else
+								instanceValue[k] = decoded
+								SyncClient.rememberExpectedProperty(instance, k)
+							end
+						end)
+					end
 				end
-			end
 
-			for ak, av in pairs(attributes) do
-				pcall(function()
-					local current = instance:GetAttribute(ak)
-					instance:SetAttribute(ak, Serializer.deserializeAttribute(current, av, SyncClient.resolvePath))
-					SyncClient.rememberExpectedAttribute(instance, ak)
-				end)
-			end
-			for existingName, _ in pairs(instance:GetAttributes()) do
-				if attributes[existingName] == nil then
+				for ak, av in pairs(attributes) do
 					pcall(function()
-						instance:SetAttribute(existingName, nil)
-						SyncClient.rememberExpectedAttribute(instance, existingName)
+						local current = instance:GetAttribute(ak)
+						instance:SetAttribute(ak, Serializer.deserializeAttribute(current, av, SyncClient.resolvePath))
+						SyncClient.rememberExpectedAttribute(instance, ak)
 					end)
 				end
-			end
+				for existingName, _ in pairs(instance:GetAttributes()) do
+					if attributes[existingName] == nil then
+						pcall(function()
+							instance:SetAttribute(existingName, nil)
+							SyncClient.rememberExpectedAttribute(instance, existingName)
+						end)
+					end
+				end
 
-			local desiredTags = {}
-			for _, tag in ipairs(tags) do
-				desiredTags[tag] = true
-			end
-			for _, currentTag in ipairs(CollectionService:GetTags(instance)) do
-				if not desiredTags[currentTag] then
+				local desiredTags = {}
+				for _, tag in ipairs(tags) do
+					desiredTags[tag] = true
+				end
+				for _, currentTag in ipairs(CollectionService:GetTags(instance)) do
+					if not desiredTags[currentTag] then
+						pcall(function()
+							CollectionService:RemoveTag(instance, currentTag)
+						end)
+					end
+				end
+				for _, tag in ipairs(tags) do
 					pcall(function()
-						CollectionService:RemoveTag(instance, currentTag)
+						CollectionService:AddTag(instance, tag)
 					end)
 				end
-			end
-			for _, tag in ipairs(tags) do
-				pcall(function()
-					CollectionService:AddTag(instance, tag)
-				end)
-			end
-			SyncClient.rememberExpectedTags(instance)
-
+				SyncClient.rememberExpectedTags(instance)
+			end)
 			SyncClient.endIncomingApply(instance)
-			SyncClient.retryPendingReferences()
-			SyncClient.log("[Rovue SyncClient] Synced instance:", pathStr, "(" .. className .. ")")
+			if not skipRecording then
+				finishChangeHistoryRecording(recording)
+				setChangeHistoryWaypointIfNeeded()
+			end
+			if ok then
+				SyncClient.retryPendingReferences()
+				SyncClient.log("[Rovue SyncClient] Synced instance:", pathStr, "(" .. className .. ")")
+			else
+				warn("[Rovue SyncClient] CREATE_INSTANCE/UPDATE_PROPERTY apply failed:", err)
+			end
 		end
 	elseif action == "REMOVE_INSTANCE" then
 		local pathStr = data.path
 		local instance = SyncClient.resolvePath(pathStr)
 		if instance then
 			local key = SyncClient.instanceKey(instance)
+			local recording = if not skipRecording then beginChangeHistoryRecording() else nil
 			SyncClient.beginIncomingApply(instance)
-			SyncClient.clearReferencesToInstance(instance, true)
-			SyncClient.unbindInstance(instance)
-			instance:Destroy()
+			local ok, err = pcall(function()
+				SyncClient.clearReferencesToInstance(instance, true)
+				SyncClient.unbindInstance(instance)
+				instance:Destroy()
+			end)
 			SyncClient.endIncomingApply(instance, key)
-			SyncClient.log("[Rovue SyncClient] Successfully removed instance:", pathStr)
-		else
-			if SyncClient.Verbose then
-				warn("[Rovue SyncClient] REMOVE_INSTANCE failed to resolve path:", pathStr)
+			if not skipRecording then
+				finishChangeHistoryRecording(recording)
+				setChangeHistoryWaypointIfNeeded()
 			end
+			if ok then
+				SyncClient.log("[Rovue SyncClient] Successfully removed instance:", pathStr)
+			else
+				warn("[Rovue SyncClient] REMOVE_INSTANCE apply failed:", err)
+			end
+		else
+			warn("[Rovue SyncClient] REMOVE_INSTANCE failed to resolve path:", pathStr)
 		end
 	elseif action == "RENAME_INSTANCE" then
 		local pathStr = data.oldPath or data.path
@@ -1122,22 +1379,33 @@ function SyncClient.handleIncomingPayload(payload: any)
 		local instance = SyncClient.resolvePath(pathStr)
 		if instance and (newName or newPath) then
 			local key = SyncClient.instanceKey(instance)
+			local recording = if not skipRecording then beginChangeHistoryRecording() else nil
 			SyncClient.beginIncomingApply(instance)
-			pcall(function()
-				if newPath then
-					local normalized = string.gsub(newPath, "\\\\", "/")
-					normalized = string.gsub(normalized, "%.", "/")
-					local lastSeparator = string.match(normalized, "^.*()/")
-					local parentPath = lastSeparator and string.sub(normalized, 1, lastSeparator - 1) or "game"
-					local targetParent = SyncClient.resolvePath(parentPath)
-					if targetParent then instance.Parent = targetParent end
-					newName = string.match(normalized, "([^/]+)$") or newName
-				end
-				if newName then instance.Name = newName end
+			local ok, err = pcall(function()
+				pcall(function()
+					if newPath then
+						local normalized = string.gsub(newPath, "\\\\", "/")
+						normalized = string.gsub(normalized, "%.", "/")
+						local lastSeparator = string.match(normalized, "^.*()/")
+						local parentPath = lastSeparator and string.sub(normalized, 1, lastSeparator - 1) or "game"
+						local targetParent = SyncClient.resolvePath(parentPath)
+						if targetParent then instance.Parent = targetParent end
+						newName = string.match(normalized, "([^/]+)$") or newName
+					end
+					if newName then instance.Name = newName end
+				end)
+				SyncClient.refreshCachedPaths(instance)
 			end)
-			SyncClient.refreshCachedPaths(instance)
 			SyncClient.endIncomingApply(instance, key)
-			SyncClient.log("[Rovue SyncClient] Moved/renamed instance to:", newPath or newName)
+			if not skipRecording then
+				finishChangeHistoryRecording(recording)
+				setChangeHistoryWaypointIfNeeded()
+			end
+			if ok then
+				SyncClient.log("[Rovue SyncClient] Moved/renamed instance to:", newPath or newName)
+			else
+				warn("[Rovue SyncClient] RENAME_INSTANCE apply failed:", err)
+			end
 		end
 	end
 end
@@ -1211,6 +1479,7 @@ function SyncClient.stop()
 	table.clear(SyncClient.Buffer)
 	table.clear(SyncClient.PendingReferences)
 	table.clear(SyncClient.ObjectValues)
+	table.clear(SyncClient.ReportedCreateFailures)
 	SyncClient.log("[Rovue SyncClient] Tracking stopped and listeners cleaned.")
 end
 
@@ -1253,20 +1522,22 @@ end
 	the caller skip the payload and report the path once instead.
 ]]
 function SyncClient.createChild(parent: Instance, className: string, name: string, pathStr: string): Instance?
+	-- `Instance.new` is the API's own answer to "can this be created?". Roblox
+	-- refuses services and other non-creatable classes by throwing, so the plugin
+	-- never needs (or keeps) a list of names it must not try.
 	local ok, created = pcall(Instance.new, className)
 	if not ok or not created then
-		local message = string.format(
-			"[Rovue SyncClient] Cannot create a %s named '%s' at '%s'. Is that path inside the project's sync rules?",
-			className,
-			name,
-			pathStr
-		)
-		warn(message)
-		local network = SyncClient.Network
-		if network and network.Warn then
-			pcall(function()
-				network:Warn(message)
-			end)
+		-- Not a warning: a payload the plugin cannot materialize is skipped, and
+		-- the server already reports paths outside the sync rules. Reporting it
+		-- once per path in verbose mode keeps the Output clean while staying
+		-- diagnosable.
+		if not SyncClient.ReportedCreateFailures[pathStr] then
+			SyncClient.ReportedCreateFailures[pathStr] = true
+			SyncClient.log(string.format(
+				"[Rovue SyncClient] Skipped '%s' (%s): not creatable from a plugin.",
+				pathStr,
+				className
+			))
 		end
 		return nil
 	end
@@ -1274,6 +1545,34 @@ function SyncClient.createChild(parent: Instance, className: string, name: strin
 	created.Name = name
 	created.Parent = parent
 	return created
+end
+
+--[[
+	True when a path segment can be a DataModel name.
+
+	Servers only ever send what a sync rule maps, so a segment holding a drive
+	letter (`C:`), a Windows separator or a NUL means the payload carries a
+	filesystem path. Roblox would happily create a Folder named `C:` and then the
+	whole disk layout under it, so this is checked before anything is created:
+	the server refuses to emit such a path, and the plugin refuses to build it.
+	A colon further inside a name (legal on a case-sensitive filesystem) still
+	syncs: only a drive prefix is a filesystem shape.
+--]]
+function SyncClient.isCreatableSegment(part: string): boolean
+	if not part or part == "" or part == "." or part == ".." then
+		return false
+	end
+	-- `C:`, `C:Users`, `c:\Users` — a drive prefix, i.e. a filesystem path.
+	if string.match(part, "^%a:") then
+		return false
+	end
+	if string.find(part, "\\", 1, true) then
+		return false
+	end
+	if string.find(part, "/", 1, true) or string.find(part, "%z") then
+		return false
+	end
+	return true
 end
 
 function SyncClient.getOrCreatePath(pathStr: string, className: string): Instance?
@@ -1288,6 +1587,21 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 		if part == "" or part == "." or part == "game" or part == "DataModel" then
 			continue
 		end
+		if not SyncClient.isCreatableSegment(part) then
+			-- A drive letter or a Windows separator means the payload carries a
+			-- filesystem path (`Workspace/C:/Users/...`). Creating it used to
+			-- rebuild the disk layout inside Studio, one Folder per path segment,
+			-- so the whole payload is dropped instead of half-materialized.
+			if not SyncClient.ReportedCreateFailures[pathStr] then
+				SyncClient.ReportedCreateFailures[pathStr] = true
+				SyncClient.log(string.format(
+					"[Rovue SyncClient] Skipped '%s': '%s' is not an instance name.",
+					pathStr,
+					tostring(part)
+				))
+			end
+			return nil
+		end
 		local child = current:FindFirstChild(part)
 		if not child and current:IsA("ServiceProvider") then
 			pcall(function()
@@ -1295,6 +1609,18 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 			end)
 		end
 		if not child then
+			if current == game then
+				-- The DataModel only holds the services `GetService` knows and
+				-- instances the place already has. Creating a child of `game`
+				-- would scatter junk instances in Studio whenever a payload
+				-- carries a path the project does not own, so let the API decide
+				-- instead of trusting the path.
+				SyncClient.log(
+					"[Rovue SyncClient] Skipped path outside the DataModel's services:",
+					pathStr
+				)
+				return nil
+			end
 			local wanted = if i == #parts then className else "Folder"
 			child = SyncClient.createChild(current, wanted, part, pathStr)
 			if not child then
@@ -1339,11 +1665,8 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 			end
 		end
 	else
-		for _, serviceName in ipairs(DEFAULT_SERVICES) do
-			local ok, service = pcall(function()
-				return game:GetService(serviceName)
-			end)
-			if ok and service then
+		for _, service in ipairs(dataModelChildren()) do
+			if service then
 				table.insert(scopes, service)
 			end
 		end
@@ -1366,7 +1689,9 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 			end)
 		end
 
-		local properties = Serializer.serializeAllProperties(inst)
+		-- Same rule as the incremental path: a property equal to the class default
+		-- is not part of the project, so a snapshot never carries it either.
+		local properties = withoutDefaults(className, Serializer.serializeAllProperties(inst))
 		local attributes = nil
 		local rawAttrs = inst:GetAttributes()
 		if next(rawAttrs) ~= nil then

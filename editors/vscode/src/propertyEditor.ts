@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as crypto from 'crypto';
 import { RovueCli } from './cli';
 import { MetaResponse, RovueNode, SchemaResponse, toWebviewNode } from './model';
 import { RovueExplorer } from './explorer';
@@ -188,10 +189,13 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       if (fs.existsSync(indexPath) && fs.existsSync(stylePath) && fs.existsSync(scriptPath)) {
         const styleUri = webview.asWebviewUri(vscode.Uri.file(stylePath));
         const scriptUri = webview.asWebviewUri(vscode.Uri.file(scriptPath));
+        const nonce = crypto.randomBytes(16).toString('base64').replace(/[^A-Za-z0-9+/]/g, '');
+        const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource}; font-src ${webview.cspSource};">`;
         const content = fs.readFileSync(indexPath, 'utf-8');
         return content
           .replace('{{STYLE_URI}}', styleUri.toString())
-          .replace('{{SCRIPT_URI}}', scriptUri.toString());
+          .replace('{{SCRIPT_URI}}', `${scriptUri.toString()}" nonce="${nonce}`)
+          .replace('</head>', `${csp}</head>`);
       }
     }
     return `<!doctype html><html><body><p>Error: resources/property-editor files not found.</p></body></html>`;

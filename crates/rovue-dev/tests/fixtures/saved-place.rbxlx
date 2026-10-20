@@ -1,0 +1,19 @@
+<roblox version="4">
+	<Item class="Part" referent="0">
+		<Properties>
+			<bool name="Anchored">false</bool>
+			<float name="Transparency">0.5</float>
+			<token name="Material">256</token>
+		</Properties>
+	</Item>
+	<Item class="Folder" referent="1">
+		<Properties>
+			<bool name="Archivable">true</bool>
+		</Properties>
+	</Item>
+	<Item class="WeldConstraint" referent="2">
+		<Properties>
+			<Ref name="Part0">0</Ref>
+		</Properties>
+	</Item>
+</roblox>

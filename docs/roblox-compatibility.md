@@ -17,7 +17,7 @@ This is the initial compatibility baseline for Rovue. A feature is only marked *
 | Client scripts | Full | Full | Full | Full | `.client.lua` and `init.client.lua` become `LocalScript`. |
 | Initial sync | N/A | Full | N/A | Full | The server sends the parsed disk tree after connection. |
 | Bidirectional sync | N/A | Partial | Partial | Partial | Echo suppression and buffering exist; conflict policy and end-to-end coverage are still evolving. |
-| Renames and moves | N/A | Full | Partial | Partial | Protocol actions exist; complex conflict cases still require end-to-end tests. |
+| Renames and moves | N/A | Full | Full | Partial | A move arrives as a rename rather than a removal plus an addition, so the instance keeps exactly one copy; when the destination already exists (the batch has no order) the two copies are merged instead of failing. The plugin's half still needs a live Studio run. |
 | Binary `.rbxm` / `.rbxl` | Not yet | Full for build output | Not yet | Partial | Rovue can build binary output from its own tree; Rojo binary input is not imported by the initial importer. |
 | XML `.rbxmx` / `.rbxlx` | Not yet | Full for build output | Not yet | Partial | XML output exists; Rojo XML input conversion is planned separately. |
 | Terrain / CSG / opaque Studio data | Not yet | Limited | Limited | Unsupported | These require explicit preservation/import strategies rather than lossy conversion. |

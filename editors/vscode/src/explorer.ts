@@ -5,7 +5,7 @@ import { RovueCli } from './cli';
 import { WorkspaceConfig } from './config';
 import { RovueNode } from './model';
 import { RobloxIconManager } from './iconManager';
-import { canMoveToParent, compareExplorerEntries, componentFileForDrag, isDirectoryType, shouldOpenScript, shouldShowSyncRoot, visibleDirectoryNames } from './logic';
+import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, shouldOpenScript, shouldShowSyncRoot, visibleDirectoryNames } from './logic';
 
 const META_FILE = 'meta.yaml';
 const SCRIPT_FILE = 'init.luau';
@@ -105,9 +105,9 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
         const filePath = path.join(this.fsPath(node), fileName);
         return fs.existsSync(filePath) ? vscode.Uri.file(filePath).toString() : undefined;
       })
-      .filter((uri): uri is string => uri !== undefined)
-      .join('\\r\\n');
-    if (uris) dataTransfer.set('text/uri-list', new vscode.DataTransferItem(uris));
+      .filter((uri): uri is string => uri !== undefined);
+    const encoded = encodeUriList(uris);
+    if (encoded) dataTransfer.set('text/uri-list', new vscode.DataTransferItem(encoded));
   }
 
   public async handleDrop(
@@ -122,10 +122,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
     const rawUris = await item.asString();
     const sourceDirectories = [...new Set(
-      rawUris
-        .split(/\\r?\\n/)
-        .map((rawUri) => rawUri.trim())
-        .filter((rawUri) => rawUri && !rawUri.startsWith('#'))
+      decodeUriList(rawUris)
         .map((rawUri) => vscode.Uri.parse(rawUri))
         .filter((uri) => uri.scheme === 'file')
         .filter((uri) => [META_FILE, SCRIPT_FILE].includes(path.basename(uri.fsPath)))
@@ -282,7 +279,12 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
     const name = await vscode.window.showInputBox({ prompt: 'Instance name', value: classPick.label });
     if (!name) return;
-    await this.cliForNode(parent ?? root).runJson(['mk', classPick.label, parentPath, '--Name', name]);
+    try {
+      await this.cliForNode(parent ?? root).runJson(['mk', classPick.label, parentPath, '--Name', name]);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     this.refresh(parent);
   }
 
@@ -290,14 +292,24 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     const name = await vscode.window.showInputBox({ prompt: `Rename ${node.name}`, value: node.name });
     if (!name || name === node.name) return;
     const destination = path.join(path.dirname(this.fsPath(node)), name);
-    await this.cliForNode(node).runJson(['mv', this.fsPath(node), destination]);
+    try {
+      await this.cliForNode(node).runJson(['mv', this.fsPath(node), destination]);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     this.refresh(node.parent);
   }
 
   public async moveInstance(node: RovueNode): Promise<void> {
     const target = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Move here' });
     if (!target?.[0]) return;
-    await this.cliForNode(node).runJson(['mv', this.fsPath(node), path.join(target[0].fsPath, node.name)]);
+    try {
+      await this.cliForNode(node).runJson(['mv', this.fsPath(node), path.join(target[0].fsPath, node.name)]);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     this.refresh(node.parent);
     this.refresh();
   }
@@ -305,7 +317,12 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   public async deleteInstance(node: RovueNode): Promise<void> {
     const answer = await vscode.window.showWarningMessage(`Delete ${node.name}?`, { modal: true }, 'Delete');
     if (answer !== 'Delete') return;
-    await this.cliForNode(node).runJson(['rm', this.fsPath(node), '--force']);
+    try {
+      await this.cliForNode(node).runJson(['rm', this.fsPath(node), '--force']);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     if (node.parent) {
       node.parent.hasChildren = await this.countDirectories(vscode.Uri.parse(node.parent.uri)) > 0;
     }
@@ -536,15 +553,44 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   }
 
   public watch(): vscode.Disposable[] {
-    const pattern = new vscode.RelativePattern(this.configs[0].workspaceFolder, '**/*');
-    const watcher = vscode.workspace.createFileSystemWatcher(pattern);
-    const handle = (uri: vscode.Uri) => { void this.refreshForUri(uri); };
-    return [
-      watcher,
-      watcher.onDidCreate(handle),
-      watcher.onDidChange(handle),
-      watcher.onDidDelete(handle)
-    ];
+    // Only component files that the tree actually depends on are worth watching.
+    // Instance nodes map to directories; their visible metadata/labels come from
+    // `meta.yaml` and `init.luau`/`init.lua`, so unrelated saves no longer
+    // trigger a refresh storm. `.git`, `node_modules`, `target`, `dist` and
+    // other noisy roots are also filtered out per-event.
+    const folder = this.configs[0].workspaceFolder;
+    const globs = ['**/meta.yaml', '**/init.luau', '**/init.lua'];
+    const watchers = globs.map((glob) => vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, glob)));
+
+    const ignored = new Set(['.git', '.vscode', 'node_modules', 'target', 'dist']);
+    const isIgnoredPath = (fsPath: string): boolean => fsPath.split(path.sep).some((segment) => ignored.has(segment));
+
+    const pending = new Set<string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = (): void => {
+      timer = undefined;
+      const uris = [...pending].map((value) => vscode.Uri.file(value));
+      pending.clear();
+      for (const uri of uris) {
+        void this.refreshForUri(uri);
+      }
+    };
+    const handle = (uri: vscode.Uri): void => {
+      if (isIgnoredPath(uri.fsPath)) return;
+      pending.add(uri.fsPath);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, 75);
+    };
+
+    const disposables: vscode.Disposable[] = [];
+    for (const watcher of watchers) {
+      disposables.push(watcher);
+      disposables.push(watcher.onDidCreate(handle));
+      disposables.push(watcher.onDidChange(handle));
+      disposables.push(watcher.onDidDelete(handle));
+    }
+    disposables.push({ dispose: () => { if (timer) clearTimeout(timer); } });
+    return disposables;
   }
 
   private findNearestLoadedNode(uri: vscode.Uri): RovueNode | undefined {

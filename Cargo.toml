@@ -2,11 +2,12 @@
 members = [
     "crates/rovue-core",
     "crates/rovue-cli",
+    "crates/rovue-dev",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.5"
 edition = "2021"
 authors = ["furymob-git"]
 license = "MIT"

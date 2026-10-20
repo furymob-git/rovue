@@ -13,15 +13,7 @@ pub fn execute(
     json_mode: bool,
 ) -> Result<()> {
     if !src.exists() {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "Source path does not exist" })
-            );
-        } else {
-            eprintln!("{} Source path does not exist", "Error:".red().bold());
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!("Source path does not exist"));
     }
 
     let final_dst = if let Some(ref new_name) = name {
@@ -31,15 +23,7 @@ pub fn execute(
     };
 
     if final_dst.exists() && !force {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "Destination path already exists" })
-            );
-        } else {
-            eprintln!("{} Destination path already exists", "Error:".red().bold());
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!("Destination path already exists"));
     }
 
     if src.is_dir() {

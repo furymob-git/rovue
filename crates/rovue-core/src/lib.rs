@@ -1,11 +1,16 @@
 pub mod builder;
 pub mod config;
+pub mod defaults;
+pub mod diagnostics;
 pub mod diff;
 pub mod dom;
+pub mod glob;
 pub mod import;
+pub mod meta_check;
 pub mod parser;
 pub mod protocol;
 pub mod reflection;
+pub mod schema;
 pub mod server;
 pub mod sourcemap;
 pub mod sync;
@@ -146,11 +151,11 @@ mod tests {
         assert_eq!(config.name.as_deref(), Some("TestGame"));
         assert_eq!(config.version, "0.0.0");
         assert_eq!(config.port, 7683);
-        assert_eq!(config.sync_mode, SyncMode::Bidirectional);
-        assert_eq!(config.effective_sync_rules().len(), 13);
-        assert_eq!(config.effective_sync_rules()[0].target, "Workspace");
+        assert_eq!(config.mode, SyncMode::Bidirectional);
+        assert_eq!(config.effective_tree_rules().len(), 13);
+        assert_eq!(config.effective_tree_rules()[0].target, "Workspace");
         assert!(config
-            .effective_sync_rules()
+            .effective_tree_rules()
             .iter()
             .any(|r| r.target == "ReplicatedStorage"));
 
@@ -164,7 +169,7 @@ mod tests {
         let empty_sync_yaml = "name: TestGame\nsync: []\n";
         let empty_config: RovueConfig =
             serde_yaml::from_str(empty_sync_yaml).expect("Failed to parse empty sync config");
-        assert_eq!(empty_config.effective_sync_rules().len(), 0);
+        assert_eq!(empty_config.effective_tree_rules().len(), 0);
     }
 
     #[test]
@@ -217,8 +222,39 @@ mod tests {
     #[test]
     fn test_script_schema_uses_enabled_and_hides_legacy_disabled() {
         let schema_json = ReflectionEngine::get_full_schema("Script", &BTreeMap::new(), false);
-        assert_eq!(schema_json["Properties"]["Enabled"]["value"], true);
         assert!(schema_json["Properties"].get("Disabled").is_none());
+        assert_eq!(schema_json["Properties"]["Enabled"]["type"], "boolean");
+
+        // The API dump does not carry `Script.Enabled`, so Rovue reports it as
+        // unknown rather than asserting `false` (the value that made Studio and
+        // disk disagree) or hardcoding `true`. Studio answers this one at
+        // runtime; until then the honest answer is "nobody told us".
+        assert_eq!(schema_json["Properties"]["Enabled"]["defaultKnown"], false);
+        assert_eq!(
+            schema_json["Properties"]["Enabled"]["value"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn an_unknown_default_is_reported_as_unknown_and_never_invented() {
+        // `Part.BrickColor` has no entry in the reflection database. The old
+        // fallback answered with an empty string — not a colour at all — and the
+        // editor showed it as the property's default.
+        let schema_json = ReflectionEngine::get_full_schema("Part", &BTreeMap::new(), false);
+        assert_eq!(
+            schema_json["Properties"]["BrickColor"]["defaultKnown"],
+            false
+        );
+        assert_eq!(
+            schema_json["Properties"]["BrickColor"]["value"],
+            serde_json::Value::Null
+        );
+
+        // `Part.Color` is described by the database (Roblox's medium stone
+        // grey), so it stays known and the editor keeps offering it.
+        assert_eq!(schema_json["Properties"]["Color"]["defaultKnown"], true);
+        assert_eq!(schema_json["Properties"]["Color"]["value"], "#A3A2A5");
     }
 
     #[test]
@@ -241,8 +277,18 @@ mod tests {
         assert_eq!(properties["ColorMapContent"]["type"], "ContentId");
         assert_eq!(properties["UVOffset"]["type"], "Vector2");
         assert_eq!(properties["UVScale"]["type"], "Vector2");
+
+        // `Decal.Color3` is in the database (white), so it is offered as a
+        // default; the content properties are not, and an empty string is a
+        // value, not the absence of one — they must report themselves unknown.
+        assert_eq!(properties["Color3"]["defaultKnown"], true);
         assert_eq!(properties["Color3"]["value"], "#FFFFFF");
-        assert_eq!(properties["ColorMapContent"]["value"], "");
+        assert_eq!(properties["ColorMapContent"]["defaultKnown"], false);
+        assert_eq!(
+            properties["ColorMapContent"]["value"],
+            serde_json::Value::Null
+        );
+        assert_eq!(properties["TexturePack"]["defaultKnown"], true);
         assert_eq!(properties["TexturePack"]["value"], "");
         assert!(!properties["ColorMap"]["value"]
             .to_string()

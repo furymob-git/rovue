@@ -278,7 +278,7 @@ pub async fn execute(
     let cwd = std::env::current_dir()?;
     let config = RovueConfig::load_from_dir(&cwd)
         .unwrap_or_else(|_| RovueConfig::default_project(Some("RovueE2E")));
-    if matches!(config.sync_mode, SyncMode::ToDisk | SyncMode::Manual) {
+    if matches!(config.mode, SyncMode::ToDisk | SyncMode::Manual) {
         bail!("E2E sync tests require bidirectional or toStudio sync mode");
     }
 
@@ -406,7 +406,7 @@ pub async fn execute(
         unicode_roblox: SyncEngine::map_path_to_roblox(&unicode_dir, &watch_dir, &config),
         referenced_workspace: referenced_workspace.clone(),
         isolation_path: config
-            .effective_sync_rules()
+            .effective_tree_rules()
             .iter()
             .any(|rule| {
                 let target = rule.target.replace('.', "/");
@@ -1277,11 +1277,15 @@ async fn run_session(
             .await?,
         );
         outcomes.push(
-            wait_for_disk_script_enabled(
+            // Setting `Enabled` back to `true` puts the script at what a fresh
+            // instance of the class is, so the file must stop restating it. The
+            // step before this one proved the other half (a non-default value
+            // lands on disk); together they pin the rule from both sides.
+            wait_for_disk_property_absent(
                 &fixture.script_meta,
-                true,
+                "Enabled",
                 timeout_seconds,
-                "studio_to_disk_script_source_and_property_enabled",
+                "studio_to_disk_script_property_back_to_default_left_the_file",
             )
             .await?,
         );
@@ -2247,6 +2251,34 @@ async fn wait_for_disk_property_text(
                 name: name.to_string(),
                 passed: false,
                 message: format!("{property} did not persist as {expected}"),
+            });
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_disk_property_absent(
+    meta_path: &Path,
+    property: &str,
+    timeout_seconds: u64,
+    name: &str,
+) -> Result<TestOutcome> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    loop {
+        if let Ok(meta) = MetaFile::load_from_file(meta_path) {
+            if !meta.properties.contains_key(property) {
+                return Ok(TestOutcome {
+                    name: name.to_string(),
+                    passed: true,
+                    message: format!("{property} left the file: a fresh instance already holds it"),
+                });
+            }
+        }
+        if Instant::now() >= deadline {
+            return Ok(TestOutcome {
+                name: name.to_string(),
+                passed: false,
+                message: format!("{property} still restates what a fresh instance holds"),
             });
         }
         sleep(Duration::from_millis(50)).await;

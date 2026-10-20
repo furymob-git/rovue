@@ -98,4 +98,9 @@ assert.equal(logic.hasVisibleChildDirectory([
   { name: 'init.luau', type: 1 }
 ], Directory, ignored), false);
 
+assert.equal(logic.encodeUriList(['file:///a/meta.yaml', 'file:///b/meta.yaml']), 'file:///a/meta.yaml\r\nfile:///b/meta.yaml');
+assert.deepEqual(logic.decodeUriList('file:///a/meta.yaml\r\n# comment\r\n\r\nfile:///b/meta.yaml\r\n'), ['file:///a/meta.yaml', 'file:///b/meta.yaml']);
+assert.deepEqual(logic.decodeUriList('file:///x\r\n# note\r\n\r\n'), ['file:///x']);
+assert.deepEqual(logic.decodeUriList('file:///c\n# head\n\nftp://ignored'), ['file:///c', 'ftp://ignored']);
+
 console.log('explorer logic tests passed');

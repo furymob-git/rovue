@@ -7,19 +7,7 @@ use std::path::PathBuf;
 pub fn execute(path: PathBuf, args: Vec<String>, json_mode: bool) -> Result<()> {
     let meta_path = path.join("meta.yaml");
     if !meta_path.exists() {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "meta.yaml not found" })
-            );
-        } else {
-            eprintln!(
-                "{} meta.yaml not found at {}",
-                "Error:".red().bold(),
-                path.display()
-            );
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!("meta.yaml not found at {}", path.display()));
     }
 
     let mut meta = MetaFile::load_from_file(&meta_path)?;

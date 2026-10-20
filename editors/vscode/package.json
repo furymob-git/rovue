@@ -2,7 +2,7 @@
   "name": "rovue-vscode",
   "displayName": "Rovue",
   "description": "A Rust-powered Roblox project workflow for VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "publisher": "furymob-git",
   "repository": {
     "type": "git",
@@ -211,7 +211,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "check": "tsc --noEmit -p ./",
-    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js && node tests/color.js"
+    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js && node tests/color.js && node tests/schema-language.js"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

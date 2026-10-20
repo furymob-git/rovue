@@ -52,27 +52,27 @@ pub fn execute(
 
     let config_path = target_dir.join("rovue.yaml");
     if config_path.exists() && !force {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "Project already initialized. Use --force to overwrite." })
-            );
-        } else {
-            eprintln!(
-                "{} Project already initialized. Use --force to overwrite.",
-                "Error:".red().bold()
-            );
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!(
+            "Project already initialized. Use --force to overwrite."
+        ));
     }
 
     // `name` stays absent unless the user asked for one, so the fallback stays
     // the directory name.
-    let is_minimal = template.as_deref() == Some("minimal");
-    let config = if is_minimal {
-        RovueConfig::minimal_project(project_name.as_deref())
-    } else {
-        RovueConfig::default_project(project_name.as_deref())
+    //
+    // Every template writes an explicit `tree:`. The pre-1.0 behavior of
+    // silently mirroring 13 services is gone: a new project says what it syncs.
+    let template = template.as_deref().unwrap_or("service");
+    let config = match template {
+        // One service, mapped from `src/`. The smallest project that works.
+        "service" | "minimal" => RovueConfig::minimal_project(project_name.as_deref()),
+        // The whole place, service by service, written out so it can be trimmed.
+        "place" => RovueConfig::place_project(project_name.as_deref()),
+        other => {
+            return Err(anyhow::anyhow!(
+                "Unknown template '{other}'. Valid templates: service (one service mapped, the default), place (every place service, written out)."
+            ));
+        }
     };
 
     config.save_to_dir(&target_dir)?;
@@ -88,7 +88,9 @@ pub fn execute(
             json!({
                 "status": "success",
                 "name": display_name,
-                "path": target_dir.display().to_string()
+                "path": target_dir.display().to_string(),
+                "template": template,
+                "tree": config.effective_tree_rules(),
             })
         );
     } else {
@@ -97,6 +99,16 @@ pub fn execute(
             "✓".green().bold(),
             display_name.bold(),
             target_dir.display()
+        );
+        for rule in config.effective_tree_rules() {
+            println!(
+                "  {}",
+                format!("{} -> {}", rule.src.display(), rule.target).dimmed()
+            );
+        }
+        println!(
+            "{}",
+            "Edit the tree: entries in rovue.yaml to change what syncs.".dimmed()
         );
     }
 

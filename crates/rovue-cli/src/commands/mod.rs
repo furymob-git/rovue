@@ -1,5 +1,9 @@
 pub mod build;
+pub mod check;
+pub mod completions;
 pub mod cp;
+pub mod defaults;
+pub mod doctor;
 pub mod fmt;
 pub mod get;
 pub mod import;
@@ -11,6 +15,7 @@ pub mod pull;
 pub mod push;
 pub mod reset;
 pub mod rm;
+pub mod schema;
 pub mod serve;
 pub mod session;
 pub mod set;

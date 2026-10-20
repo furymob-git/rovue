@@ -6,30 +6,13 @@ use std::path::PathBuf;
 
 pub fn execute(src: PathBuf, dst: PathBuf, force: bool, json_mode: bool) -> Result<()> {
     if !src.exists() {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "Source path does not exist" })
-            );
-        } else {
-            eprintln!("{} Source path does not exist", "Error:".red().bold());
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!("Source path does not exist"));
     }
 
     if dst.exists() && !force {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": "Destination already exists. Use --force to overwrite." })
-            );
-        } else {
-            eprintln!(
-                "{} Destination already exists. Use --force to overwrite.",
-                "Error:".red().bold()
-            );
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!(
+            "Destination already exists. Use --force to overwrite."
+        ));
     }
 
     if dst.exists() && force {

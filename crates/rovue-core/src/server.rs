@@ -11,21 +11,386 @@ use crate::{Result, RovueError};
 use colored::Colorize;
 use futures_util::{SinkExt, StreamExt};
 use notify::RecursiveMode;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use walkdir::WalkDir;
 
-type Tx = mpsc::UnboundedSender<Message>;
+/// Bounded per-client outbound queue.
+///
+/// A bounded channel is what turns an unresponsive Studio into a detectable,
+/// evictable condition instead of an unbounded memory leak. An unbounded
+/// sender can never fail, so `retain(|tx| tx.send(..).is_ok())` could never
+/// remove anything, and every Studio reconnect leaked a forward task, a socket
+/// and a registry entry.
+type Tx = mpsc::Sender<Message>;
+
+/// Per-client queue capacity. Deep enough to absorb a burst — an initial tree
+/// push, a save storm — without evicting a client that is merely busy; shallow
+/// enough that a genuinely stuck socket is caught on the next broadcast.
+const CLIENT_CHANNEL_CAPACITY: usize = 256;
+
+/// Bounded capacity of the watcher -> sync-task event channel. The producer
+/// runs on the notify thread and must never block, so a full queue is handled
+/// by coalescing (see `watcher.rs`) rather than by waiting.
+const FILE_EVENT_CHANNEL_CAPACITY: usize = 1024;
+
+/// Liveness probe cadence for an idle client. A Lua Studio plugin and a Rust
+/// CLI test client both answer a WebSocket ping at the transport layer, so a
+/// closed or half-open connection is discovered even when no payload flows.
+const CLIENT_PING_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Identifies one registered connection for its whole lifetime. Assigned
+/// monotonically so a reconnecting client never inherits the id (or the stale
+/// queue) of the connection it replaced.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct ClientId(u64);
+
+impl ClientId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        ClientId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// One entry in a client registry: the bounded outbound queue plus the handle
+/// needed to stop the task draining it.
+///
+/// The abort handle is load-bearing. Dropping the sender alone does not free
+/// the socket: the forward task holds its own sender clone and parks forever on
+/// `rx.recv()`, so only aborting the task actually releases the socket and the
+/// registry entry.
+struct ClientEntry {
+    tx: Tx,
+    abort: tokio::task::AbortHandle,
+}
+
+/// The set of connected clients, keyed by connection so removal is exact.
+///
+/// A `std::sync::Mutex` is deliberate: it is only ever held for a synchronous
+/// map operation, never across an `.await`. That keeps the RAII removal guard
+/// sound (`Drop` cannot await) and lets `broadcast` snapshot the senders and
+/// release the lock before touching any queue.
+#[derive(Default)]
+struct ClientRegistry {
+    entries: StdMutex<HashMap<ClientId, ClientEntry>>,
+}
+
+impl ClientRegistry {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Recover the guard from a poisoned mutex instead of cascading one
+    /// unrelated panic into every later broadcast.
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ClientId, ClientEntry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn insert(&self, id: ClientId, tx: Tx, abort: tokio::task::AbortHandle) {
+        self.lock().insert(id, ClientEntry { tx, abort });
+    }
+
+    /// Drop a client and stop its forward task. Idempotent: removing an
+    /// already-evicted id is a no-op, so the RAII guard can always remove both
+    /// registries safely.
+    fn remove(&self, id: ClientId) -> Option<ClientEntry> {
+        let entry = self.lock().remove(&id);
+        if let Some(ref entry) = entry {
+            entry.abort.abort();
+        }
+        entry
+    }
+
+    /// Fan one message out to every client without ever holding the registry
+    /// lock across a send.
+    ///
+    /// A `try_send` failure means the client's bounded queue is full (`Full`) or
+    /// its forward task is gone (`Closed`): either way the client is dead or too
+    /// far behind, so it is evicted here and will resync on reconnect. Blocking
+    /// on a slow client would stall the watcher thread and every other session —
+    /// exactly the failure this replaces.
+    fn broadcast(&self, message: Message) {
+        let recipients: Vec<(ClientId, Tx)> = {
+            let entries = self.lock();
+            entries
+                .iter()
+                .map(|(id, entry)| (*id, entry.tx.clone()))
+                .collect()
+        };
+        for (id, tx) in recipients {
+            if let Err(error) = tx.try_send(message.clone()) {
+                warn!(
+                    "Dropping unresponsive client {} ({}); it will resync on reconnect",
+                    id.0, error
+                );
+                self.remove(id);
+            }
+        }
+    }
+}
+
+/// Best-effort reply to a single client.
+///
+/// `try_send` keeps the receive loop from parking on a client that stopped
+/// reading: a full queue is the same eviction signal `broadcast` acts on, and a
+/// dropped ack is recoverable because the client resyncs on reconnect.
+fn reply(tx: &Tx, message: Message) {
+    if let Err(error) = tx.try_send(message) {
+        warn!("Could not reply to a client: {}", error);
+    }
+}
+
+/// Removes this session's registry entries when the connection handler exits —
+/// normally, early via `?`, or while unwinding from a panic.
+///
+/// Owning the removal in `Drop` closes every exit path at once. Without it, an
+/// early return or a panic would strand the entry (and its socket) forever,
+/// which is how a reconnect loop leaked a task per connection.
+struct ClientGuard {
+    id: ClientId,
+    clients: Arc<ClientRegistry>,
+    test_clients: Arc<ClientRegistry>,
+}
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        self.clients.remove(self.id);
+        // The same session may also be registered as a test client; the id is
+        // shared, so the same entry can never be left behind.
+        self.test_clients.remove(self.id);
+    }
+}
+
+/// How long a file's last broadcast payload is remembered for duplicate
+/// suppression. The decision itself is made on the file content, so this only
+/// bounds how much memory the bookkeeping can use.
+const DUPLICATE_PAYLOAD_WINDOW: Duration = Duration::from_secs(30);
+
+/// What a payload actually changes on the wire (its transaction id is fresh on
+/// every new payload, so it cannot be part of the comparison).
+fn change_key(payload: &SyncPayload) -> String {
+    format!("{:?}|{:?}", payload.action, payload.data)
+}
+
+/// True when a watcher notification should be forwarded to Studio.
+///
+/// One file write produces several notifications on Windows, so a repeat of the
+/// last change for the same file (identical action, data and content) is
+/// dropped. A file edited back to an earlier value still gets through, because
+/// the content fingerprint recorded in between no longer matches.
+fn should_forward_change(
+    seen: &mut HashMap<PathBuf, (String, Option<u64>, Instant)>,
+    path: &Path,
+    change: String,
+) -> bool {
+    let now = Instant::now();
+    seen.retain(|_, (_, _, emitted_at)| now.duration_since(*emitted_at) < DUPLICATE_PAYLOAD_WINDOW);
+
+    let fingerprint = SyncEngine::file_fingerprint(path);
+    // A deleted file reports no fingerprint. Keying the duplicate window on
+    // `None == None` dropped legitimate repeat removals inside the window, so
+    // only apply duplicate suppression to files that still exist.
+    if fingerprint.is_some()
+        && seen.get(path).is_some_and(|(last, last_fingerprint, _)| {
+            *last == change && *last_fingerprint == fingerprint
+        })
+    {
+        return false;
+    }
+
+    seen.insert(path.to_path_buf(), (change, fingerprint, now));
+    true
+}
+
+const MAX_SNAPSHOT_CHUNKS: u64 = 10_000;
+const MAX_SNAPSHOT_INSTANCES: usize = 250_000;
+
+/// Pure accumulator for a Studio snapshot streamed over multiple WebSocket
+/// chunks. One instance per connection gives single-flight; chunks are
+/// deduplicated by index and an assembly only finishes once every index in
+/// `1..=total_chunks` is present.
+#[derive(Clone, Default)]
+pub struct SnapshotChunk {
+    pub snapshot_id: Option<String>,
+    pub chunk_index: u64,
+    pub total_chunks: u64,
+    pub instances: Vec<crate::diff::StudioInstanceSnapshot>,
+}
+
+#[derive(Clone, Default)]
+pub struct SnapshotAssembly {
+    snapshot_id: Option<String>,
+    total_chunks: u64,
+    chunks: BTreeMap<u64, Vec<crate::diff::StudioInstanceSnapshot>>,
+    instance_count: usize,
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum SnapshotAssemblyError {
+    #[error("snapshot id mismatch; chunk discarded")]
+    IdMismatch,
+    #[error("chunk index {index} is out of range for {total} chunks")]
+    BadChunkIndex { index: u64, total: u64 },
+    #[error("too many snapshot chunks: {0} exceeds the limit")]
+    TooManyChunks(u64),
+    #[error("too many snapshot instances: {0} exceeds the limit")]
+    TooManyInstances(usize),
+    #[error("snapshot is incomplete ({have}/{total} chunks)")]
+    Incomplete { have: usize, total: u64 },
+}
+
+impl SnapshotAssembly {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(
+        &mut self,
+        snapshot_id: Option<String>,
+        chunk_index: u64,
+        total_chunks: u64,
+        instances: Vec<crate::diff::StudioInstanceSnapshot>,
+    ) -> std::result::Result<(), SnapshotAssemblyError> {
+        if total_chunks == 0 {
+            return Err(SnapshotAssemblyError::BadChunkIndex {
+                index: chunk_index,
+                total: total_chunks,
+            });
+        }
+        if total_chunks > MAX_SNAPSHOT_CHUNKS {
+            return Err(SnapshotAssemblyError::TooManyChunks(total_chunks));
+        }
+        if chunk_index == 0 || chunk_index > total_chunks {
+            return Err(SnapshotAssemblyError::BadChunkIndex {
+                index: chunk_index,
+                total: total_chunks,
+            });
+        }
+        if self.total_chunks != 0 && total_chunks != self.total_chunks && total_chunks > 0 {
+            // Accept the latest stated total (still capped above).
+            self.total_chunks = total_chunks;
+        } else if self.total_chunks == 0 {
+            self.total_chunks = total_chunks;
+        }
+
+        if let Some(id) = snapshot_id.as_ref() {
+            if let Some(existing) = self.snapshot_id.as_ref() {
+                if existing != id {
+                    // Discard chunks from a different snapshot id. Reported as a
+                    // successful no-op so callers can keep going.
+                    return Ok(());
+                }
+            } else {
+                self.snapshot_id = Some(id.clone());
+            }
+        }
+
+        // Deduplicate repeated chunk indices without double-appending.
+        if self.chunks.contains_key(&chunk_index) {
+            return Ok(());
+        }
+
+        if self.chunks.len() >= MAX_SNAPSHOT_CHUNKS as usize {
+            return Err(SnapshotAssemblyError::TooManyChunks(
+                self.chunks.len() as u64 + 1,
+            ));
+        }
+        if self.instance_count + instances.len() > MAX_SNAPSHOT_INSTANCES {
+            return Err(SnapshotAssemblyError::TooManyInstances(
+                self.instance_count + instances.len(),
+            ));
+        }
+
+        self.instance_count += instances.len();
+        self.chunks.insert(chunk_index, instances);
+        Ok(())
+    }
+
+    /// Variant allowing the snapshot id to be passed last.
+    pub fn push_with_id_last(
+        &mut self,
+        chunk_index: u64,
+        total_chunks: u64,
+        instances: Vec<crate::diff::StudioInstanceSnapshot>,
+        snapshot_id: Option<String>,
+    ) -> std::result::Result<(), SnapshotAssemblyError> {
+        self.push(snapshot_id, chunk_index, total_chunks, instances)
+    }
+
+    /// Variant allowing the snapshot id to be omitted; treated as "no id".
+    pub fn push_instances(
+        &mut self,
+        chunk_index: u64,
+        total_chunks: u64,
+        instances: Vec<crate::diff::StudioInstanceSnapshot>,
+    ) -> std::result::Result<(), SnapshotAssemblyError> {
+        self.push(None, chunk_index, total_chunks, instances)
+    }
+
+    pub fn push_chunk(
+        &mut self,
+        chunk: SnapshotChunk,
+    ) -> std::result::Result<(), SnapshotAssemblyError> {
+        self.push(
+            chunk.snapshot_id,
+            chunk.chunk_index,
+            chunk.total_chunks,
+            chunk.instances,
+        )
+    }
+
+    pub fn is_complete(&self) -> bool {
+        if self.total_chunks == 0 {
+            return false;
+        }
+        (1..=self.total_chunks).all(|i| self.chunks.contains_key(&i))
+    }
+
+    pub fn finish(
+        &mut self,
+    ) -> std::result::Result<Vec<crate::diff::StudioInstanceSnapshot>, SnapshotAssemblyError> {
+        if !self.is_complete() {
+            return Err(SnapshotAssemblyError::Incomplete {
+                have: self.chunks.len(),
+                total: self.total_chunks,
+            });
+        }
+        let mut all = Vec::with_capacity(self.instance_count);
+        for i in 1..=self.total_chunks {
+            if let Some(chunk) = self.chunks.get(&i) {
+                all.extend(chunk.clone());
+            }
+        }
+        // Reset so the assembly can be reused.
+        self.chunks.clear();
+        self.instance_count = 0;
+        self.total_chunks = 0;
+        self.snapshot_id = None;
+        Ok(all)
+    }
+
+    pub fn clear(&mut self) {
+        self.chunks.clear();
+        self.instance_count = 0;
+        self.total_chunks = 0;
+        self.snapshot_id = None;
+    }
+}
 
 pub struct RovueServer {
     pub config: RovueConfig,
@@ -54,7 +419,7 @@ impl RovueServer {
         reconcile: bool,
     ) -> Self {
         if let Some(mode) = mode_override {
-            config.sync_mode = mode;
+            config.mode = mode;
         }
         Self {
             config,
@@ -79,13 +444,13 @@ impl RovueServer {
             info!(
                 "Starting Rovue WebSocket server on {} [mode: {}] watching {}",
                 addr_str,
-                self.config.sync_mode,
+                self.config.mode,
                 self.watch_dir.display()
             );
         }
 
-        let clients: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
-        let test_clients: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
+        let clients: Arc<ClientRegistry> = Arc::new(ClientRegistry::new());
+        let test_clients: Arc<ClientRegistry> = Arc::new(ClientRegistry::new());
         let studio_hello: Arc<Mutex<Option<SyncPayload>>> = Arc::new(Mutex::new(None));
         let latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>> =
             Arc::new(Mutex::new(None));
@@ -94,25 +459,44 @@ impl RovueServer {
         let sync_engine = SyncEngine::new();
 
         let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let (file_tx, mut file_rx) = mpsc::unbounded_channel::<FileChangeEvent>();
+        let (file_tx, mut file_rx) = mpsc::channel::<FileChangeEvent>(FILE_EVENT_CHANNEL_CAPACITY);
+        // `root:` is normally relative (`src`) while `current_dir` is absolute,
+        // so compare absolute to absolute. Otherwise the `starts_with` check
+        // below never matched and `src` ended up watched twice (once on its own,
+        // once through the recursive project-root watch), which delivered two
+        // identical payloads to Studio for every single disk edit.
+        let watch_absolute = if self.watch_dir.is_absolute() {
+            self.watch_dir.clone()
+        } else {
+            current_dir.join(&self.watch_dir)
+        };
         // Watch the sync directory recursively. When it lives inside the project
         // root, watch the root only non-recursively so `rovue.yaml` edits are
         // seen without the backend emitting duplicate events for every synced
         // file (which previously produced double Disk -> Studio updates).
-        let watch_targets: Vec<(PathBuf, RecursiveMode)> = if self.watch_dir == current_dir {
+        let watch_targets: Vec<(PathBuf, RecursiveMode)> = if watch_absolute == current_dir {
             vec![(current_dir.clone(), RecursiveMode::Recursive)]
-        } else if self.watch_dir.starts_with(&current_dir) {
+        } else if watch_absolute.starts_with(&current_dir) {
             vec![
-                (self.watch_dir.clone(), RecursiveMode::Recursive),
+                (watch_absolute.clone(), RecursiveMode::Recursive),
                 (current_dir.clone(), RecursiveMode::NonRecursive),
             ]
         } else {
             vec![
-                (self.watch_dir.clone(), RecursiveMode::Recursive),
+                (watch_absolute.clone(), RecursiveMode::Recursive),
                 (current_dir.clone(), RecursiveMode::Recursive),
             ]
         };
-        let _watcher = CoreWatcher::start_watching(&watch_targets, file_tx)?;
+        let _watcher =
+            CoreWatcher::start_watching(&watch_targets, &self.config.watch, &current_dir, file_tx)?;
+
+        // The capture is a project artifact, so it belongs beside `rovue.yaml`
+        // and not in whatever directory the process was started from: `rovue
+        // serve` run from a subdirectory would otherwise write a `defaults.json`
+        // the CLI never reads. The sync root is always inside the project, which
+        // makes it the honest place to start looking.
+        let project_dir = crate::defaults::find_project_root(&watch_absolute)
+            .unwrap_or_else(|| current_dir.clone());
 
         let clients_clone = Arc::clone(&clients);
         let test_clients_clone = Arc::clone(&test_clients);
@@ -121,6 +505,12 @@ impl RovueServer {
         let watch_dir_clone = self.watch_dir.clone();
         let base_dir_clone = current_dir.clone();
         let verbose_mode = self.verbose;
+        // Last change broadcast for each file plus the content fingerprint it
+        // was built from, used to collapse the duplicate notifications the
+        // platform emits for one write. Re-sending the same change is a no-op
+        // for Studio, so a file is only forwarded when its content actually
+        // changed (a file edited back to an earlier value still syncs).
+        let mut last_payloads: HashMap<PathBuf, (String, Option<u64>, Instant)> = HashMap::new();
 
         tokio::spawn(async move {
             while let Some(event) = file_rx.recv().await {
@@ -148,7 +538,7 @@ impl RovueServer {
                 if filename == "rovue.yaml" {
                     if let Ok(mut new_config) = RovueConfig::load_from_dir(&base_dir_clone) {
                         if let Some(mode) = self.mode_override {
-                            new_config.sync_mode = mode;
+                            new_config.mode = mode;
                         }
                         if verbose_mode {
                             info!("Reloaded rovue.yaml configuration!");
@@ -163,30 +553,55 @@ impl RovueServer {
                                 "name": new_config.project_name(&base_dir_clone),
                                 "version": new_config.version,
                                 "placeId": new_config.place_id,
-                                "syncMode": new_config.sync_mode,
+                                "syncMode": new_config.mode,
                                 "priority": new_config.priority,
                                 "syncRoots": new_config.sync_roots,
                                 "verbose": verbose_mode,
                                 "reconcile": reconcile_enabled(&new_config, self.reconcile),
-                                "sync": new_config.effective_sync_rules(),
-                                "reflectionProperties": ReflectionEngine::serializable_properties_map()
+                                "sync": new_config.effective_tree_rules(),
+                                "reflectionProperties": ReflectionEngine::serializable_properties_map(),
+                                "protectedProperties": ReflectionEngine::protected_properties_map()
                             }),
                         );
 
                         if let Ok(json_str) = serde_json::to_string(&handshake_payload) {
-                            let msg = Message::Text(json_str);
-                            let mut client_list = clients_clone.lock().await;
-                            client_list.retain(|tx| tx.send(msg.clone()).is_ok());
+                            // Saving the file with an editor fires several
+                            // notifications in a row; only one handshake is
+                            // useful, so the activity log does not fill up with
+                            // identical "Connected" lines.
+                            if should_forward_change(
+                                &mut last_payloads,
+                                path,
+                                change_key(&handshake_payload),
+                            ) {
+                                let msg = Message::Text(json_str);
+                                clients_clone.broadcast(msg);
+                            }
                         }
                     }
                     continue;
                 }
 
                 let current_config = config_state_clone.lock().await.clone();
-                if matches!(
-                    current_config.sync_mode,
-                    SyncMode::ToDisk | SyncMode::Manual
-                ) {
+                if matches!(current_config.mode, SyncMode::ToDisk | SyncMode::Manual) {
+                    continue;
+                }
+
+                // Only `rovue.yaml` lives outside the sync directory (it is seen
+                // through the non-recursive project-root watch). Anything else
+                // has to be inside it, otherwise the path has no Roblox
+                // counterpart and mapping it broadcasts a raw absolute path such
+                // as `game/C:/Users/.../src/Workspace`, which Studio answers with
+                // a flood of failed `Instance.new` calls.
+                if !SyncEngine::path_is_inside_watch_dir(path, &watch_dir_clone) {
+                    if verbose_mode {
+                        println!(
+                            "{} Ignoring change outside {}: {}",
+                            "[watch]".yellow().bold(),
+                            watch_dir_clone.display(),
+                            path.display().to_string().dimmed()
+                        );
+                    }
                     continue;
                 }
 
@@ -205,6 +620,34 @@ impl RovueServer {
                 };
 
                 if let Ok(Some(payload)) = payload_res {
+                    // Files inside the watch directory can still be outside every
+                    // sync rule (leftovers from an older, unscoped pull).
+                    // Broadcasting them would recreate that stray tree in Studio.
+                    if let Some(target) = payload.data.get("path").and_then(|value| value.as_str())
+                    {
+                        if !crate::diff::path_is_in_sync_scope(target, &current_config)
+                            || !crate::diff::allows_disk_to_studio(target, &current_config)
+                        {
+                            if verbose_mode {
+                                println!(
+                                    "{} Ignoring {} outside the project's sync rules",
+                                    "[watch]".yellow().bold(),
+                                    target.dimmed()
+                                );
+                            }
+                            continue;
+                        }
+                    }
+
+                    if !should_forward_change(&mut last_payloads, path, change_key(&payload)) {
+                        continue;
+                    }
+
+                    let json_str = match serde_json::to_string(&payload) {
+                        Ok(json_str) => json_str,
+                        Err(_) => continue,
+                    };
+
                     let path_desc = payload
                         .data
                         .get("path")
@@ -218,17 +661,29 @@ impl RovueServer {
                             path_desc.bold()
                         );
                     }
-                    if let Ok(json_str) = serde_json::to_string(&payload) {
-                        let msg = Message::Text(json_str);
-                        let mut client_list = clients_clone.lock().await;
-                        client_list.retain(|tx| tx.send(msg.clone()).is_ok());
-                    }
+
+                    let msg = Message::Text(json_str);
+                    clients_clone.broadcast(msg);
+
                     broadcast_test_trace(&test_clients_clone, "DISK_TO_STUDIO", &payload).await;
                 }
             }
         });
 
-        while let Ok((stream, _)) = listener.accept().await {
+        loop {
+            // A transient accept error — EMFILE, ECONNABORTED, a peer that
+            // vanished mid-handshake — must not end the loop: the listener is
+            // still bound and the next connection would otherwise have no one
+            // to accept it. Log, back off briefly so a persistent error cannot
+            // spin the CPU, and keep serving.
+            let (stream, _address) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    warn!("Accept failed: {}", error);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
             let clients_ref = Arc::clone(&clients);
             let test_clients_ref = Arc::clone(&test_clients);
             let studio_hello_ref = Arc::clone(&studio_hello);
@@ -237,7 +692,7 @@ impl RovueServer {
             let sync_ref = sync_engine.clone();
             let config_state_ref = Arc::clone(&config_state);
             let watch_dir_ref = self.watch_dir.clone();
-            let project_dir_ref = current_dir.clone();
+            let project_dir_ref = project_dir.clone();
             let verbose = self.verbose;
             let reconcile = self.reconcile;
 
@@ -264,8 +719,6 @@ impl RovueServer {
                 }
             });
         }
-
-        Ok(())
     }
 }
 
@@ -274,8 +727,22 @@ impl RovueServer {
 /// CLI syncs disable it entirely.
 fn reconcile_enabled(config: &RovueConfig, server_allows_reconcile: bool) -> bool {
     server_allows_reconcile
+        && config.reconcile
         && config.priority == PriorityOption::Ask
-        && config.sync_mode == SyncMode::Bidirectional
+        && config.mode == SyncMode::Bidirectional
+}
+
+/// Describe a disk instance that will not be pushed to Studio.
+///
+/// A path with no Roblox counterpart is the case worth naming: the Roblox side
+/// is empty or a stray path, so the disk path is what tells the user which
+/// directory or file is being skipped, and why it cannot be synced.
+fn unpushed_note(disk_path: &Path, roblox_path: &str) -> String {
+    if SyncEngine::is_valid_roblox_path(roblox_path) {
+        roblox_path.to_string()
+    } else {
+        format!("{} (no Roblox counterpart)", disk_path.display())
+    }
 }
 
 fn sort_node_paths_parent_first(paths: &mut [PathBuf]) {
@@ -290,8 +757,8 @@ fn sort_node_paths_parent_first(paths: &mut [PathBuf]) {
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     stream: TcpStream,
-    clients: Arc<Mutex<Vec<Tx>>>,
-    test_clients: Arc<Mutex<Vec<Tx>>>,
+    clients: Arc<ClientRegistry>,
+    test_clients: Arc<ClientRegistry>,
     studio_hello: Arc<Mutex<Option<SyncPayload>>>,
     latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>>,
     pending_disk_sync: Arc<Mutex<Option<Tx>>>,
@@ -310,9 +777,7 @@ async fn handle_connection(
         .map_err(|e| RovueError::Generic(e.to_string()))?;
 
     let (mut ws_sender, mut ws_receiver) = ws_stream.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-
-    clients.lock().await.push(tx.clone());
+    let (tx, mut rx) = mpsc::channel::<Message>(CLIENT_CHANNEL_CAPACITY);
 
     if verbose {
         println!(
@@ -328,13 +793,14 @@ async fn handle_connection(
             "name": project_name,
             "version": config.version,
             "placeId": config.place_id,
-            "syncMode": config.sync_mode,
+            "syncMode": config.mode,
             "priority": config.priority,
             "syncRoots": config.sync_roots,
             "verbose": verbose,
             "reconcile": reconcile_enabled(&config, reconcile),
-            "sync": config.effective_sync_rules(),
-            "reflectionProperties": ReflectionEngine::serializable_properties_map()
+            "sync": config.effective_tree_rules(),
+            "reflectionProperties": ReflectionEngine::serializable_properties_map(),
+            "protectedProperties": ReflectionEngine::protected_properties_map()
         }),
     );
 
@@ -351,11 +817,26 @@ async fn handle_connection(
         let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
         sort_node_paths_parent_first(&mut node_paths);
 
+        let mut outside_scope: Vec<String> = Vec::new();
+
         for node_path in node_paths {
             let Some(node) = parsed_dom.nodes.get(&node_path) else {
                 continue;
             };
             let roblox_path = SyncEngine::map_path_to_roblox(&node.path, &watch_dir, &config);
+
+            // A directory inside the watch directory can still be outside every
+            // sync rule (leftovers from an older, unscoped pull). Pushing it
+            // would create that stray tree in Studio as bogus instances that a
+            // plugin cannot even construct.
+            let normalized_roblox_path = crate::diff::normalize_roblox_path(&roblox_path);
+            if crate::diff::is_ignored_roblox_path(&normalized_roblox_path)
+                || !crate::diff::path_is_in_sync_scope(&roblox_path, &config)
+                || !crate::diff::allows_disk_to_studio(&roblox_path, &config)
+            {
+                outside_scope.push(unpushed_note(&node.path, &roblox_path));
+                continue;
+            }
 
             let create_payload = SyncPayload::new(
                 SyncAction::CreateInstance,
@@ -393,6 +874,8 @@ async fn handle_connection(
                 }
             }
         }
+
+        SyncEngine::report_skipped_paths("disk", &outside_scope);
     }
 
     // A Studio plugin may connect before the CLI test client. Replay the last
@@ -404,15 +887,74 @@ async fn handle_connection(
         }
     }
 
-    tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let _ = ws_sender.send(msg).await;
+    // The forward task owns the sink. It exits as soon as the socket write
+    // fails (a dead peer) and aborts nothing else, so a disconnecting client is
+    // noticed promptly instead of leaking a task parked on `rx.recv()`.
+    //
+    // A periodic ping is a cheap liveness probe: a half-open TCP connection
+    // (Studio closed abruptly) produces no read error, so without a write the
+    // task would linger until the OS gave up.
+    let forward = tokio::spawn(async move {
+        let mut ping = tokio::time::interval(CLIENT_PING_INTERVAL);
+        // `interval` fires its first tick immediately; consume it so the first
+        // probe is genuinely one interval away.
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                maybe = rx.recv() => match maybe {
+                    Some(message) => {
+                        if ws_sender.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    if ws_sender.send(Message::Ping(Vec::new())).await.is_err() {
+                        break;
+                    }
+                }
+            }
         }
     });
 
+    // Register only now, after the direct initial-tree push has drained over the
+    // socket: registering earlier would let broadcasts queue against a forward
+    // task that is not running yet, and a large initial tree could then trip the
+    // bounded queue and evict a client that was in fact healthy.
+    let client_id = ClientId::next();
+    let abort = forward.abort_handle();
+    clients.insert(client_id, tx.clone(), abort.clone());
+    // Drop (not abort) the JoinHandle: the task is detached and lives until its
+    // socket dies or the guard/registry aborts it.
+    drop(forward);
+    // RAII removal: however this handler returns — early `?`, a panic, or the
+    // normal end of the receive loop — the registry entries and the forward
+    // task go away with it.
+    let _registration = ClientGuard {
+        id: client_id,
+        clients: Arc::clone(&clients),
+        test_clients: Arc::clone(&test_clients),
+    };
+
     let watch_dir_clone = watch_dir.clone();
     let mut studio_transaction_id = None;
+    // One Studio answers the capture request, and only its final chunk writes the
+    // file: a half-written `defaults.json` would be worse than none at all.
+    let mut defaults_capture: Option<(crate::defaults::DefaultRegistry, u64)> = None;
+    let mut snapshot_assembly: Option<SnapshotAssembly> = None;
     let mut registered_as_test_client = false;
+    // The engine version the connected Studio reported, kept so a reconnect (or
+    // a repeated hello) can be compared against the capture without re-parsing.
+    let mut studio_engine_version: Option<String> = None;
+    // The version comparison asks for a fresh capture at most once per session
+    // for the same mismatch; a second hello must not re-probe hundreds of
+    // classes.
+    let mut capture_re_requested = false;
+    // A plugin that reports no parseable version must not lose the project's
+    // defaults; say so once instead of on every payload.
+    let mut version_warning_emitted = false;
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
@@ -433,11 +975,14 @@ async fn handle_connection(
                 // Re-read the live configuration so `rovue.yaml` edits apply to
                 // Studio clients that are already connected.
                 let current_config = config_state.lock().await.clone();
-                let sync_mode = current_config.sync_mode;
+                let sync_mode = current_config.mode;
                 let config_clone = current_config;
 
                 if payload.source == "TEST_RUNNER" && !registered_as_test_client {
-                    test_clients.lock().await.push(tx.clone());
+                    // Same session, same queue: register the identical sender
+                    // and abort handle under the same id so the RAII guard can
+                    // remove both registries with one lookup.
+                    test_clients.insert(client_id, tx.clone(), abort.clone());
                     registered_as_test_client = true;
                 }
 
@@ -466,7 +1011,109 @@ async fn handle_connection(
                     continue;
                 }
 
+                // A capture describes the engine, not the file tree, so it has to
+                // work in every sync mode and must never reach the disk writer.
+                // What it produces is the file that lets later runs — Studio
+                // closed — answer with real defaults instead of "unknown".
+                if payload.action == SyncAction::DefaultsCapture {
+                    let engine_version = payload
+                        .data
+                        .get("engineVersion")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    // The capture is the engine's own answer. If the hello
+                    // already named a generation, surface a disagreement instead
+                    // of recording a different build's defaults unremarked.
+                    if let Some(hello_version) = studio_engine_version.as_deref() {
+                        if crate::defaults::generation_component(hello_version)
+                            != crate::defaults::generation_component(engine_version)
+                        {
+                            warn!(
+                                "Capture reports engine {} but Studio's hello reported {}",
+                                engine_version, hello_version
+                            );
+                        }
+                    }
+                    let chunk_index = payload
+                        .data
+                        .get("chunkIndex")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1);
+                    let total_chunks = payload
+                        .data
+                        .get("totalChunks")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1);
+
+                    let chunk = crate::defaults::DefaultRegistry::from_json(&json!({
+                        "studioVersion": engine_version,
+                        "source": "rovue-plugin",
+                        "classes": payload
+                            .data
+                            .get("classes")
+                            .cloned()
+                            .unwrap_or_else(|| json!({})),
+                    }));
+
+                    if chunk_index <= 1 || defaults_capture.is_none() {
+                        defaults_capture = Some((chunk, total_chunks));
+                    } else if let Some((accumulated, _)) = defaults_capture.as_mut() {
+                        accumulated.merge_from(&chunk);
+                    }
+
+                    if chunk_index < total_chunks {
+                        continue;
+                    }
+
+                    let Some((registry, _)) = defaults_capture.take() else {
+                        continue;
+                    };
+                    if registry.is_empty() {
+                        // Never write an empty capture: `defaults.json` existing
+                        // and knowing nothing is worse than it not existing.
+                        println!(
+                            "{} Studio captured no default at all; nothing was written.",
+                            "·".yellow().bold()
+                        );
+                        continue;
+                    }
+
+                    let path = crate::defaults::project_capture_path(&project_dir);
+                    match registry.save(&path) {
+                        Ok(()) => {
+                            println!(
+                                "{} Captured {} default(s) across {} class(es) into {} (engine {})",
+                                "✓".green().bold(),
+                                registry.property_count(),
+                                registry.class_count(),
+                                path.display(),
+                                registry.studio_version().unwrap_or("unknown")
+                            );
+                            // The answer came from the Studio that is connected
+                            // right now, so it is this engine's word even if the
+                            // project held nothing (or a stale capture) before:
+                            // hot-swap it in and trust it immediately rather than
+                            // waiting for a restart.
+                            crate::defaults::install(registry);
+                        }
+                        Err(error) => eprintln!(
+                            "{} Could not write {}: {}",
+                            "✗".red().bold(),
+                            path.display(),
+                            error
+                        ),
+                    }
+                    continue;
+                }
+
                 if payload.action == SyncAction::StudioSnapshot {
+                    let snapshot_id = payload
+                        .data
+                        .get("snapshotId")
+                        .or_else(|| payload.data.get("snapshotID"))
+                        .or_else(|| payload.data.get("snapshot_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
                     let chunk_index = payload
                         .data
                         .get("chunkIndex")
@@ -490,19 +1137,37 @@ async fn handle_connection(
                             None => Vec::new(),
                         };
 
-                    let mut snapshot_lock = latest_studio_snapshot.lock().await;
-                    if chunk_index == 1 || snapshot_lock.is_none() {
-                        *snapshot_lock = Some(instances);
-                    } else if let Some(existing) = snapshot_lock.as_mut() {
-                        existing.extend(instances);
+                    // Single-flight per connection: accumulate locally, only acting
+                    // once every chunk has arrived. On error/disconnect the partial
+                    // state below is simply dropped.
+                    if snapshot_assembly.is_none() {
+                        snapshot_assembly = Some(SnapshotAssembly::new());
+                    }
+                    if let Some(assembly) = snapshot_assembly.as_mut() {
+                        if let Err(e) =
+                            assembly.push(snapshot_id, chunk_index, total_chunks, instances)
+                        {
+                            warn!("Studio snapshot chunk rejected: {}", e);
+                            // Cap exceeded: drop the partial state rather than
+                            // letting it grow forever.
+                            snapshot_assembly = None;
+                            continue;
+                        }
                     }
 
-                    if chunk_index < total_chunks {
+                    let mut assembly_is_complete = false;
+                    if let Some(assembly) = snapshot_assembly.as_ref() {
+                        assembly_is_complete = assembly.is_complete();
+                    }
+                    if !assembly_is_complete {
                         continue;
                     }
 
-                    let complete_instances = snapshot_lock.clone().unwrap_or_default();
-                    drop(snapshot_lock);
+                    let complete_instances = match snapshot_assembly.as_mut() {
+                        Some(assembly) => assembly.finish().unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                    snapshot_assembly = None;
 
                     if let Some(requester_tx) = pending_disk_sync.lock().await.take() {
                         println!(
@@ -517,7 +1182,7 @@ async fn handle_connection(
                             &sync_engine,
                         );
                         if let Ok(json_str) = serde_json::to_string(&ack) {
-                            let _ = requester_tx.send(Message::Text(json_str));
+                            reply(&requester_tx, Message::Text(json_str));
                         }
                         continue;
                     }
@@ -527,12 +1192,29 @@ async fn handle_connection(
                     if !reconcile_enabled(&config_clone, reconcile) {
                         let ack = match config_clone.priority {
                             PriorityOption::Disk => {
-                                overwrite_studio_from_disk(
+                                match overwrite_studio_from_disk(
                                     &clients,
                                     &watch_dir_clone,
                                     &config_clone,
                                 )
-                                .await?
+                                .await
+                                {
+                                    Ok(ack) => ack,
+                                    Err(error) => {
+                                        // A failed overwrite must not tear down
+                                        // the session: report it to this client
+                                        // and keep the connection alive.
+                                        warn!("Failed to update Roblox Studio: {}", error);
+                                        SyncPayload::new(
+                                            SyncAction::Ack,
+                                            json!({
+                                                "status": "error",
+                                                "action": "FORCE_OVERWRITE_STUDIO",
+                                                "error": error.to_string()
+                                            }),
+                                        )
+                                    }
+                                }
                             }
                             PriorityOption::Studio => overwrite_disk_from_studio(
                                 &complete_instances,
@@ -543,7 +1225,7 @@ async fn handle_connection(
                             PriorityOption::Ask => continue,
                         };
                         if let Ok(json_str) = serde_json::to_string(&ack) {
-                            let _ = tx.send(Message::Text(json_str));
+                            reply(&tx, Message::Text(json_str));
                         }
                         continue;
                     }
@@ -579,7 +1261,7 @@ async fn handle_connection(
                             }),
                         );
                         if let Ok(json_str) = serde_json::to_string(&diff_payload) {
-                            let _ = tx.send(Message::Text(json_str));
+                            reply(&tx, Message::Text(json_str));
                         }
                     }
                     continue;
@@ -627,7 +1309,7 @@ async fn handle_connection(
                                 &sync_engine,
                             );
                             if let Ok(json_str) = serde_json::to_string(&ack) {
-                                let _ = tx.send(Message::Text(json_str));
+                                reply(&tx, Message::Text(json_str));
                             }
                         } else {
                             // Request fresh snapshot from Studio clients
@@ -635,7 +1317,7 @@ async fn handle_connection(
                             let req = SyncPayload::new(
                                 SyncAction::RequestSnapshot,
                                 json!({
-                                    "sync": config_clone.effective_sync_rules(),
+                                    "sync": config_clone.effective_tree_rules(),
                                     "syncRoots": config_clone.sync_roots
                                 }),
                             );
@@ -647,7 +1329,7 @@ async fn handle_connection(
                         {
                             Ok(ack) => {
                                 if let Ok(json_str) = serde_json::to_string(&ack) {
-                                    let _ = tx.send(Message::Text(json_str));
+                                    reply(&tx, Message::Text(json_str));
                                 }
                             }
                             Err(e) => {
@@ -665,7 +1347,7 @@ async fn handle_connection(
                                     }),
                                 );
                                 if let Ok(json_str) = serde_json::to_string(&ack) {
-                                    let _ = tx.send(Message::Text(json_str));
+                                    reply(&tx, Message::Text(json_str));
                                 }
                             }
                         }
@@ -682,7 +1364,79 @@ async fn handle_connection(
                 ) {
                     if payload.action == SyncAction::ClientHello && payload.source == "STUDIO" {
                         studio_transaction_id = Some(payload.transaction_id.clone());
+                        studio_engine_version = payload
+                            .data
+                            .get("engineVersion")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
                         *studio_hello.lock().await = Some(payload.clone());
+
+                        // A capture belongs to one engine generation. Compare it
+                        // with the engine that just said hello: only a matching
+                        // (or unknown) engine may trust it enough to omit values.
+                        let capture_version = crate::defaults::active()
+                            .and_then(|registry| registry.studio_version());
+                        let trust = crate::defaults::capture_trust(
+                            studio_engine_version.as_deref(),
+                            capture_version,
+                        );
+                        let mut version_mismatch = false;
+                        match trust {
+                            crate::defaults::CaptureTrust::Trusted => {
+                                crate::defaults::set_trusted(true);
+                            }
+                            crate::defaults::CaptureTrust::Untrusted => {
+                                crate::defaults::set_trusted(false);
+                                version_mismatch = true;
+                            }
+                            crate::defaults::CaptureTrust::NoCapture => {}
+                        }
+                        if capture_version.is_some()
+                            && studio_engine_version
+                                .as_deref()
+                                .and_then(crate::defaults::generation_component)
+                                .is_none()
+                            && !version_warning_emitted
+                        {
+                            // Documented choice: an engine that reports no
+                            // parseable version (an older plugin) keeps the
+                            // project's capture trusted rather than losing it.
+                            warn!(
+                                "Studio reported no parseable engine version; keeping the existing default capture trusted"
+                            );
+                            version_warning_emitted = true;
+                        }
+
+                        // Without a capture every unwritten default stays unknown
+                        // forever, so ask the only process that can see a real
+                        // engine. The handshake left on connect, which means the
+                        // plugin holds its reflection property map before it reads
+                        // this request. A version mismatch asks again once per
+                        // session, because the answer the project holds is not
+                        // this engine's.
+                        let missing_capture = defaults_capture.is_none()
+                            && !crate::defaults::project_capture_exists(&project_dir);
+                        let re_request = version_mismatch && !capture_re_requested;
+                        if missing_capture || re_request {
+                            let request = SyncPayload::new(
+                                SyncAction::DefaultsRequest,
+                                json!({
+                                    "classes": ReflectionEngine::get_creatable_classes()
+                                        .unwrap_or_default(),
+                                    "reason": if re_request {
+                                        "version-mismatch"
+                                    } else {
+                                        "missing-capture"
+                                    }
+                                }),
+                            );
+                            if let Ok(json_str) = serde_json::to_string(&request) {
+                                reply(&tx, Message::Text(json_str));
+                            }
+                            if re_request {
+                                capture_re_requested = true;
+                            }
+                        }
                     }
                     broadcast_payload(&clients, &payload).await;
                     continue;
@@ -693,13 +1447,30 @@ async fn handle_connection(
                 if payload.source == "STUDIO" {
                     broadcast_test_trace(&test_clients, "STUDIO_TO_DISK", &payload).await;
                 }
-                handle_incoming_payload(
+                // A payload the disk writer cannot apply is the peer's problem,
+                // not a reason to drop a working connection and every sync in
+                // flight. Report it to this client only and keep reading.
+                let failed_action = payload.action.clone();
+                if let Err(error) = handle_incoming_payload(
                     payload,
                     &sync_engine,
                     &watch_dir_clone,
                     &config_clone,
                     verbose,
-                )?;
+                ) {
+                    warn!("Failed to apply inbound payload: {}", error);
+                    let ack = SyncPayload::new(
+                        SyncAction::Ack,
+                        json!({
+                            "status": "error",
+                            "action": format!("{:?}", failed_action),
+                            "error": error.to_string(),
+                        }),
+                    );
+                    if let Ok(json_str) = serde_json::to_string(&ack) {
+                        reply(&tx, Message::Text(json_str));
+                    }
+                }
             } else if verbose {
                 warn!("Ignoring unreadable sync payload: {}", text);
             }
@@ -719,11 +1490,7 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn broadcast_test_trace(
-    clients: &Arc<Mutex<Vec<Tx>>>,
-    direction: &str,
-    payload: &SyncPayload,
-) {
+async fn broadcast_test_trace(clients: &ClientRegistry, direction: &str, payload: &SyncPayload) {
     let mut hasher = DefaultHasher::new();
     payload.data.to_string().hash(&mut hasher);
     let trace = SyncPayload::new(
@@ -739,24 +1506,22 @@ async fn broadcast_test_trace(
     let Ok(json_str) = serde_json::to_string(&trace) else {
         return;
     };
-    let message = Message::Text(json_str);
-    let mut client_list = clients.lock().await;
-    client_list.retain(|tx| tx.send(message.clone()).is_ok());
+    clients.broadcast(Message::Text(json_str));
 }
 
-async fn broadcast_payload(clients: &Arc<Mutex<Vec<Tx>>>, payload: &SyncPayload) {
+/// Fan a payload out to every connected client. Retained as an `async fn` so
+/// call sites read uniformly even though the fan-out itself never awaits.
+async fn broadcast_payload(clients: &ClientRegistry, payload: &SyncPayload) {
     let Ok(json_str) = serde_json::to_string(payload) else {
         return;
     };
-    let message = Message::Text(json_str);
-    let mut client_list = clients.lock().await;
-    client_list.retain(|tx| tx.send(message.clone()).is_ok());
+    clients.broadcast(Message::Text(json_str));
 }
 
 /// Push the entire disk project into Studio, creating or updating every
 /// instance. Used by `push`, forced reconcile, and `priority: disk`.
 async fn overwrite_studio_from_disk(
-    clients: &Arc<Mutex<Vec<Tx>>>,
+    clients: &Arc<ClientRegistry>,
     watch_dir: &Path,
     config: &RovueConfig,
 ) -> Result<SyncPayload> {
@@ -779,9 +1544,25 @@ async fn overwrite_studio_from_disk(
         None
     };
 
+    // A directory inside the watch directory can still be outside every sync
+    // rule (leftovers from an older, unscoped pull). Pushing it would recreate
+    // that stray tree in Studio as bogus instances, so it is skipped and
+    // reported once instead.
+    let mut outside_scope: Vec<String> = Vec::new();
+    let mut pushed = 0usize;
+
     for node_path in &node_paths {
         if let Some(node) = parsed_dom.nodes.get(node_path) {
             let roblox_path = SyncEngine::map_path_to_roblox(&node.path, watch_dir, config);
+            let normalized_roblox_path = crate::diff::normalize_roblox_path(&roblox_path);
+            if crate::diff::is_ignored_roblox_path(&normalized_roblox_path)
+                || !crate::diff::path_is_in_sync_scope(&roblox_path, config)
+                || !crate::diff::allows_disk_to_studio(&roblox_path, config)
+            {
+                outside_scope.push(unpushed_note(&node.path, &roblox_path));
+                continue;
+            }
+            pushed += 1;
             if let Some(ref pb) = pb {
                 pb.set_message(roblox_path.clone());
             }
@@ -806,9 +1587,7 @@ async fn overwrite_studio_from_disk(
                 }),
             );
             if let Ok(json_str) = serde_json::to_string(&create_payload) {
-                let message = Message::Text(json_str);
-                let mut client_list = clients.lock().await;
-                client_list.retain(|client_tx| client_tx.send(message.clone()).is_ok());
+                clients.broadcast(Message::Text(json_str));
             }
             if let Some(ref script_code) = node.script_content {
                 let script_payload = SyncPayload::new(
@@ -820,9 +1599,7 @@ async fn overwrite_studio_from_disk(
                     }),
                 );
                 if let Ok(json_str) = serde_json::to_string(&script_payload) {
-                    let message = Message::Text(json_str);
-                    let mut client_list = clients.lock().await;
-                    client_list.retain(|client_tx| client_tx.send(message.clone()).is_ok());
+                    clients.broadcast(Message::Text(json_str));
                 }
             }
         }
@@ -834,6 +1611,8 @@ async fn overwrite_studio_from_disk(
         pb.finish_and_clear();
     }
 
+    SyncEngine::report_skipped_paths("disk", &outside_scope);
+
     println!(
         "{} Roblox Studio successfully updated from disk.",
         "✓".green().bold()
@@ -843,7 +1622,7 @@ async fn overwrite_studio_from_disk(
         json!({
             "status": "success",
             "action": "FORCE_OVERWRITE_STUDIO",
-            "nodesCount": total
+            "nodesCount": pushed
         }),
     ))
 }
@@ -877,6 +1656,7 @@ fn overwrite_disk_from_studio(
             )
         }
         Err(e) => {
+            error!("Failed to apply snapshot to disk: {}", e);
             eprintln!(
                 "{} Failed to apply snapshot to disk: {}",
                 "✗".red().bold(),
@@ -949,6 +1729,68 @@ fn rewrite_instance_references(
     Ok(())
 }
 
+/// Merge a moved instance directory into an existing one.
+///
+/// There is no choice to make between the two copies: each file is either the
+/// counterpart of a file in the other or the only one there is. A file the
+/// destination does not have is taken from the source — this is what carries a
+/// script's `init.luau` to the new path — a directory is merged the same way,
+/// and the two descriptions of the instance are unioned instead of one
+/// overwriting the other.
+fn merge_instance_dirs(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let from = entry.path();
+        let to = destination.join(&name);
+
+        if entry.file_type()?.is_dir() {
+            merge_instance_dirs(&from, &to)?;
+            continue;
+        }
+        if name == "meta.yaml" && to.exists() {
+            merge_meta_files(&from, &to)?;
+            continue;
+        }
+        if !to.exists() {
+            fs::rename(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Union two `meta.yaml` files that describe the same instance.
+///
+/// The destination — the copy written during this session — wins for every key
+/// it states, and anything only the source describes is kept, so no property,
+/// attribute or tag either side wrote is lost by the merge.
+fn merge_meta_files(source: &Path, destination: &Path) -> Result<()> {
+    let source_meta = MetaFile::load_from_file(source)?;
+    let mut destination_meta = MetaFile::load_from_file(destination)?;
+
+    for (key, value) in source_meta.properties {
+        destination_meta.properties.entry(key).or_insert(value);
+    }
+    if let Some(attributes) = source_meta.attributes {
+        let merged = destination_meta
+            .attributes
+            .get_or_insert_with(std::collections::BTreeMap::new);
+        for (key, value) in attributes {
+            merged.entry(key).or_insert(value);
+        }
+    }
+    if let Some(tags) = source_meta.tags {
+        let merged = destination_meta.tags.get_or_insert_with(Vec::new);
+        for tag in tags {
+            if !merged.contains(&tag) {
+                merged.push(tag);
+            }
+        }
+    }
+    destination_meta.save_atomic(destination)
+}
+
 fn handle_incoming_payload(
     payload: SyncPayload,
     sync_engine: &SyncEngine,
@@ -977,13 +1819,26 @@ fn handle_incoming_payload(
     // scoped project once pulled the whole place into `src/`). A rename is still
     // applied when either side belongs to the project, so moving an instance out
     // of scope cleans up its disk copy.
-    if !crate::diff::path_is_in_sync_scope(path_str, config) {
-        let old_path_in_scope = payload
-            .data
-            .get("oldPath")
-            .and_then(|value| value.as_str())
-            .is_some_and(|old| crate::diff::path_is_in_sync_scope(old, config));
-        if !old_path_in_scope {
+    // Scope and direction: `mode: toStudio` and `ownership: disk|vendor` refuse
+    // this write as firmly as an unruly path does.
+    let writable = |path: &str| {
+        crate::diff::path_is_in_sync_scope(path, config)
+            && crate::diff::allows_studio_to_disk(path, config)
+    };
+    if !writable(path_str) {
+        // A rename carries no `path` at all: its two sides are `oldPath` and
+        // `newPath`, and either of them belonging to the project is enough to
+        // act on. Judging only the source dropped every move that came *from* an
+        // unscoped place into a synced one, which is the case where the disk
+        // copy has to start existing.
+        let some_side_in_scope = ["oldPath", "newPath"].iter().any(|key| {
+            payload
+                .data
+                .get(*key)
+                .and_then(|value| value.as_str())
+                .is_some_and(writable)
+        });
+        if !some_side_in_scope {
             if verbose {
                 warn!(
                     "Ignoring Studio path outside the project's sync rules: {}",
@@ -1064,6 +1919,21 @@ fn handle_incoming_payload(
                                 &meta.class_name,
                                 &normalized_key,
                             );
+                            // A property that came back to the engine's default
+                            // has to leave the file: the disk describes what an
+                            // instance *is*, and a value the engine already
+                            // produces says nothing. An unknown default keeps
+                            // its value, which is why this compares against the
+                            // engine capture and never against the reflection
+                            // database — a stale table must not be able to drop
+                            // a real value.
+                            if !ReflectionEngine::never_treated_as_default(&canonical_key)
+                                && !ReflectionEngine::is_protected_property(&meta.class_name, k)
+                                && ReflectionEngine::is_captured_default(&meta.class_name, k, v)
+                            {
+                                meta.properties.remove(&canonical_key);
+                                continue;
+                            }
                             ReflectionEngine::upsert_property(
                                 &meta.class_name,
                                 &mut meta.properties,
@@ -1072,6 +1942,31 @@ fn handle_incoming_payload(
                                 true,
                             )?;
                         }
+                    }
+                }
+
+                // The plugin names the properties it watched return to their
+                // class default, because the file has to lose the key instead of
+                // restating the default. It knows this from the live engine, so
+                // it works with or without a capture on this side.
+                if let Some(reset) = payload
+                    .data
+                    .get("ResetProperties")
+                    .and_then(|v| v.as_array())
+                {
+                    for name in reset.iter().filter_map(|value| value.as_str()) {
+                        // Protective: a protected property is never silently
+                        // dropped to a default this side cannot vouch for, so a
+                        // reset for one is a no-op ("keep the current value")
+                        // rather than a removal.
+                        if ReflectionEngine::never_treated_as_default(name)
+                            || ReflectionEngine::is_protected_property(&meta.class_name, name)
+                        {
+                            continue;
+                        }
+                        let canonical_key =
+                            ReflectionEngine::canonicalize_property_name(&meta.class_name, name);
+                        meta.properties.remove(&canonical_key);
                     }
                 }
 
@@ -1125,7 +2020,11 @@ fn handle_incoming_payload(
         SyncAction::RemoveInstance => {
             if let Some(path_str) = payload.data.get("path").and_then(|v| v.as_str()) {
                 let dir_path = SyncEngine::map_roblox_to_disk(path_str, watch_dir, config);
+                let meta_path = dir_path.join("meta.yaml");
+                let script_path = dir_path.join("init.luau");
                 sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&meta_path, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&script_path, &payload.transaction_id);
                 if dir_path.exists() {
                     rewrite_instance_references(
                         sync_engine,
@@ -1137,6 +2036,8 @@ fn handle_incoming_payload(
                     )?;
                     let _ = fs::remove_dir_all(&dir_path);
                     sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
+                    sync_engine.lock_path_with_transaction(&meta_path, &payload.transaction_id);
+                    sync_engine.lock_path_with_transaction(&script_path, &payload.transaction_id);
                 }
             }
         }
@@ -1147,11 +2048,57 @@ fn handle_incoming_payload(
             ) {
                 let old_dir = SyncEngine::map_roblox_to_disk(old_path, watch_dir, config);
                 let new_dir = SyncEngine::map_roblox_to_disk(new_path, watch_dir, config);
+                let old_meta = old_dir.join("meta.yaml");
+                let old_script = old_dir.join("init.luau");
+                let new_meta = new_dir.join("meta.yaml");
+                let new_script = new_dir.join("init.luau");
                 sync_engine.lock_path_with_transaction(&old_dir, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&old_meta, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&old_script, &payload.transaction_id);
                 sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
-                if old_dir.exists() {
+                sync_engine.lock_path_with_transaction(&new_meta, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&new_script, &payload.transaction_id);
+
+                if !writable(new_path) {
+                    // A destination no rule owns is a move *out* of the project.
+                    // Carrying the files to the mirrored path the permissive
+                    // mapping invents would leave a stray tree inside the watch
+                    // directory that no rule describes — the one thing every
+                    // other writer here refuses to do. The disk copy goes.
+                    if old_dir.exists() {
+                        warn!(
+                            "Instance moved out of the project's sync rules: removing {:?}",
+                            old_dir
+                        );
+                        rewrite_instance_references(
+                            sync_engine,
+                            watch_dir,
+                            config,
+                            old_path,
+                            None,
+                            &payload.transaction_id,
+                        )?;
+                        let _ = fs::remove_dir_all(&old_dir);
+                    }
+                } else if old_dir.exists() {
                     fs::create_dir_all(new_dir.parent().unwrap_or_else(|| Path::new(".")))?;
-                    fs::rename(&old_dir, &new_dir)?;
+                    if new_dir.exists() {
+                        // The destination can already be there: a batch carries
+                        // no order, and Studio reports a reparent from both
+                        // sides, so an addition may have written the new path
+                        // first. `fs::rename` refuses that — on Windows even for
+                        // an empty directory — and a failure there ended the
+                        // whole websocket session. Merging keeps both copies,
+                        // which is what carries a script's `init.luau`.
+                        warn!(
+                            "Instance moved onto the existing directory {:?}: merging {:?} into it",
+                            new_dir, old_dir
+                        );
+                        merge_instance_dirs(&old_dir, &new_dir)?;
+                        let _ = fs::remove_dir_all(&old_dir);
+                    } else {
+                        fs::rename(&old_dir, &new_dir)?;
+                    }
                     rewrite_instance_references(
                         sync_engine,
                         watch_dir,
@@ -1160,9 +2107,10 @@ fn handle_incoming_payload(
                         Some(new_path),
                         &payload.transaction_id,
                     )?;
-                    sync_engine.lock_path_with_transaction(&old_dir, &payload.transaction_id);
-                    sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
                 }
+
+                sync_engine.lock_path_with_transaction(&old_dir, &payload.transaction_id);
+                sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
             }
         }
         _ => {}
@@ -1173,7 +2121,7 @@ fn handle_incoming_payload(
 
 #[cfg(test)]
 mod tests {
-    use super::sort_node_paths_parent_first;
+    use super::*;
     use std::path::PathBuf;
 
     #[test]
@@ -1191,5 +2139,168 @@ mod tests {
         assert_eq!(paths[1], PathBuf::from("src/Folder"));
         assert_eq!(paths[2], PathBuf::from("src/Folder/Part"));
         assert_eq!(paths[3], PathBuf::from("src/Folder/Part/TestScript"));
+    }
+
+    #[test]
+    fn snapshot_assembly_in_order() {
+        let mut a = SnapshotAssembly::new();
+        a.push(None, 1, 2, vec![]).unwrap();
+        a.push(None, 2, 2, vec![]).unwrap();
+        assert!(a.is_complete());
+        let out = a.finish().unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn snapshot_assembly_reordered() {
+        let mut a = SnapshotAssembly::new();
+        a.push(None, 2, 2, vec![]).unwrap();
+        assert!(!a.is_complete());
+        a.push(None, 1, 2, vec![]).unwrap();
+        assert!(a.is_complete());
+        a.finish().unwrap();
+    }
+
+    #[test]
+    fn snapshot_assembly_duplicate_chunk_does_not_double_append() {
+        let inst = crate::diff::StudioInstanceSnapshot {
+            path: "P".to_string(),
+            class_name: "Part".to_string(),
+            properties: None,
+            attributes: None,
+            tags: None,
+            script_content: None,
+        };
+        let mut a = SnapshotAssembly::new();
+        a.push(None, 1, 1, vec![inst.clone()]).unwrap();
+        a.push(None, 1, 1, vec![inst]).unwrap();
+        let out = a.finish().unwrap();
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn snapshot_assembly_missing_chunk_never_finishes() {
+        let mut a = SnapshotAssembly::new();
+        a.push(None, 1, 2, vec![]).unwrap();
+        assert!(!a.is_complete());
+        assert!(a.finish().is_err());
+    }
+
+    #[test]
+    fn snapshot_assembly_mismatched_id_discarded() {
+        let mut a = SnapshotAssembly::new();
+        a.push(Some("a".to_string()), 1, 1, vec![]).unwrap();
+        // Different id is discarded; assembly stays single (id a) and incomplete
+        // for total 1? Actually same chunk index? Use total 2 and chunk 2.
+        a.push(Some("b".to_string()), 2, 2, vec![]).unwrap();
+        // id mismatch discards chunk 2, so chunk 2 absent -> incomplete
+        assert!(!a.is_complete());
+    }
+
+    #[test]
+    fn snapshot_assembly_cap_exceeded_errors() {
+        let mut a = SnapshotAssembly::new();
+        // total chunks exceeds cap
+        let res = a.push(None, 1, 10_001, vec![]);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn snapshot_assembly_instance_cap_exceeded_errors() {
+        // 250_001 instances exceeds cap
+        let inst = crate::diff::StudioInstanceSnapshot {
+            path: "P".to_string(),
+            class_name: "Part".to_string(),
+            properties: None,
+            attributes: None,
+            tags: None,
+            script_content: None,
+        };
+        let mut a = SnapshotAssembly::new();
+        let res = a.push(None, 1, 1, vec![inst; 250_001]);
+        assert!(res.is_err());
+    }
+
+    /// A spawned task that never completes, standing in for a forward task. Its
+    /// abort handle is what the registry stores; awaiting it after an eviction
+    /// proves the task was actually stopped.
+    fn pending_task() -> tokio::task::JoinHandle<()> {
+        tokio::spawn(std::future::pending::<()>())
+    }
+
+    #[tokio::test]
+    async fn broadcast_evicts_a_client_whose_queue_is_full() {
+        let registry = ClientRegistry::new();
+        // Capacity 1 so the second broadcast finds the queue full.
+        let (tx, _rx) = mpsc::channel::<Message>(1);
+        let task = pending_task();
+
+        let id = ClientId::next();
+        registry.insert(id, tx, task.abort_handle());
+
+        registry.broadcast(Message::Text("one".to_string()));
+        assert_eq!(registry.lock().len(), 1, "a client that still fits stays");
+
+        registry.broadcast(Message::Text("two".to_string()));
+        assert!(
+            registry.lock().is_empty(),
+            "a client that cannot keep up must be evicted"
+        );
+        assert!(
+            task.await.unwrap_err().is_cancelled(),
+            "eviction must abort the forward task, not just drop the sender"
+        );
+    }
+
+    #[tokio::test]
+    async fn broadcast_evicts_a_client_whose_forward_task_is_gone() {
+        let registry = ClientRegistry::new();
+        let (tx, rx) = mpsc::channel::<Message>(4);
+        // Dropping the receiver is what a returning forward task looks like.
+        drop(rx);
+        let task = pending_task();
+        registry.insert(ClientId::next(), tx, task.abort_handle());
+
+        registry.broadcast(Message::Text("any".to_string()));
+        assert!(registry.lock().is_empty());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_registration_guard_removes_both_registries_on_drop() {
+        let clients = Arc::new(ClientRegistry::new());
+        let test_clients = Arc::new(ClientRegistry::new());
+        let id = ClientId::next();
+
+        let task = pending_task();
+        let abort = task.abort_handle();
+        let (tx, _rx) = mpsc::channel::<Message>(4);
+        clients.insert(id, tx.clone(), abort.clone());
+        // The same session registered as a test client shares the id.
+        test_clients.insert(id, tx, abort);
+
+        assert_eq!(clients.lock().len(), 1);
+        assert_eq!(test_clients.lock().len(), 1);
+
+        {
+            let _guard = ClientGuard {
+                id,
+                clients: Arc::clone(&clients),
+                test_clients: Arc::clone(&test_clients),
+            };
+        }
+
+        assert!(
+            clients.lock().is_empty(),
+            "the guard must remove the Studio-client entry"
+        );
+        assert!(
+            test_clients.lock().is_empty(),
+            "the guard must remove the test-client entry"
+        );
+        assert!(
+            task.await.unwrap_err().is_cancelled(),
+            "the guard must abort the forward task"
+        );
     }
 }

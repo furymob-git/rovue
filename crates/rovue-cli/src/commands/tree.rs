@@ -16,7 +16,7 @@ fn resolve_target_dir(path: Option<PathBuf>) -> PathBuf {
     }
     // 2. Check if "rovue.yaml" exists and has a configured sync source
     if let Ok(config) = rovue_core::config::RovueConfig::load_from_dir(Path::new(".")) {
-        if let Some(rule) = config.sync.as_deref().and_then(|s| s.first()) {
+        if let Some(rule) = config.tree.as_deref().and_then(|s| s.first()) {
             if rule.src.exists() {
                 return rule.src.clone();
             }
@@ -36,19 +36,10 @@ pub fn execute(
     let target_dir = resolve_target_dir(path);
 
     if !target_dir.exists() {
-        if json_mode {
-            println!(
-                "{}",
-                json!({ "status": "error", "message": format!("Target tree path '{}' does not exist", target_dir.display()) })
-            );
-        } else {
-            eprintln!(
-                "{} Target tree path '{}' does not exist",
-                "Error:".red().bold(),
-                target_dir.display()
-            );
-        }
-        return Ok(());
+        return Err(anyhow::anyhow!(
+            "Target tree path '{}' does not exist",
+            target_dir.display()
+        ));
     }
 
     let tree_json = build_tree_node(&target_dir, 0, depth.unwrap_or(usize::MAX), all)?;

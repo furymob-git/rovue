@@ -37,7 +37,7 @@ fn clean_project_name(candidate: Option<&str>, project_dir: &Path) -> String {
 fn model_root_name(config: Option<&RovueConfig>, project_dir: &Path) -> Option<String> {
     let config = config?;
 
-    let rules = config.effective_sync_rules();
+    let rules = config.effective_tree_rules();
     if rules.len() == 1 {
         let rule = &rules[0];
         if let Some(name) = rule
@@ -68,6 +68,91 @@ fn model_root_name(config: Option<&RovueConfig>, project_dir: &Path) -> Option<S
 }
 
 pub fn execute(
+    output: Option<PathBuf>,
+    path: PathBuf,
+    target: Option<String>,
+    use_xml: bool,
+    minify: bool,
+    watch: bool,
+    json_mode: bool,
+) -> Result<()> {
+    if !watch {
+        return build_once(output, path, target, use_xml, minify, json_mode);
+    }
+
+    // --watch: initial build, then rebuild on every change under `path`.
+    if let Err(err) = build_once(
+        output.clone(),
+        path.clone(),
+        target.clone(),
+        use_xml,
+        minify,
+        json_mode,
+    ) {
+        eprintln!("{} {}", "✖".red().bold(), err);
+    }
+
+    use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
+    let mut watcher: RecommendedWatcher = RecommendedWatcher::new(
+        move |res| {
+            let _ = tx.send(res);
+        },
+        Config::default(),
+    )?;
+
+    watcher.watch(&path, RecursiveMode::Recursive)?;
+    println!(
+        "{} Watching {} for changes (Ctrl-C to stop)",
+        "i".dimmed(),
+        path.display()
+    );
+
+    loop {
+        // Wait for the first event of a burst.
+        match rx.recv() {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                eprintln!("{} watch error: {}", "✖".red().bold(), err);
+                continue;
+            }
+            Err(_) => break,
+        }
+
+        // Burst debounce: collapse events within ~300ms.
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(remaining) {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => eprintln!("{} watch error: {}", "✖".red().bold(), err),
+                Err(_) => break,
+            }
+        }
+
+        println!("{} Change detected, rebuilding...", "i".dimmed());
+        if let Err(err) = build_once(
+            output.clone(),
+            path.clone(),
+            target.clone(),
+            use_xml,
+            minify,
+            json_mode,
+        ) {
+            eprintln!("{} {}", "✖".red().bold(), err);
+            eprintln!("{}", "Keeping watch active.".dimmed());
+        } else {
+            println!("{}", "Rebuild complete.".green().bold());
+        }
+    }
+
+    Ok(())
+}
+
+pub fn build_once(
     output: Option<PathBuf>,
     path: PathBuf,
     target: Option<String>,
@@ -111,7 +196,7 @@ pub fn execute(
 
     if let Some(ref cfg) = config_opt {
         project_name = Some(clean_project_name(cfg.name.as_deref(), &project_dir));
-        for rule in cfg.effective_sync_rules() {
+        for rule in cfg.effective_tree_rules() {
             let t = rule.target.trim();
             if t.starts_with("game.Workspace")
                 || t.starts_with("game.ReplicatedStorage")
@@ -209,58 +294,53 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rovue_core::config::SyncRule;
-    use std::path::PathBuf;
+    use rovue_core::config::TreeRule;
 
     #[test]
     fn model_root_uses_single_sync_display_name() {
         let mut config = RovueConfig::default_project(Some("Project"));
-        config.sync = Some(vec![SyncRule {
-            name: Some("Nodeal".to_string()),
-            src: PathBuf::from("src"),
-            target: "game.Workspace.Nodeal".to_string(),
+        config.tree = Some(vec![TreeRule {
+            name: Some("Shared".to_string()),
+            ..TreeRule::mapped("src", "game.ReplicatedStorage.Shared")
         }]);
 
         assert_eq!(
             model_root_name(Some(&config), Path::new("src")),
-            Some("Nodeal".to_string())
+            Some("Shared".to_string())
         );
     }
 
     #[test]
     fn model_root_uses_project_name_for_multiple_syncs() {
-        let mut config = RovueConfig::default_project(Some("Nodeal"));
-        config.sync = Some(vec![
-            SyncRule {
+        let mut config = RovueConfig::default_project(Some("MyGame"));
+        config.tree = Some(vec![
+            TreeRule {
                 name: Some("Shared".to_string()),
-                src: PathBuf::from("src/Shared"),
-                target: "game.ReplicatedStorage.Shared".to_string(),
+                ..TreeRule::mapped("src/Shared", "game.ReplicatedStorage.Shared")
             },
-            SyncRule {
+            TreeRule {
                 name: Some("Server".to_string()),
-                src: PathBuf::from("src/Server"),
-                target: "game.ServerScriptService".to_string(),
+                ..TreeRule::mapped("src/Server", "game.ServerScriptService")
             },
         ]);
 
         assert_eq!(
             model_root_name(Some(&config), Path::new("src")),
-            Some("Nodeal".to_string())
+            Some("MyGame".to_string())
         );
     }
 
     #[test]
     fn model_root_derives_single_sync_target_when_display_name_is_missing() {
         let mut config = RovueConfig::default_project(Some("Project"));
-        config.sync = Some(vec![SyncRule {
-            name: None,
-            src: PathBuf::from("src"),
-            target: "game.Workspace.Nodeal".to_string(),
-        }]);
+        config.tree = Some(vec![TreeRule::mapped(
+            "src",
+            "game.ReplicatedStorage.Shared",
+        )]);
 
         assert_eq!(
             model_root_name(Some(&config), Path::new("src")),
-            Some("Nodeal".to_string())
+            Some("Shared".to_string())
         );
     }
 

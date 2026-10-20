@@ -12,6 +12,7 @@ local HttpService = game:GetService("HttpService")
 local Packages = script.Parent.Packages
 local Signal = require(Packages.Signal)
 local Trove = require(Packages.Trove)
+local DefaultsProbe = require(script.Parent.DefaultsProbe)
 
 local Network = {}
 Network.__index = Network
@@ -47,8 +48,12 @@ function Network.new(url: string?): NetworkClient
 	self.connected = false
 	self.state = "idle"
 	self.verbose = false
+	self._verboseRequested = false
+	self._verboseGranted = false
 	self._connecting = false
 	self._isActive = false
+	self._connectLoopThread = nil
+	self._loopGeneration = 0
 	self._reconnectImmediately = false
 	self._helloSent = false
 	self.OnMessage = Signal()
@@ -72,9 +77,14 @@ local function sendHello(self: any)
 		return
 	end
 	self._helloSent = true
+	-- The raw Studio build (`version()`), e.g. "0.741.19.7411056"; the server uses
+	-- it to judge whether the project's default capture belongs to this engine.
+	-- `DefaultsProbe.engineVersion()` falls back to "unknown" on its own, so a
+	-- Studio that cannot name itself still says who it is.
 	self:Send("CLIENT_HELLO", {
 		placeId = game.PlaceId,
 		jobId = game.JobId,
+		engineVersion = DefaultsProbe.engineVersion(),
 	})
 end
 
@@ -89,14 +99,36 @@ local function closeSocket(self: any)
 	end
 end
 
+--[[
+	Invariant: at most ONE `_connectLoop` is live at a time.
+
+	`Connect` is idempotent while active, and when the previous loop is merely
+	parked on its retry wait it is reused instead of started again. That loop
+	re-reads `_isActive` at the top of every iteration, so raising the flag is
+	enough to make it resume. A fresh loop is spawned only when the previous one
+	is dead, and it is tagged with a new generation so a stale loop can never act
+	alongside its successor. Together with an idempotent `Disconnect`, a
+	stop/start cycle can no longer leak a permanent loop or race two loops onto
+	the same socket.
+]]
 function Network:Connect()
 	if self._isActive then
 		return
 	end
 	self._isActive = true
+
+	local existing = self._connectLoopThread
+	if existing and coroutine.status(existing) ~= "dead" then
+		-- Reuse the parked loop: it is about to observe `_isActive == true` and
+		-- continue. Spawning here as well would break the single-loop invariant.
+		return
+	end
+
 	self:Log("[Rovue Plugin] Connecting to " .. self.url .. " ...")
-	task.spawn(function()
-		self:_connectLoop()
+	local generation = (self._loopGeneration :: number) + 1
+	self._loopGeneration = generation
+	self._connectLoopThread = task.spawn(function()
+		self:_connectLoop(generation)
 	end)
 end
 
@@ -130,14 +162,17 @@ function Network:IsConnected(): boolean
 	return self.connected
 end
 
-function Network:_connectLoop()
-	while self._isActive do
+function Network:_connectLoop(generation: number)
+	while self._isActive and self._loopGeneration == generation do
 		if not self.connected and not self._connecting then
 			self._connecting = true
 			self._reconnectImmediately = false
-			-- Verbosity is granted by each server handshake; never carry it
-			-- across a reconnect before the new server has authorized it.
-			self.verbose = false
+			-- Server-granted verbosity is per connection: never carry it across a
+			-- reconnect before the new server has authorized it. What the user
+			-- asked for with the panel's toggle does survive, because it is a
+			-- setting, not a grant.
+			self._verboseGranted = false
+			self:_applyVerbosity()
 			self._trove:Clean()
 			closeSocket(self)
 			setState(self, "connecting")
@@ -187,7 +222,8 @@ function Network:_connectLoop()
 
 					if decodeOk and payload then
 						if payload.action == "SYNC_HANDSHAKE" then
-							self.verbose = payload.data ~= nil and payload.data.verbose == true
+							self._verboseGranted = payload.data ~= nil and payload.data.verbose == true
+							self:_applyVerbosity()
 						end
 						self.OnMessage:Fire(payload)
 					elseif not decodeOk then
@@ -197,8 +233,11 @@ function Network:_connectLoop()
 
 				pcall(function()
 					self._trove:Connect(client.Closed, function()
+						-- Informational: a connection can close because the user asked for
+						-- it. An unexpected drop is reported as a warning by the session's
+						-- own "Server unreachable, retrying…" message.
 						if self.connected then
-							self:Warn("[Rovue Plugin] WebSocket Connection Closed.")
+							self:Log("[Rovue Plugin] WebSocket Connection Closed.")
 						end
 						self._connecting = false
 						self.webSocket = nil
@@ -227,6 +266,13 @@ function Network:_connectLoop()
 end
 
 function Network:Disconnect()
+	-- Idempotent: a second call after the first has already parked the loop and
+	-- torn the socket down must not repeat the teardown or the log line. The
+	-- loop itself is not cancelled; it exits on its own at the next iteration
+	-- when it sees `_isActive == false`.
+	if not self._isActive and self.webSocket == nil and self.state == "idle" then
+		return
+	end
 	self._isActive = false
 	self._connecting = false
 	self._helloSent = false
@@ -236,24 +282,39 @@ function Network:Disconnect()
 	self:Log("[Rovue Plugin] WebSocket Disconnected.")
 end
 
+--[[
+	Effective verbosity = what the user asked for, or what the server granted.
+	Either side can turn the log on; only the server grant is dropped when the
+	connection is rebuilt.
+]]
+function Network:_applyVerbosity()
+	self.verbose = self._verboseRequested == true or self._verboseGranted == true
+end
+
 function Network:SetVerbose(verbose: boolean)
-	self.verbose = verbose
+	self._verboseRequested = verbose == true
+	self:_applyVerbosity()
 end
 
 function Network:IsVerbose(): boolean
 	return self.verbose
 end
 
+--[[
+	Informational output, opt-in: a normal session prints nothing.
+]]
 function Network:Log(...: any)
 	if self.verbose then
 		print(...)
 	end
 end
 
+--[[
+	Warnings and errors are always reported, verbose or not: they are the reason
+	the log exists.
+]]
 function Network:Warn(...: any)
-	if self.verbose then
-		warn(...)
-	end
+	warn(...)
 end
 
 function Network:Send(action: string, data: any)

@@ -95,9 +95,14 @@ impl MetaFile {
                             tags = Some(tag_list);
                         }
                     }
-                    _ => {
-                        // Support top-level flattened Roblox properties for convenience
-                        properties.insert(key_str.to_string(), normalize_value(v));
+                    other => {
+                        // A top-level key that is not one of the four is a
+                        // typo (`Propertes:`), and folding it into `properties`
+                        // would silently turn it into a real property. Refuse
+                        // it instead so the mistake surfaces.
+                        return Err(RovueError::Generic(format!(
+                            "Unknown top-level key '{other}' in meta.yaml. Expected ClassName, Properties, Attributes or Tags."
+                        )));
                     }
                 }
             }
@@ -125,13 +130,16 @@ impl MetaFile {
 
     pub fn to_string(&self) -> Result<String> {
         let mut out = String::new();
-        out.push_str(&format!("ClassName: {}\n", self.class_name));
+        out.push_str(&format!(
+            "ClassName: {}\n",
+            quote_yaml_scalar(&self.class_name)
+        ));
 
         if let Some(ref tags) = self.tags {
             if !tags.is_empty() {
                 out.push_str("Tags:\n");
                 for tag in tags {
-                    out.push_str(&format!("  - {}\n", tag));
+                    out.push_str(&format!("  - {}\n", quote_yaml_scalar(tag)));
                 }
             }
         }
@@ -141,12 +149,12 @@ impl MetaFile {
             for (k, v) in &self.properties {
                 let trimmed = format_yaml_value(v)?;
                 if trimmed.contains('\n') {
-                    out.push_str(&format!("  {}:\n", k));
+                    out.push_str(&format!("  {}:\n", quote_yaml_scalar(k)));
                     for line in trimmed.lines() {
                         out.push_str(&format!("    {}\n", line));
                     }
                 } else {
-                    out.push_str(&format!("  {}: {}\n", k, trimmed));
+                    out.push_str(&format!("  {}: {}\n", quote_yaml_scalar(k), trimmed));
                 }
             }
         }
@@ -157,12 +165,12 @@ impl MetaFile {
                 for (k, v) in attrs {
                     let trimmed = format_yaml_value(v)?;
                     if trimmed.contains('\n') {
-                        out.push_str(&format!("  {}:\n", k));
+                        out.push_str(&format!("  {}:\n", quote_yaml_scalar(k)));
                         for line in trimmed.lines() {
                             out.push_str(&format!("    {}\n", line));
                         }
                     } else {
-                        out.push_str(&format!("  {}: {}\n", k, trimmed));
+                        out.push_str(&format!("  {}: {}\n", quote_yaml_scalar(k), trimmed));
                     }
                 }
             }
@@ -171,8 +179,25 @@ impl MetaFile {
         Ok(out)
     }
 
-    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+    /// Serializes with the line ending the file already uses.
+    ///
+    /// A formatter that always writes LF turns a CRLF checkout into a whole-file
+    /// diff, so `rovue fmt --check` would never pass on one.
+    pub fn to_string_with_eol(&self, crlf: bool) -> Result<String> {
         let content = self.to_string()?;
+        Ok(if crlf {
+            content.replace('\n', "\r\n")
+        } else {
+            content
+        })
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        self.save_atomic_with_eol(path, false)
+    }
+
+    pub fn save_atomic_with_eol(&self, path: &Path, crlf: bool) -> Result<()> {
+        let content = self.to_string_with_eol(crlf)?;
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let tmp_path = parent.join(format!(".tmp_{}", uuid::Uuid::new_v4()));
 
@@ -210,5 +235,134 @@ fn normalize_value(val: serde_yaml::Value) -> serde_yaml::Value {
             val
         }
         _ => val,
+    }
+}
+
+/// Quote a key, tag or class name only when writing it as a YAML plain scalar
+/// would change what it means.
+///
+/// A name like `a:b`, `#x`, `- x`, `yes` or `123` is a valid Roblox identifier
+/// but an unsafe plain scalar: unquoted it would be read back as a nested
+/// mapping, a comment, a sequence, a boolean or a number.
+fn quote_yaml_scalar(value: &str) -> String {
+    if is_plain_safe(value) {
+        value.to_string()
+    } else {
+        format!("\"{}\"", escape_double_quoted(value))
+    }
+}
+
+fn escape_double_quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            control if control.is_control() => {
+                out.push_str(&format!("\\u{:04X}", u32::from(control)));
+            }
+            plain => out.push(plain),
+        }
+    }
+    out
+}
+
+fn is_plain_safe(value: &str) -> bool {
+    if value.is_empty() || value.trim() != value {
+        return false;
+    }
+    if value.chars().any(char::is_control) {
+        return false;
+    }
+    // Words that YAML reads as a different type.
+    if matches!(
+        value.to_ascii_lowercase().as_str(),
+        "null" | "~" | "true" | "false" | "yes" | "no" | "on" | "off"
+    ) {
+        return false;
+    }
+    // A scalar that parses as a number would come back as one.
+    if value.parse::<f64>().is_ok() {
+        return false;
+    }
+    let mut chars = value.chars();
+    let first = chars.next().expect("non-empty checked above");
+    if "!&*?|>@`\"'%#,[{}]".contains(first) {
+        return false;
+    }
+    // `-`, `:` and `?` only introduce a sequence/mapping when followed by a
+    // space or standing alone.
+    if matches!(first, '-' | ':' | '?') && matches!(chars.next(), None | Some(' ')) {
+        return false;
+    }
+    // `: ` starts a mapping value, ` #` starts a comment, a trailing `:` is a
+    // key marker.
+    if value.contains(": ") || value.ends_with(':') || value.contains(" #") {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostile_keys_names_and_tags_round_trip() {
+        let mut meta = MetaFile::new("Folder");
+        meta.properties.insert(
+            "Config:Value".to_string(),
+            serde_yaml::Value::String("true".to_string()),
+        );
+        meta.properties
+            .insert("#comment".to_string(), serde_yaml::Value::Bool(true));
+        meta.properties
+            .insert("- dash".to_string(), serde_yaml::Value::Number(1.into()));
+        meta.properties
+            .insert("123".to_string(), serde_yaml::Value::Bool(false));
+        meta.properties
+            .insert("a: b".to_string(), serde_yaml::Value::Bool(true));
+        meta.attributes = Some(
+            [(
+                "a:b".to_string(),
+                serde_yaml::Value::String("x:y".to_string()),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        meta.tags = Some(vec![
+            "Tag:One".to_string(),
+            "#hashtag".to_string(),
+            "- leading".to_string(),
+        ]);
+
+        let yaml = meta.to_string().expect("serialize");
+        let parsed = MetaFile::parse(&yaml).expect("reparse");
+        assert_eq!(parsed, meta, "round trip lost a name:\n{yaml}");
+    }
+
+    #[test]
+    fn ordinary_names_stay_unquoted() {
+        let mut meta = MetaFile::new("Part");
+        meta.properties
+            .insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
+        meta.tags = Some(vec!["Legacy".to_string()]);
+        let yaml = meta.to_string().unwrap();
+        assert!(yaml.contains("  Anchored: true"), "{yaml}");
+        assert!(yaml.contains("  - Legacy"), "{yaml}");
+        assert!(
+            !yaml.contains('"'),
+            "sane names must not be quoted:\n{yaml}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_top_level_key_is_an_error() {
+        let error = MetaFile::parse("ClassName: Folder\nPropertes:\n  Anchored: true\n")
+            .expect_err("a typo must not be folded into properties");
+        assert!(error.to_string().contains("Propertes"), "{error}");
     }
 }

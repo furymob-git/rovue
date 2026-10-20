@@ -1,0 +1,14 @@
+{
+  "studioVersion": "test-studio",
+  "source": "fixture",
+  "classes": {
+    "Part": {
+      "Anchored": false,
+      "Transparency": 0.0,
+      "Material": "Plastic"
+    },
+    "Folder": {
+      "Archivable": true
+    }
+  }
+}

@@ -7,6 +7,7 @@ import { RovueNode } from './model';
 import { shouldOpenScript } from './logic';
 import { RovueGitDecorationProvider } from './gitDecorations';
 import { RovueServerManager } from './serverManager';
+import { RovueLanguageFeatures } from './languageFeatures';
 
 let activeDisposables: vscode.Disposable[] = [];
 let activeExplorer: RovueExplorer | undefined;
@@ -158,9 +159,18 @@ async function initializeRovueProject(
   activePropertyEditor = propertyEditor;
   activeServerManager = serverManager;
 
+  // `rovue.yaml`/`meta.yaml` completion and diagnostics exist only inside an
+  // active project: registering them here is what keeps them out of a folder
+  // that is not a Rovue project at all.
+  const languageFeatures = new RovueLanguageFeatures(
+    configs,
+    (cwd) => new RovueCli({ cwd, executable: configuredExecutable() })
+  );
+
   const projectDisposables: vscode.Disposable[] = [
     serverManager,
     explorer,
+    languageFeatures,
     vscode.window.createTreeView('rovueExplorer', {
       treeDataProvider: explorer,
       dragAndDropController: explorer,

@@ -134,7 +134,7 @@ impl RobloxTypeParser {
             "gold" => return Ok(YamlValue::String("#FFD700".to_string())),
             "teal" => return Ok(YamlValue::String("#008080".to_string())),
             "navy" => return Ok(YamlValue::String("#000080".to_string())),
-            "maroon" => return Ok(YamlValue::String("#808000".to_string())),
+            "maroon" => return Ok(YamlValue::String("#800000".to_string())),
             "olive" => return Ok(YamlValue::String("#808000".to_string())),
             _ => {}
         }
@@ -653,6 +653,45 @@ mod tests {
             RobloxTypeParser::parse_value("Color3", "#00FF00").unwrap(),
             YamlValue::String("#00FF00".to_string())
         );
+    }
+
+    #[test]
+    fn maroon_is_not_olive_and_names_are_distinct() {
+        // `maroon` used to be `#808000`, which is olive.
+        assert_eq!(
+            RobloxTypeParser::parse_color3("maroon").unwrap(),
+            YamlValue::String("#800000".to_string())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_color3("olive").unwrap(),
+            YamlValue::String("#808000".to_string())
+        );
+
+        // Names must be distinct apart from the two documented aliases
+        // (`green`/`lime` and `gray`/`grey`); a shared value is how a wrong
+        // name hides.
+        let aliases = [("green", "lime"), ("gray", "grey")];
+        let names = [
+            "white", "black", "red", "green", "lime", "blue", "yellow", "cyan", "magenta", "gray",
+            "grey", "orange", "purple", "pink", "brown", "silver", "gold", "teal", "navy",
+            "maroon", "olive",
+        ];
+        let mut by_color: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+        for name in names {
+            let color = RobloxTypeParser::parse_color3(name).unwrap();
+            let color = color.as_str().unwrap().to_string();
+            by_color.entry(color).or_default().push(name);
+        }
+        for (color, group) in &by_color {
+            let is_alias_pair = group.len() == 2
+                && aliases
+                    .iter()
+                    .any(|(a, b)| group.contains(a) && group.contains(b));
+            assert!(
+                group.len() == 1 || is_alias_pair,
+                "colour {color} is shared by {group:?}"
+            );
+        }
     }
 
     #[test]

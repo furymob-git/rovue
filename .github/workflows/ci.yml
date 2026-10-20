@@ -3,12 +3,10 @@ name: CI
 on:
   push:
     branches:
+      - dev
       - main
       - master
   pull_request:
-    branches:
-      - main
-      - master
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -22,21 +20,25 @@ permissions:
   contents: read
 
 jobs:
-  check-and-test:
-    name: Format, lint, and test
-    runs-on: ubuntu-latest
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -49,3 +51,116 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace --locked
+
+  dogfood:
+    name: Dogfood CLI on plugin/src
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - name: Validate config (--ci)
+        run: cargo run -p rovue-cli -- check --ci plugin/src
+
+      - name: Build smoke (model)
+        run: cargo run -p rovue-cli -- build --path plugin/src --output "$RUNNER_TEMP/rovue-ci-smoke.rbxm" --target model
+
+  luau:
+    name: Luau static analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Luau tools
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/luau-tools"
+          mkdir -p "$TOOLS"
+
+          # StyLua v2.6.0
+          curl -sL -o "$RUNNER_TEMP/stylua.zip" \
+            "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip"
+          unzip -qo "$RUNNER_TEMP/stylua.zip" -d "$TOOLS"
+
+          # selene 0.32.0
+          curl -sL -o "$RUNNER_TEMP/selene.zip" \
+            "https://github.com/Kampfkarren/selene/releases/download/0.32.0/selene-0.32.0-linux.zip"
+          unzip -qo "$RUNNER_TEMP/selene.zip" -d "$TOOLS"
+
+          # luau-lsp 1.9.2
+          curl -sL -o "$RUNNER_TEMP/luau-lsp.zip" \
+            "https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.9.2/luau-lsp-linux.zip"
+          unzip -qo "$RUNNER_TEMP/luau-lsp.zip" -d "$TOOLS"
+
+          # Roblox Luau 0.742 (provides luau-compile)
+          curl -sL -o "$RUNNER_TEMP/luau-compile.zip" \
+            "https://github.com/Roblox/luau/releases/download/0.742/luau-ubuntu.zip"
+          unzip -qo "$RUNNER_TEMP/luau-compile.zip" -d "$TOOLS"
+
+          chmod +x "$TOOLS/stylua" "$TOOLS/selene" "$TOOLS/luau-lsp" "$TOOLS/luau-compile"
+          echo "$TOOLS" >> "$GITHUB_PATH"
+
+      # TODO: 13 of 14 plugin/src/*.luau files are currently unformatted by StyLua
+      # (with the Tabs style used by the codebase). Reformatting is deferred because
+      # the change set is larger than the 10-file safety limit; track in a follow-up.
+      - name: StyLua (format check, non-blocking)
+        continue-on-error: true
+        run: stylua --check plugin/src
+
+      - name: selene (lint, non-blocking)
+        continue-on-error: true
+        run: selene plugin/src
+
+      - name: Luau syntax check (blocking)
+        run: |
+          set -euo pipefail
+          find plugin/src -type f -name '*.luau' -print0 \
+            | sort -z \
+            | xargs -0 -n1 luau-compile --only-parse
+
+      # TODO: pre-existing type noise (Roblox globals/types are unknown without
+      # Studio defs); this runs against ~988 diagnostics. Syntax gating above is
+      # the blocking correctness check.
+      - name: luau-lsp analyze (non-blocking)
+        continue-on-error: true
+        run: luau-lsp analyze plugin/src
+
+  vscode:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Install dependencies
+        working-directory: editors/vscode
+        run: npm ci
+
+      - name: Type check
+        working-directory: editors/vscode
+        run: npm run check
+
+      - name: Logic tests
+        working-directory: editors/vscode
+        run: npm run test:logic
+
+      - name: Package listing
+        working-directory: editors/vscode
+        run: npx --yes @vscode/vsce ls

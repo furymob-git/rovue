@@ -25,6 +25,16 @@ pub enum SyncAction {
     StudioSnapshot,
     SyncDiffReport,
     ReconcileChoice,
+    /// The server asks a connected Studio to report what a brand-new instance of
+    /// each class holds.
+    ///
+    /// Roblox publishes no default for a property, so Studio is the only
+    /// authority; the answer is what lets every later run — with Studio closed —
+    /// shorten a sync instead of carrying every untouched value.
+    DefaultsRequest,
+    /// Studio's answer to [`SyncAction::DefaultsRequest`], chunked like
+    /// `STUDIO_SNAPSHOT` so a large capture never becomes one oversized frame.
+    DefaultsCapture,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

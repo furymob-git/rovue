@@ -15,7 +15,7 @@ dist/
 bin/
 graphify-out
 
-scripts/
+/scripts/
 *.vsix
 
 plugin/*.rbxm

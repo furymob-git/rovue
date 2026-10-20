@@ -17,7 +17,13 @@ local DiffModal = {}
 local WIDGET_ID = "RovueDiffWidget"
 local HEADER_HEIGHT = 86
 local FOOTER_HEIGHT = 52
-local ROW_HEIGHT = 44
+-- Two text lines plus a hairline separator, on the 4px grid Studio uses.
+local ROW_HEIGHT = 40
+local GUTTER_WIDTH = 32
+local CLASS_WIDTH = 96
+-- Footer bookkeeping: two 12px insets (on the 4px grid) plus a 28px button land
+-- FOOTER_HEIGHT at 52 exactly.
+local BUTTON_HEIGHT = 28
 
 export type DiffItem = {
 	path: string,
@@ -28,11 +34,29 @@ export type DiffItem = {
 	diskSource: string?,
 }
 
-local DIFF_KINDS: { [string]: { label: string, text: string, background: string } } = {
-	ADDED_IN_STUDIO = { label = "Studio only", text = "Success", background = "SuccessBackground" },
-	ADDED_ON_DISK = { label = "Disk only", text = "Info", background = "Surface" },
-	MODIFIED = { label = "Modified", text = "Warning", background = "WarningBackground" },
-	DELETED = { label = "Removed", text = "Danger", background = "DangerBackground" },
+--[[
+	One entry per kind of change. `marker` is the git-style glyph drawn in the
+	left gutter and `text` is the Studio style guide color it is painted with:
+	green (+), orange (~), red (-) — the three-way reading "created / changed /
+	removed".
+
+	The colors come from the theme's status tokens — `Success` (the Foundation
+	green Studio itself uses), `Warning` (Studio's warning orange) and `Danger`
+	(its error red) — so they follow the theme instead of being hardcoded here.
+	The diff roles are deliberately *not* used: `DiffTextAddition` is the text
+	colour of an added line, i.e. the same neutral as body text, and painting the
+	`+` with it made the marker grey. The glyph alone carries the state: no
+	colored bar, no tinted row, nothing else to read.
+
+	Both additions share one green on purpose — `+` means "this side has it and
+	the other will get it", and which side that is is already spelled out by the
+	row's own detail line ("Only in Studio · pull will create it on disk").
+--]]
+local DIFF_KINDS: { [string]: { label: string, marker: string, text: string } } = {
+	ADDED_IN_STUDIO = { label = "Studio only", marker = "+", text = "Success" },
+	ADDED_ON_DISK = { label = "Disk only", marker = "+", text = "Success" },
+	MODIFIED = { label = "Modified", marker = "~", text = "Warning" },
+	DELETED = { label = "Removed", marker = "-", text = "Danger" },
 }
 
 -- Roblox paths all start with `game/`; showing it on every row wastes the
@@ -41,13 +65,20 @@ local function displayPath(path: string): string
 	return (string.gsub(path or "", "^game/", ""))
 end
 
+-- The chips double as the legend for the gutter markers, so the marker is part
+-- of the chip label ("+ Studio only (16)").
 local FILTERS = {
 	{ name = "all", label = "All" },
-	{ name = "ADDED_IN_STUDIO", label = "Studio only" },
-	{ name = "ADDED_ON_DISK", label = "Disk only" },
-	{ name = "MODIFIED", label = "Modified" },
-	{ name = "DELETED", label = "Removed" },
+	{ name = "ADDED_IN_STUDIO", label = "Studio only", marker = "+" },
+	{ name = "ADDED_ON_DISK", label = "Disk only", marker = "+" },
+	{ name = "MODIFIED", label = "Modified", marker = "~" },
+	{ name = "DELETED", label = "Removed", marker = "-" },
 }
+
+local function chipText(filter: any, count: number): string
+	local text = if filter.marker then string.format("%s %s", filter.marker, filter.label) else filter.label
+	return string.format("%s (%d)", text, count)
+end
 
 local currentWidget: DockWidgetPluginGui? = nil
 
@@ -119,40 +150,77 @@ function DiffModal.show(
 	Theme.bind(root, "BackgroundColor3", "Window")
 	root.BackgroundTransparency = 0
 
+	-- The three bands stack themselves: header, list, footer. The list is the
+	-- only one with a scale height, so it takes whatever the other two leave and
+	-- the footer can never float over a row.
+	local rootLayout = Instance.new("UIListLayout")
+	rootLayout.FillDirection = Enum.FillDirection.Vertical
+	rootLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	rootLayout.Padding = UDim.new(0, 0)
+	rootLayout.Parent = root
+
 	-- Header ----------------------------------------------------------------
 	local header = Components.frame({
 		parent = root,
 		Name = "Header",
 		Size = UDim2.new(1, 0, 0, HEADER_HEIGHT),
+		LayoutOrder = 1,
 	})
 	Theme.bind(header, "BackgroundColor3", "Header")
 	header.BackgroundTransparency = 0
 
-	Components.label({
+	-- Every band of the window hangs off the same 12px gutter: the card rows
+	-- put their marker at x=12, so the header and its filter row sit at 12 too —
+	-- the title used to start at 14 and the filter row at 10, which read as two
+	-- different left edges in one window.
+	local title = Components.label({
 		parent = header,
 		Name = "Title",
-		Position = UDim2.new(0, 14, 0, 10),
-		Size = UDim2.new(1, -28, 0, 20),
-		Text = "Differences between Studio and disk",
-		TextSize = 14,
-		bold = true,
+		Position = UDim2.fromOffset(Components.INSET, 10),
+		Size = UDim2.new(1, -24, 0, 20),
+		Text = "",
+		TextSize = Components.TYPE.title,
+		weight = "bold",
 		token = "HeaderText",
 	})
 
-	local subtitle = Components.label({
+	Components.label({
 		parent = header,
 		Name = "Subtitle",
-		Position = UDim2.new(0, 14, 0, 30),
-		Size = UDim2.new(1, -28, 0, 14),
-		Text = "",
-		TextSize = 11,
+		Position = UDim2.fromOffset(Components.INSET, 32),
+		Size = UDim2.new(1, -24, 0, 14),
+		Text = "Keep Studio writes Studio over disk; Keep Disk writes disk over Studio.",
+		TextSize = Components.TYPE.caption,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		token = "SubText",
 	})
 
-	local chips = Components.chipGroup({
+	-- Filters and search share one row: the chips take what is left, the search
+	-- box keeps a fixed width. That replaces the old `1, -168` coupling.
+	local filterRow = Components.frame({
 		parent = header,
-		Position = UDim2.new(0, 10, 0, 52),
-		Size = UDim2.new(1, -186, 0, 24),
+		Name = "FilterRow",
+		Position = UDim2.fromOffset(Components.INSET, 52),
+		Size = UDim2.new(1, -24, 0, 24),
+	})
+	local filterLayout = Instance.new("UIListLayout")
+	filterLayout.FillDirection = Enum.FillDirection.Horizontal
+	filterLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	filterLayout.Padding = UDim.new(0, Components.SPACING)
+	filterLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	filterLayout.Parent = filterRow
+
+	local searchWidth = 152
+	local chipsHolder = Components.frame({
+		parent = filterRow,
+		Name = "Chips",
+		Size = UDim2.new(1, -(searchWidth + Components.SPACING), 0, 24),
+		ClipsDescendants = true,
+	})
+
+	local chips = Components.chipGroup({
+		parent = chipsHolder,
+		Size = UDim2.new(1, 0, 0, 24),
 		onSelect = function(name: string)
 			activeFilter = name
 			refresh()
@@ -160,15 +228,15 @@ function DiffModal.show(
 	})
 
 	for index, filter in ipairs(FILTERS) do
-		chips:add(filter.name, filter.label, index)
+		chips:add(filter.name, chipText(filter, 0), index)
 	end
 
 	local search = Components.input({
-		parent = header,
+		parent = filterRow,
 		Name = "Search",
-		Position = UDim2.new(1, -168, 0, 53),
-		Size = UDim2.new(0, 152, 0, 22),
+		Size = UDim2.new(0, searchWidth, 0, 22),
 		PlaceholderText = "Filter by path…",
+		LayoutOrder = 2,
 	})
 
 	-- List ------------------------------------------------------------------
@@ -176,10 +244,12 @@ function DiffModal.show(
 	list = Components.virtualList({
 		parent = root,
 		Name = "DiffList",
-		Position = UDim2.new(0, 12, 0, HEADER_HEIGHT + 6),
-		Size = UDim2.new(1, -24, 1, -(HEADER_HEIGHT + FOOTER_HEIGHT + 12)),
+		LayoutOrder = 2,
+		Size = UDim2.new(1, 0, 1, -(HEADER_HEIGHT + FOOTER_HEIGHT)),
 		rowHeight = ROW_HEIGHT,
-		spacing = 2,
+		-- No gap: rows are separated by their own hairline, so the list reads as
+		-- one grid instead of a stack of floating cards.
+		spacing = 0,
 		count = 0,
 		emptyText = "No difference matches the current filter.",
 		render = function(row: Frame, index: number)
@@ -189,90 +259,128 @@ function DiffModal.show(
 			end
 			local kind = DIFF_KINDS[item.diffType] or DIFF_KINDS.MODIFIED
 
-			local accent = Components.frame({
+			-- The change marker is the only colored element of the row: the glyph
+			-- itself, in the kind's Studio color. It sits on the first text line so
+			-- it reads as a colored bullet rather than as a margin rule.
+			Components.label({
 				parent = row,
-				Name = "Accent",
-				Size = UDim2.new(0, 3, 1, 0),
+				Name = "Marker",
+				Position = UDim2.fromOffset(12, 3),
+				Size = UDim2.new(0, 20, 0, 20),
+				Text = kind.marker,
+				TextSize = Components.TYPE.metric,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				TextYAlignment = Enum.TextYAlignment.Center,
+				weight = "bold",
 				token = kind.text,
-				transparency = 0,
 			})
-			Components.corner(accent, 2)
 
-			Components.badge({
+			-- The path is the hero of the row; the class is a right-aligned column,
+			-- the way Studio aligns columns in its own lists.
+			Components.label({
 				parent = row,
-				Name = "Kind",
-				Position = UDim2.new(0, 10, 0, 4),
-				Size = UDim2.new(0, 96, 0, 18),
-				Text = kind.label,
-				token = kind.text,
-				backgroundToken = kind.background,
+				Name = "Path",
+				Position = UDim2.fromOffset(GUTTER_WIDTH, 4),
+				Size = UDim2.new(1, -(GUTTER_WIDTH + CLASS_WIDTH + 22), 0, 18),
+				Text = displayPath(item.path),
+				TextSize = Components.TYPE.body,
+				weight = "bold",
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				token = "Text",
 			})
 
 			Components.label({
 				parent = row,
-				Name = "Path",
-				Position = UDim2.new(0, 114, 0, 4),
-				Size = UDim2.new(1, -124, 0, 18),
-				Text = string.format("%s  (%s)", displayPath(item.path), item.className or "Instance"),
-				TextSize = 13,
-				bold = true,
+				Name = "Class",
+				Position = UDim2.new(1, -(CLASS_WIDTH + Components.INSET), 0, 4),
+				Size = UDim2.new(0, CLASS_WIDTH, 0, 18),
+				Text = item.className or "Instance",
+				TextSize = Components.TYPE.caption,
+				TextXAlignment = Enum.TextXAlignment.Right,
 				TextTruncate = Enum.TextTruncate.AtEnd,
-				token = "DiffPath",
+				token = "DimmedText",
 			})
 
 			Components.label({
 				parent = row,
 				Name = "Details",
-				Position = UDim2.new(0, 10, 0, 24),
-				Size = UDim2.new(1, -20, 0, 14),
+				Position = UDim2.fromOffset(GUTTER_WIDTH, 22),
+				Size = UDim2.new(1, -(GUTTER_WIDTH + Components.INSET), 0, 14),
 				Text = item.details or "",
-				TextSize = 11,
+				TextSize = Components.TYPE.caption,
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				token = "SubText",
+			})
+
+			Components.divider({
+				parent = row,
+				Name = "Separator",
+				Position = UDim2.new(0, 0, 1, -1),
+				Size = UDim2.new(1, 0, 0, 1),
 			})
 		end,
 	})
 
 	-- Footer ----------------------------------------------------------------
+	-- Stacked by the root layout, not pinned to `1, -52`: the band cannot float
+	-- over a row, and the cluster stays right-aligned at any window width.
 	local footer = Components.frame({
 		parent = root,
 		Name = "Footer",
-		Position = UDim2.new(0, 0, 1, -FOOTER_HEIGHT),
 		Size = UDim2.new(1, 0, 0, FOOTER_HEIGHT),
+		LayoutOrder = 3,
 	})
 	Theme.bind(footer, "BackgroundColor3", "Header")
 	footer.BackgroundTransparency = 0
 	Components.divider({ parent = footer, Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 1) })
 
+	Components.padding(footer, Components.INSET, Components.INSET, Components.INSET, Components.INSET)
+	local footerLayout = Instance.new("UIListLayout")
+	footerLayout.FillDirection = Enum.FillDirection.Horizontal
+	footerLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	footerLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+	footerLayout.Padding = UDim.new(0, Components.SPACING)
+	footerLayout.Parent = footer
+
 	local cancelButton = Components.button({
 		parent = footer,
 		Name = "CancelButton",
-		Position = UDim2.new(0, 12, 0, 11),
-		Size = UDim2.new(0, 88, 0, 30),
+		Size = UDim2.new(0, 76, 0, BUTTON_HEIGHT),
 		Text = "Cancel",
+		LayoutOrder = 1,
 	})
 
 	local keepStudioButton = Components.button({
 		parent = footer,
 		Name = "KeepStudioButton",
-		Position = UDim2.new(1, -400, 0, 11),
-		Size = UDim2.new(0, 192, 0, 30),
-		Text = "Keep Studio (pull to disk)",
+		Size = UDim2.new(0, 132, 0, BUTTON_HEIGHT),
+		Text = "Keep Studio",
 		variant = "dialog",
-		textSize = 12,
+		LayoutOrder = 2,
 	})
 
 	local keepDiskButton = Components.button({
 		parent = footer,
 		Name = "KeepDiskButton",
-		Position = UDim2.new(1, -200, 0, 11),
-		Size = UDim2.new(0, 192, 0, 30),
-		Text = "Keep Disk (push to Studio)",
+		Size = UDim2.new(0, 124, 0, BUTTON_HEIGHT),
+		Text = "Keep Disk",
 		variant = "primary",
-		textSize = 12,
+		LayoutOrder = 3,
 	})
 
 	-- Behaviour -------------------------------------------------------------
+
+	-- Rows are grouped by kind and sorted inside a group, instead of arriving in
+	-- whatever order the server walked the tree: removals first, then
+	-- modifications, then additions (Studio-only before Disk-only, the order of
+	-- the chips), alphabetical by path inside each group. Scanning 42 rows of
+	-- one colour meant re-reading the same glyph when the list mixed kinds.
+	local KIND_RANK: { [string]: number } = {
+		DELETED = 1,
+		MODIFIED = 2,
+		ADDED_IN_STUDIO = 3,
+		ADDED_ON_DISK = 4,
+	}
 
 	local function applyFilter()
 		table.clear(visible)
@@ -285,6 +393,14 @@ function DiffModal.show(
 				table.insert(visible, item)
 			end
 		end
+		table.sort(visible, function(a: any, b: any): boolean
+			local rankA = KIND_RANK[a.diffType] or 5
+			local rankB = KIND_RANK[b.diffType] or 5
+			if rankA ~= rankB then
+				return rankA < rankB
+			end
+			return string.lower(a.path or "") < string.lower(b.path or "")
+		end)
 	end
 
 	refresh = function()
@@ -294,9 +410,9 @@ function DiffModal.show(
 		local shown = #visible
 		local total = #diffItems
 		if shown == total then
-			subtitle.Text = string.format("%d difference(s) found. Choose which side wins.", total)
+			title.Text = string.format("%d difference(s) found", total)
 		else
-			subtitle.Text = string.format("Showing %d of %d difference(s).", shown, total)
+			title.Text = string.format("Showing %d of %d difference(s)", shown, total)
 		end
 
 		for _, filter in ipairs(FILTERS) do
@@ -310,7 +426,7 @@ function DiffModal.show(
 					end
 				end
 			end
-			chips:setLabel(filter.name, string.format("%s (%d)", filter.label, count))
+			chips:setLabel(filter.name, chipText(filter, count))
 		end
 	end
 

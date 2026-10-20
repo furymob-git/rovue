@@ -129,6 +129,8 @@ impl Drop for ServerSession {
         // Only stop a server this session started; an external `rovue serve`
         // must keep running.
         if let Some(child) = self.child.as_mut() {
+            // Best-effort signal; `kill_on_drop(true)` on the spawn guarantees
+            // the child is reaped/killed when the handle is dropped below.
             let _ = child.start_kill();
         }
     }
@@ -149,7 +151,8 @@ fn spawn_server(port: u16, config: &RovueConfig) -> Result<Child> {
         .arg("--no-reconcile")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     command
         .spawn()
         .context("could not start the Rovue server for this sync")

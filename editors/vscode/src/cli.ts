@@ -2,6 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { JsonSchemaNode, MetaSchema } from './schemaLanguage';
 
 export interface CliErrorPayload {
   status?: string;
@@ -12,6 +13,24 @@ export interface CliErrorPayload {
 export interface CliOptions {
   cwd: string;
   executable?: string;
+}
+
+/** One problem the CLI found, in the shape `rovue check --json` emits. */
+export interface ProjectDiagnostic {
+  code: string;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  /** File the diagnostic belongs to, relative to the project root. */
+  path: string;
+  /** Literal text to locate for the squiggle, when the diagnostic has one. */
+  anchor?: string;
+}
+
+export interface CheckReport {
+  status: 'valid' | 'invalid';
+  schemaVersion: number;
+  counts: { errors: number; warnings: number; infos: number };
+  diagnostics: ProjectDiagnostic[];
 }
 
 export class RovueCli {
@@ -39,6 +58,36 @@ export class RovueCli {
     }
 
     return parsed as T;
+  }
+
+  /**
+   * Validate the project. `rovue check` exits 0 even when the project is
+   * invalid, precisely so the editor can read a report about a broken config
+   * instead of an error message.
+   */
+  public async checkProject(): Promise<CheckReport> {
+    const report = await this.runJson<Partial<CheckReport> & { diagnostics?: ProjectDiagnostic[] }>([
+      'check'
+    ]);
+    return {
+      status: report.status === 'invalid' ? 'invalid' : 'valid',
+      schemaVersion: report.schemaVersion ?? 1,
+      counts: report.counts ?? { errors: 0, warnings: 0, infos: 0 },
+      diagnostics: report.diagnostics ?? []
+    };
+  }
+
+  /** The JSON Schema of rovue.yaml, which drives completion and validation. */
+  public async configSchema(): Promise<JsonSchemaNode> {
+    return this.runJson<JsonSchemaNode>(['schema', '--config']);
+  }
+
+  /**
+   * The meta.yaml schema for a file, resolved from its ClassName by the CLI, so
+   * the extension never reimplements reflection.
+   */
+  public async metaSchema(metaPath: string): Promise<MetaSchema> {
+    return this.runJson<MetaSchema>(['schema', '--meta-file', metaPath]);
   }
 
   public async getEditorInfo(): Promise<{ classes: string[]; explorerOrders: Record<string, number> }> {

@@ -1,4 +1,4 @@
-use crate::config::{RovueConfig, SyncMode};
+use crate::config::RovueConfig;
 use crate::reflection::ReflectionEngine;
 use crate::yaml::MetaFile;
 use crate::{Result, RovueError};
@@ -167,16 +167,11 @@ pub fn import_rojo(options: &RojoImportOptions) -> Result<ImportReport> {
             .map(str::to_string),
         version: "0.1.0".to_string(),
         root: PathBuf::from("."),
-        port: 7683,
-        place_id: 0,
-        sync_mode: SyncMode::Bidirectional,
-        priority: Default::default(),
-        sync_roots: true,
-        sync: Some(vec![crate::config::SyncRule {
+        tree: Some(vec![crate::config::TreeRule {
             name: Some("Rojo imported tree".to_string()),
-            src: PathBuf::from("."),
-            target: "game".to_string(),
+            ..crate::config::TreeRule::mapped(".", "game")
         }]),
+        ..RovueConfig::default_project(None)
     };
 
     let config_content = serde_yaml::to_string(&config)?;
@@ -742,8 +737,8 @@ mod tests {
             .join("src/ReplicatedStorage/hello/init.luau")
             .exists());
         let config = RovueConfig::load_from_dir(&output).unwrap();
-        assert_eq!(config.effective_sync_rules()[0].src, PathBuf::from("."));
-        assert_eq!(config.effective_sync_rules()[0].target, "game");
+        assert_eq!(config.effective_tree_rules()[0].src, PathBuf::from("."));
+        assert_eq!(config.effective_tree_rules()[0].target, "game");
         assert!(root.path().join("default.project.json").exists());
     }
 

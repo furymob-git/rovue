@@ -21,14 +21,14 @@ pub async fn execute(
         .unwrap_or_else(|_| RovueConfig::default_project(None));
 
     if let Some(mode) = mode_override {
-        config.sync_mode = mode;
+        config.mode = mode;
     }
 
     // An explicit `--watch-dir` wins; otherwise follow the project's `root`
     // (defaulting to `src`) so custom layouts sync the right directory.
     let watch_dir = watch_dir.unwrap_or_else(|| config.root.clone());
 
-    let active_mode = config.sync_mode;
+    let active_mode = config.mode;
 
     if json_mode {
         println!(

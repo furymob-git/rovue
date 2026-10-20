@@ -77,7 +77,11 @@ pub enum Commands {
         #[arg(short, long, help = "Overwrite an existing rovue.yaml")]
         force: bool,
 
-        #[arg(short, long, help = "Template type (default, minimal, plugin, model)")]
+        #[arg(
+            short,
+            long,
+            help = "Template: service (one service mapped, the default) or place (every place service)"
+        )]
         template: Option<String>,
     },
 
@@ -134,6 +138,9 @@ pub enum Commands {
 
         #[arg(short, long, help = "Minify output Luau code")]
         minify: bool,
+
+        #[arg(long, help = "Watch for changes and rebuild automatically")]
+        watch: bool,
     },
 
     #[command(about = "Import an existing project into Rovue")]
@@ -218,7 +225,7 @@ pub enum Commands {
         #[arg(
             allow_hyphen_values = true,
             trailing_var_arg = true,
-            help = "Initial properties (e.g. --Name YAY --Parent src --Source code)"
+            help = "Initial properties (e.g. --Name MyPart --Parent src --Source code)"
         )]
         props: Vec<String>,
     },
@@ -335,7 +342,7 @@ pub enum Commands {
         #[arg(help = "Target instance path")]
         path: PathBuf,
 
-        #[arg(short, long, help = "Load properties from external YAML file")]
+        #[arg(long, help = "Load properties from external YAML file")]
         file: Option<PathBuf>,
 
         #[arg(
@@ -351,7 +358,7 @@ pub enum Commands {
         #[arg(
             allow_hyphen_values = true,
             trailing_var_arg = true,
-            help = "Properties to set (e.g. --Name YAY or --RunContext Server)"
+            help = "Properties to set (e.g. --Name MyPart or --RunContext Server)"
         )]
         props: Vec<String>,
     },
@@ -397,6 +404,61 @@ pub enum Commands {
         properties: Vec<String>,
     },
 
+    #[command(about = "Validate rovue.yaml and meta.yaml without touching Studio")]
+    Check {
+        #[arg(help = "Project directory (default: search upwards from the current directory)")]
+        path: Option<PathBuf>,
+
+        #[arg(long, help = "Treat warnings as errors")]
+        strict: bool,
+
+        #[arg(long, help = "Exit non-zero when the project is invalid (for CI)")]
+        ci: bool,
+    },
+
+    #[command(about = "Read-only environment/project health report")]
+    Doctor {
+        #[arg(help = "Project directory (default: search upwards from the current directory)")]
+        path: Option<PathBuf>,
+    },
+
+    #[command(about = "Generate shell completion script for the given shell")]
+    Completions {
+        #[arg(
+            value_name = "SHELL",
+            help = "Shell: bash, zsh, fish, powershell, elvish"
+        )]
+        shell: String,
+    },
+
+    #[command(about = "Print the JSON Schema for rovue.yaml or for a class meta.yaml")]
+    Schema {
+        #[arg(long, help = "Emit the rovue.yaml schema")]
+        config: bool,
+
+        #[arg(
+            long,
+            value_name = "CLASS",
+            help = "Emit the meta.yaml schema for one Roblox class"
+        )]
+        meta: Option<String>,
+
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Emit the meta.yaml schema for an existing meta.yaml"
+        )]
+        meta_file: Option<PathBuf>,
+
+        #[arg(
+            short,
+            long,
+            value_name = "FILE",
+            help = "Write the schema to a file instead of stdout"
+        )]
+        output: Option<PathBuf>,
+    },
+
     #[command(about = "Validate and format meta.yaml files")]
     Fmt {
         #[arg(help = "Target path (default: .)")]
@@ -404,6 +466,12 @@ pub enum Commands {
 
         #[arg(long, help = "Check formatting without modifying files")]
         check: bool,
+
+        #[arg(
+            long,
+            help = "Rewrite deprecated rovue.yaml keys (sync:, sync_mode:) and drop a schemaVersion line"
+        )]
+        migrate: bool,
     },
 
     #[command(about = "Manually trigger synchronization with Roblox Studio")]
@@ -432,6 +500,18 @@ pub enum Commands {
     Pull {
         #[arg(short, long, help = "Port to connect to (default: 7683)")]
         port: Option<u16>,
+    },
+
+    #[command(
+        about = "Report the captured property defaults Rovue is reading, or install a capture"
+    )]
+    Defaults {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Install a captured defaults.json into this project"
+        )]
+        import: Option<PathBuf>,
     },
 
     #[command(about = "Run the sync test suite through the connected Roblox Studio plugin")]
@@ -464,6 +544,13 @@ pub enum Commands {
 
 #[tokio::main]
 async fn main() {
+    let subscriber_filter = tracing_subscriber::EnvFilter::try_from_env("RUST_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(subscriber_filter)
+        .with_writer(std::io::stderr)
+        .init();
+
     let cli = Cli::parse();
     let json = cli.json;
 
@@ -481,6 +568,15 @@ async fn main() {
         }
         std::process::exit(1);
     }
+}
+
+/// The engine generation (`741` in `0.741.19.7411056`) for the human defaults
+/// line, or `unknown` when a side reported nothing parseable.
+fn generation_label(version: &str) -> String {
+    rovue_core::defaults::generation_component(version).map_or_else(
+        || "unknown".to_string(),
+        |generation| generation.to_string(),
+    )
 }
 
 async fn run(cli: Cli, json: bool) -> Result<()> {
@@ -524,10 +620,11 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             target,
             xml,
             minify,
+            watch,
         } => {
             let out = output.or(file);
             let input_path = path.unwrap_or_else(|| PathBuf::from("src"));
-            commands::build::execute(out, input_path, target, xml, minify, json)?;
+            commands::build::execute(out, input_path, target, xml, minify, watch, json)?;
         }
 
         Commands::Import { format } => match format {
@@ -621,6 +718,19 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                         audit["classes"],
                         audit["properties"],
                         audit["issues"].as_array().map_or(0, Vec::len)
+                    );
+                    // The two versions are shown by generation (the second
+                    // component): that is the part a default actually belongs
+                    // to, and the part a conflict report is meaningful at.
+                    let database_version = audit["databaseVersion"].as_str().unwrap_or("unknown");
+                    let capture_version =
+                        audit["captureStudioVersion"].as_str().unwrap_or("unknown");
+                    let conflicts = audit["defaultConflictsTotal"].as_u64().unwrap_or(0);
+                    println!(
+                        "defaults: db roblox-{} vs capture {} — {} conflict(s) (full list with --json)",
+                        generation_label(database_version),
+                        generation_label(capture_version),
+                        conflicts
                     );
                 }
                 if only_classes {
@@ -729,7 +839,24 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
 
         Commands::Reset { path, properties } => commands::reset::execute(path, properties, json)?,
 
-        Commands::Fmt { path, check } => commands::fmt::execute(path, check, json)?,
+        Commands::Check { path, strict, ci } => commands::check::execute(path, strict, ci, json)?,
+
+        Commands::Doctor { path } => commands::doctor::execute(path, json)?,
+
+        Commands::Completions { shell } => commands::completions::execute(&shell)?,
+
+        Commands::Schema {
+            config,
+            meta,
+            meta_file,
+            output,
+        } => commands::schema::execute(config, meta, meta_file, output, json)?,
+
+        Commands::Fmt {
+            path,
+            check,
+            migrate,
+        } => commands::fmt::execute(path, check, migrate, json)?,
 
         Commands::Sync { direction, port } => {
             commands::sync::execute(&direction, port, json).await?;
@@ -742,6 +869,8 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
         Commands::Pull { port } => {
             commands::pull::execute(port, json).await?;
         }
+
+        Commands::Defaults { import } => commands::defaults::execute(import, json)?,
 
         Commands::Test {
             timeout,

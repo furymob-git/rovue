@@ -1,11 +1,15 @@
 use rbx_reflection::{ClassTag, PropertyTag};
 use rbx_reflection_database::get as get_database;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 pub struct ReflectionEngine;
+
+/// Cap on the conflict rows the audit carries; `defaultConflictsTotal` still
+/// reports how many there really are, so the JSON stays bounded.
+const DEFAULT_CONFLICT_CAP: usize = 500;
 
 const FILTERED_PROPERTIES: &[&str] = &[
     "UniqueId",
@@ -46,6 +50,19 @@ fn editor_for_type(type_name: &str) -> &'static str {
         "BinaryString" | "SharedString" => "opaque",
         _ => "text",
     }
+}
+
+/// Properties Studio greys out (read-only) or never shows are not editable, so
+/// they must not inflate the list of defaults still missing.
+fn editor_is_locked_or_hidden(descriptor: &rbx_reflection::PropertyDescriptor) -> bool {
+    [
+        PropertyTag::ReadOnly,
+        PropertyTag::Hidden,
+        PropertyTag::NotBrowsable,
+        PropertyTag::Deprecated,
+    ]
+    .iter()
+    .any(|tag| descriptor.tags.contains(tag))
 }
 
 fn clean_type_name(data_type: &impl std::fmt::Debug) -> String {
@@ -247,6 +264,23 @@ fn extract_content_value(s: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Compares two default values the way the engine would.
+///
+/// JSON spells `1` and `1.0` differently while Roblox stores both as the same
+/// number, so a raw `Value` equality would report a conflict between a database
+/// default and a capture that in fact agree. Every default comparison
+/// (`is_captured_default_in`, the audit's database-vs-capture conflicts) goes
+/// through here so they cannot disagree about what "the same value" means.
+pub(crate) fn default_values_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => match (left.as_f64(), right.as_f64()) {
+            (Some(left), Some(right)) => left == right,
+            _ => left == right,
+        },
+        _ => left == right,
+    }
 }
 
 pub fn parse_variant_debug_to_json(var: &impl std::fmt::Debug) -> Value {
@@ -647,13 +681,95 @@ impl ReflectionEngine {
         false
     }
 
+    /// The property pairs a captured engine default answers for.
+    ///
+    /// A capture is keyed by the class the engine instantiated (`Part`), while
+    /// the database declares a property on the class that introduced it
+    /// (`BasePart`), and the audit walks the declarations. So a captured
+    /// `Part.Color` has to count as a known default for `BasePart.Color` too —
+    /// otherwise a real capture would leave the report claiming every one of
+    /// those properties is still unknown.
+    fn captured_pairs(
+        db: &rbx_reflection::ReflectionDatabase,
+        capture: Option<&crate::defaults::DefaultRegistry>,
+    ) -> HashSet<(String, String)> {
+        let mut known = HashSet::new();
+        for (class_name, properties) in capture
+            .map(|registry| registry.classes())
+            .into_iter()
+            .flatten()
+        {
+            let mut current = Some(class_name.as_str());
+            while let Some(declaring) = current {
+                for property_name in properties.keys() {
+                    known.insert((declaring.to_string(), property_name.clone()));
+                }
+                current = db.classes.get(declaring).and_then(|item| item.superclass);
+            }
+        }
+        known
+    }
+
+    /// The captured value that answers for each `(declaring class, property)`,
+    /// so the audit can compare it against the database's own answer.
+    ///
+    /// Like `captured_pairs` this walks each captured class up its superclass
+    /// chain, because a capture is keyed by the class the engine instantiated
+    /// (`Part`) while the database declares the property on the class that
+    /// introduced it (`BasePart`).
+    fn captured_defaults_by_declaration(
+        db: &rbx_reflection::ReflectionDatabase,
+        capture: Option<&crate::defaults::DefaultRegistry>,
+    ) -> BTreeMap<(String, String), Value> {
+        let mut values = BTreeMap::new();
+        for (class_name, properties) in capture
+            .map(|registry| registry.classes())
+            .into_iter()
+            .flatten()
+        {
+            let mut current = Some(class_name.as_str());
+            while let Some(declaring) = current {
+                for (property_name, value) in properties {
+                    values
+                        .entry((declaring.to_string(), property_name.clone()))
+                        .or_insert_with(|| value.clone());
+                }
+                current = db.classes.get(declaring).and_then(|item| item.superclass);
+            }
+        }
+        values
+    }
+
+    /// `[0, 741, 19, 7411056]` -> `"0.741.19.7411056"`, the same spelling the
+    /// engine reports, so the audit can print the two side by side.
+    fn database_version_string(db: &rbx_reflection::ReflectionDatabase) -> String {
+        db.version
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
     pub fn audit_value_compatibility() -> crate::Result<Value> {
         let db = get_database()
             .map_err(|error| crate::RovueError::ReflectionError(error.to_string()))?;
+        // Only a capture the session trusts may shorten a payload, so only a
+        // trusted capture counts as "known" or is compared for conflicts. The
+        // raw registry is still reported, so a stale capture is visible rather
+        // than silently hidden.
+        let trusted_capture = crate::defaults::trusted();
+        let captured_pairs = Self::captured_pairs(db, trusted_capture);
+        let declared_captured = Self::captured_defaults_by_declaration(db, trusted_capture);
+        let raw_capture = crate::defaults::active();
         let mut type_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut issues = Vec::new();
         let mut property_count = 0usize;
         let mut defaults_count = 0usize;
+        let mut captured_count = 0usize;
+        let mut editable_known_count = 0usize;
+        let mut unknown_editable: Vec<Value> = Vec::new();
+        let mut default_conflicts: Vec<Value> = Vec::new();
+        let mut default_conflicts_total = 0usize;
 
         for (class_name, class_descriptor) in &db.classes {
             for (prop_name, prop_descriptor) in &class_descriptor.properties {
@@ -661,35 +777,48 @@ impl ReflectionEngine {
                 let type_name = clean_type_name(&prop_descriptor.data_type);
                 *type_counts.entry(type_name.clone()).or_default() += 1;
 
-                let mut current_class = Some(*class_name);
-                let mut has_explicit_default = false;
-                while let Some(current) = current_class {
-                    if let Some(descriptor) = db.classes.get(current) {
-                        if descriptor.default_properties.contains_key(prop_name) {
-                            has_explicit_default = true;
-                            break;
-                        }
-                        current_class = descriptor.superclass;
-                    } else {
-                        break;
-                    }
-                }
+                let has_explicit_default = Self::has_reflection_default(class_name, prop_name, db);
+                let captured =
+                    captured_pairs.contains(&(class_name.to_string(), prop_name.to_string()));
+                let known = has_explicit_default || captured;
+                let editable = !editor_is_locked_or_hidden(prop_descriptor)
+                    && editor_for_type(&type_name) != "opaque";
 
                 if has_explicit_default {
                     defaults_count += 1;
+                } else if captured {
+                    captured_count += 1;
+                }
+                if known {
+                    if editable {
+                        editable_known_count += 1;
+                    }
+                } else if editable {
+                    unknown_editable.push(json!({
+                        "class": class_name,
+                        "property": prop_name,
+                        "type": type_name,
+                    }));
                 }
 
-                let value =
-                    Self::resolve_dynamic_default_value(class_name, prop_name, prop_descriptor, db);
+                let value = Self::try_resolve_dynamic_default_value(
+                    class_name,
+                    prop_name,
+                    prop_descriptor,
+                    db,
+                );
                 let editor = editor_for_type(&type_name);
                 let status = if editor == "opaque" {
                     "opaque"
-                } else if value.as_str().is_some_and(looks_like_debug_value) {
+                } else if value
+                    .as_ref()
+                    .is_some_and(|value| value.as_str().is_some_and(looks_like_debug_value))
+                {
                     "raw-debug"
-                } else if has_explicit_default {
+                } else if known {
                     "normalized"
                 } else {
-                    "dynamic-fallback"
+                    "unknown"
                 };
 
                 if status == "raw-debug" {
@@ -700,6 +829,35 @@ impl ReflectionEngine {
                         "value": value,
                         "status": status,
                     }));
+                }
+
+                // The whole point of the audit: where the database and the
+                // engine's own capture disagree, one of them is wrong. Compare
+                // only when both answered, through the same numeric-aware
+                // equality the omission path uses, so `1` vs `1.0` is not a
+                // conflict.
+                let db_value = Self::resolve_database_default_value(
+                    class_name,
+                    prop_name,
+                    prop_descriptor,
+                    db,
+                );
+                if let (Some(db_value), Some(captured_value)) = (
+                    db_value.as_ref(),
+                    declared_captured.get(&(class_name.to_string(), prop_name.to_string())),
+                ) {
+                    if !default_values_equal(db_value, captured_value) {
+                        default_conflicts_total += 1;
+                        if default_conflicts.len() < DEFAULT_CONFLICT_CAP {
+                            default_conflicts.push(json!({
+                                "class": class_name,
+                                "property": prop_name,
+                                "type": type_name,
+                                "dbValue": db_value,
+                                "capturedValue": captured_value,
+                            }));
+                        }
+                    }
                 }
             }
         }
@@ -721,6 +879,18 @@ impl ReflectionEngine {
             "classes": db.classes.len(),
             "properties": property_count,
             "explicitDefaults": defaults_count,
+            "capturedDefaults": captured_count,
+            "knownDefaults": defaults_count + captured_count,
+            "unknownDefaults": property_count - defaults_count - captured_count,
+            "editableKnownDefaults": editable_known_count,
+            "editableUnknownDefaults": unknown_editable.len(),
+            "unknownEditable": unknown_editable,
+            "databaseVersion": Self::database_version_string(db),
+            "captureStudioVersion": raw_capture.and_then(|registry| registry.studio_version()),
+            "captureSource": raw_capture.and_then(|registry| registry.source()),
+            "captureTrusted": trusted_capture.is_some(),
+            "defaultConflicts": default_conflicts,
+            "defaultConflictsTotal": default_conflicts_total,
             "types": type_summary,
             "issues": issues,
         }))
@@ -932,12 +1102,51 @@ impl ReflectionEngine {
         None
     }
 
-    pub fn resolve_dynamic_default_value(
+    /// The default value of one property, or `None` when nobody has told us what
+    /// it is.
+    ///
+    /// Only facts are returned. The fallback that used to live here invented a
+    /// plausible zero for every property the API dump does not describe (`false`,
+    /// `0`, `""`, `#FFFFFF`, the enum item with ordinal 0) and it was wrong
+    /// exactly where it mattered: `Script.Enabled` came out `false` instead of
+    /// `true`, `Humanoid.Health` `0` instead of `100`, `ScreenGui.IgnoreGuiInset`
+    /// `false` instead of `true`, `Part.BrickColor` an empty string that is not
+    /// even a colour.
+    ///
+    /// `None` is therefore a first-class answer: an unknown default is never a
+    /// reason to drop, flatten or reject a value. The only authority on what a
+    /// fresh instance holds is Studio itself, and the plugin asks it at runtime
+    /// (a throwaway `Instance.new(class)` read through the same serializer the
+    /// sync uses), so this function is the offline half of that pair, not a
+    /// substitute for it.
+    pub fn try_resolve_dynamic_default_value(
         class_name: &str,
         prop_name: &str,
         prop_descriptor: &rbx_reflection::PropertyDescriptor,
         db: &rbx_reflection::ReflectionDatabase,
-    ) -> Value {
+    ) -> Option<Value> {
+        // A capture comes from the engine itself, so it beats the database's
+        // description of the same engine (and it is the only answer for the
+        // 2 162 properties the database does not describe at all).
+        if let Some(captured) = crate::defaults::lookup(class_name, prop_name) {
+            return Some(captured);
+        }
+
+        Self::resolve_database_default_value(class_name, prop_name, prop_descriptor, db)
+    }
+
+    /// The reflection database's own answer for one property, ignoring any
+    /// capture.
+    ///
+    /// `try_resolve_dynamic_default_value` prefers a capture because it is the
+    /// engine's own word; the audit needs the database half *on its own* to
+    /// compare the two and report where they disagree.
+    fn resolve_database_default_value(
+        class_name: &str,
+        prop_name: &str,
+        prop_descriptor: &rbx_reflection::PropertyDescriptor,
+        db: &rbx_reflection::ReflectionDatabase,
+    ) -> Option<Value> {
         let enum_name_opt = match &prop_descriptor.data_type {
             rbx_reflection::DataType::Enum(e) => Some(e.to_string()),
             _ => None,
@@ -947,10 +1156,10 @@ impl ReflectionEngine {
         while let Some(c_name) = current_class_name {
             if let Some(class_descriptor) = db.classes.get(c_name) {
                 if let Some(default_var) = class_descriptor.default_properties.get(prop_name) {
-                    return parse_variant_debug_to_json_with_enum(
+                    return Some(parse_variant_debug_to_json_with_enum(
                         default_var,
                         enum_name_opt.as_deref(),
-                    );
+                    ));
                 }
                 current_class_name = class_descriptor.superclass;
             } else {
@@ -958,48 +1167,219 @@ impl ReflectionEngine {
             }
         }
 
-        match &prop_descriptor.data_type {
-            rbx_reflection::DataType::Value(ptype) => match format!("{:?}", ptype).as_str() {
-                "Bool" => Value::Bool(false),
-                "Float32" | "Float64" | "Double" => {
-                    Value::Number(serde_json::Number::from_f64(0.0).unwrap())
-                }
-                "Int32" | "Int64" => Value::Number(0.into()),
-                "String" | "Content" | "ContentId" | "ProtectedString" => {
-                    Value::String(String::new())
-                }
-                "Color3" | "Color3uint8" => Value::String("#FFFFFF".to_string()),
-                "Vector2" => Value::String("0, 0".to_string()),
-                "Vector3" => Value::String("0, 0, 0".to_string()),
-                "UDim" => Value::String("{0, 0}".to_string()),
-                "UDim2" => Value::String("{0, 0}, {0, 0}".to_string()),
-                "CFrame" | "OptionalCFrame" => {
-                    Value::String("0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1".to_string())
-                }
-                "Rect" => Value::String("0, 0, 0, 0".to_string()),
-                "Ray" => Value::String("0, 0, 0, 0, 0, 0".to_string()),
-                "Region3" | "Region3int16" => Value::String("0, 0, 0, 0, 0, 0".to_string()),
-                "Font" => Value::String(
-                    "rbxasset://fonts/families/Legacy.json, Regular, Normal".to_string(),
-                ),
-                "PhysicalProperties" => Value::String("Default".to_string()),
-                _ => Value::String(String::new()),
-            },
-            rbx_reflection::DataType::Enum(enum_name) => {
-                if let Some(enum_desc) = db.enums.get(&**enum_name) {
-                    if let Some((item_name, _)) = enum_desc
-                        .items
-                        .iter()
-                        .find(|(_, &val)| val == 0)
-                        .or_else(|| enum_desc.items.iter().next())
-                    {
-                        return Value::String(item_name.to_string());
-                    }
-                }
-                Value::String(String::new())
+        None
+    }
+
+    /// Whether `value` is exactly the default the engine reported for this
+    /// property, so writing it to a file would only restate what the engine
+    /// already does for a fresh instance.
+    ///
+    /// Only a *capture* may answer this, and the reflection database is
+    /// deliberately not consulted. The database's defaults are third-party data
+    /// (Roblox's own API dump carries no property default at all: 2 459
+    /// properties, zero `Default` fields, on the current Studio build), so a
+    /// value dropping out of a project because a stale table disagreed with the
+    /// engine would be silent data loss. A capture is written by the engine
+    /// through the same serializer the sync uses, so a match is a real match;
+    /// an unknown default keeps the value, which is the safe direction.
+    pub fn is_captured_default(class_name: &str, property_name: &str, value: &Value) -> bool {
+        // `trusted()` (not `active()`) is what keeps a capture from another
+        // engine generation from omitting a value: an untrusted capture behaves
+        // exactly like no capture.
+        Self::is_captured_default_in(class_name, property_name, value, crate::defaults::trusted())
+    }
+
+    /// The registry-taking form, so a test can install a capture without the
+    /// process-wide lookup.
+    ///
+    /// A capture is keyed by the class the engine instantiated, while the
+    /// property may be declared on a superclass: a default captured on
+    /// `BasePart` must still answer for a `Part` instance. Walking the
+    /// superclass chain here mirrors `captured_pairs`, which walks it when the
+    /// audit lines a capture up with the declarations.
+    fn is_captured_default_in(
+        class_name: &str,
+        property_name: &str,
+        value: &Value,
+        capture: Option<&crate::defaults::DefaultRegistry>,
+    ) -> bool {
+        let Some(capture) = capture else {
+            return false;
+        };
+
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            if capture
+                .get(name, property_name)
+                .is_some_and(|default| default_values_equal(default, value))
+            {
+                return true;
             }
-            _ => Value::String(String::new()),
+            current = get_database()
+                .ok()
+                .and_then(|db| db.classes.get(name))
+                .and_then(|descriptor| descriptor.superclass);
         }
+
+        false
+    }
+
+    /// Properties whose value is never left out as "just the class default".
+    ///
+    /// A script's `Source` rides its own channel — the `init.luau` file on disk —
+    /// and an empty value is meaningful there; `Name`, `Parent` and `ClassName`
+    /// are not properties a capture describes at all. They are named explicitly
+    /// rather than relying on a capture simply never mentioning them, because
+    /// the cost of being wrong on this side is a silently lost value.
+    pub fn never_treated_as_default(property_name: &str) -> bool {
+        ["Source", "Name", "Parent", "ClassName"]
+            .iter()
+            .any(|name| property_name.eq_ignore_ascii_case(name))
+    }
+
+    /// Curated `(class, property)` pairs that must never leave a project as
+    /// "just the class default".
+    ///
+    /// Deliberately *not* [`ReflectionEngine::never_treated_as_default`]. That
+    /// list names the four properties that have no engine-default meaning at
+    /// all (`Source` rides `init.luau`; `Name`, `Parent` and `ClassName` are
+    /// structural), so nothing about them is even a value comparison. This list
+    /// is a compatibility record of a different kind: properties the reflection
+    /// database (or a stale capture) *does* record a default for, but where the
+    /// engine's real behaviour is known to diverge from the serialized form, or
+    /// where the "default" is a fresh identity the project owns. Different
+    /// reason, different sources, different lifetime — keeping them in one list
+    /// would blur which entries a database bump is allowed to retire.
+    ///
+    /// Sources: rbx-dom issues #385 and #637, rbx-dom `patches/instance.yml` and
+    /// `patches/model.yml`, `docs/roblox-compatibility.md`, and Rojo #942.
+    /// rbx-dom #638 (null defaults) is still open, which is why these are
+    /// pinned here rather than derived from the database.
+    fn protected_properties() -> &'static [(&'static str, &'static str)] {
+        &[
+            // The engine never round-trips the id: the serializer writes a
+            // zeroed UniqueId and the loader treats that as "unset"; a default
+            // must not let a project forget the id it holds.
+            // https://github.com/rojo-rbx/rbx-dom/issues/385
+            ("Instance", "UniqueId"),
+            // The ownership bit, and the first property the omission path used
+            // to drop (its database default is `true`). A capture must not be
+            // what makes a project forget it.
+            // https://github.com/rojo-rbx/rbx-dom/issues/385
+            ("Instance", "Archivable"),
+            // Same class of engine-internal identity as UniqueId; present in the
+            // bundled database, so a stray default comparison could remove it.
+            // https://github.com/rojo-rbx/rbx-dom/issues/385
+            ("Instance", "HistoryId"),
+            // Lighting is a designed look, and Rojo/rbx-dom disagree with the
+            // database about a fresh value.
+            // https://github.com/rojo-rbx/rojo/issues/942
+            ("Lighting", "Technology"),
+            // Same disagreement for the quality-mode selector.
+            // https://github.com/rojo-rbx/rojo/issues/942
+            ("Lighting", "PrioritizeLightingQuality"),
+            // Same disagreement for the style selector.
+            // https://github.com/rojo-rbx/rojo/issues/942
+            ("Lighting", "LightingStyle"),
+            // Same disagreement for the light level.
+            // https://github.com/rojo-rbx/rojo/issues/942
+            ("Lighting", "Brightness"),
+            // Same disagreement for the exposure bias.
+            // https://github.com/rojo-rbx/rojo/issues/942
+            ("Lighting", "ExposureCompensation"),
+            // The serialized default for auto-joints has moved between
+            // releases, so the database may describe a different build than the
+            // one Studio runs.
+            // https://github.com/rojo-rbx/rbx-dom/blob/master/patches/instance.yml
+            ("Workspace", "ExplicitAutoJoints"),
+            // A migration marker, not authored content, pinned by rbx-dom so a
+            // default comparison can never remove it.
+            // https://github.com/rojo-rbx/rbx-dom/blob/master/patches/model.yml
+            ("Model", "NeedsPivotMigration"),
+            // A serialized Model field whose database default has disagreed
+            // with the engine; dropping it changes the model.
+            // https://github.com/rojo-rbx/rbx-dom/issues/637
+            ("Model", "Scale"),
+            // Derived pivot data the engine restores; a database default is not
+            // a reliable identity for it.
+            // https://github.com/rojo-rbx/rbx-dom/blob/master/patches/model.yml
+            ("Model", "WorldPivotData"),
+            // A versioned migration flag in opaque terrain data; treating it as
+            // a default would silently downgrade voxels.
+            // docs/roblox-compatibility.md
+            ("Terrain", "SmoothVoxelsUpgraded"),
+            // The default colour differs between the database and the engine, so
+            // a real value could compare equal to a wrong default.
+            // https://github.com/rojo-rbx/rojo/issues/942
+            ("SurfaceAppearance", "Color"),
+            // ScreenGui.DisplayOrder is deliberately absent: no documented
+            // divergence, so it stays an ordinary default.
+        ]
+    }
+
+    /// Whether this exact property is one a default comparison must never
+    /// remove. Entries are `(class, property)` pairs; the superclass chain is
+    /// walked so an `Instance` entry covers every subclass, the same way
+    /// `has_reflection_default` resolves an inherited default.
+    pub fn is_protected_property(class_name: &str, property_name: &str) -> bool {
+        let entries = Self::protected_properties();
+        let matches = |class: &str| {
+            entries.iter().any(|(entry_class, entry_property)| {
+                entry_class.eq_ignore_ascii_case(class)
+                    && entry_property.eq_ignore_ascii_case(property_name)
+            })
+        };
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            if matches(name) {
+                return true;
+            }
+            current = get_database()
+                .ok()
+                .and_then(|db| db.classes.get(name))
+                .and_then(|descriptor| descriptor.superclass);
+        }
+        false
+    }
+
+    /// The protected list condensed for the handshake:
+    /// `{ "<Class>": ["<Property>", ...] }`, pre-expanded over subclasses and
+    /// restricted to the properties the handshake already serializes, so the
+    /// plugin knows exactly which names it must never drop.
+    pub fn protected_properties_map() -> BTreeMap<String, Vec<String>> {
+        let mut result = BTreeMap::new();
+        for (class_name, properties) in Self::serializable_properties_map() {
+            let protected: Vec<String> = properties
+                .into_iter()
+                .filter(|property| Self::is_protected_property(&class_name, property))
+                .collect();
+            if !protected.is_empty() {
+                result.insert(class_name, protected);
+            }
+        }
+        result
+    }
+
+    /// Whether the reflection database records a default at all for this
+    /// property. Walking the superclass chain matters: `Part` inherits
+    /// `Anchored` from `BasePart`, where the default is recorded.
+    pub fn has_reflection_default(
+        class_name: &str,
+        prop_name: &str,
+        db: &rbx_reflection::ReflectionDatabase,
+    ) -> bool {
+        let mut current_class_name = Some(class_name);
+        while let Some(c_name) = current_class_name {
+            if let Some(class_descriptor) = db.classes.get(c_name) {
+                if class_descriptor.default_properties.contains_key(prop_name) {
+                    return true;
+                }
+                current_class_name = class_descriptor.superclass;
+            } else {
+                break;
+            }
+        }
+        false
     }
 
     pub fn property_to_variant(
@@ -1406,12 +1786,25 @@ impl ReflectionEngine {
                         let datatype_str = clean_type_name(&prop_descriptor.data_type);
                         let category_str = api_categories::lookup_category(class_name, key_str);
                         let is_edited = set_props.contains_key(key_str);
+                        // `defaultKnown` tells the editor the difference between
+                        // "this is the default" and "we do not know the default",
+                        // so it can show a value instead of asserting a wrong one.
+                        // There is no guessed middle ground any more, not even for
+                        // `Script.Enabled`: an invented `true` here was how the old
+                        // code papered over a missing database entry.
+                        let default_value = if is_edited {
+                            None
+                        } else {
+                            Self::try_resolve_dynamic_default_value(
+                                class_name,
+                                key_str,
+                                prop_descriptor,
+                                db,
+                            )
+                        };
+                        let default_known = default_value.is_some();
                         let prop_value = if is_edited {
                             serde_json::to_value(&set_props[key_str]).unwrap_or(Value::Null)
-                        } else if key_str == "Enabled"
-                            && matches!(class_name, "Script" | "LocalScript" | "ModuleScript")
-                        {
-                            Value::Bool(true)
                         } else if key_str == "Name" && auto_name.is_some() {
                             Value::String(auto_name.clone().unwrap())
                         } else if key_str == "ClassName" {
@@ -1421,12 +1814,7 @@ impl ReflectionEngine {
                         } else if key_str == "Source" && auto_source.is_some() {
                             Value::String(auto_source.clone().unwrap())
                         } else {
-                            Self::resolve_dynamic_default_value(
-                                class_name,
-                                key_str,
-                                prop_descriptor,
-                                db,
-                            )
+                            default_value.unwrap_or(Value::Null)
                         };
 
                         let enum_options = match &prop_descriptor.data_type {
@@ -1452,6 +1840,7 @@ impl ReflectionEngine {
                         let prop_info = json!({
                             "type": datatype_str,
                             "editor": editor,
+                            "defaultKnown": default_known,
                             "editable": !is_locked && editor != "opaque",
                             "readOnlyReason": if is_locked {
                                 Some("Roblox marks this property as read-only")
@@ -1766,9 +2155,14 @@ fn parse_color3_bytes(s: &str) -> Result<(u8, u8, u8), ()> {
 }
 
 fn parse_color3_components(s: &str) -> Result<(f32, f32, f32), ()> {
+    // Byte spellings first, so a six-digit hex keeps its exact bytes and an
+    // integer triple keeps meaning 0..255.
     if let Ok((r, g, b)) = parse_color3_bytes(s) {
-        Ok((r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0))
-    } else if s.contains(',') {
+        return Ok((r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0));
+    }
+    // A raw float triple is a direct component value; it must be read before
+    // the shared parser, which would otherwise round it into bytes.
+    if s.contains(',') {
         let parts: Vec<&str> = s.split(',').map(|p| p.trim()).collect();
         if parts.len() == 3 {
             if let (Ok(r), Ok(g), Ok(b)) = (
@@ -1779,15 +2173,71 @@ fn parse_color3_components(s: &str) -> Result<(f32, f32, f32), ()> {
                 return Ok((r, g, b));
             }
         }
-        Err(())
-    } else {
-        Err(())
+        return Err(());
     }
+    // Everything else is the shared Color3 spelling table: three-digit hex and
+    // named colours that the build path used to drop (`Color3: #FFF`). Reusing
+    // `RobloxTypeParser` keeps one spelling table for the whole codebase.
+    if let Ok(serde_yaml::Value::String(hex)) = crate::types::RobloxTypeParser::parse_color3(s) {
+        if let Ok((r, g, b)) = parse_color3_bytes(&hex) {
+            return Ok((r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0));
+        }
+    }
+    Err(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::defaults::DefaultRegistry;
+
+    /// The class that actually declares `property` on `class_name`'s chain,
+    /// which is where the audit counts the property.
+    fn declaring_class<'a>(
+        db: &'a rbx_reflection::ReflectionDatabase,
+        class_name: &'a str,
+        property: &str,
+    ) -> &'a str {
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let Some(descriptor) = db.classes.get(name) else {
+                break;
+            };
+            if descriptor.properties.contains_key(property) {
+                return name;
+            }
+            current = descriptor.superclass;
+        }
+        panic!("{class_name}.{property} is not declared anywhere");
+    }
+
+    #[test]
+    fn a_capture_on_a_subclass_covers_the_class_that_declares_the_property() {
+        // The engine is asked about `Script`, but the database declares
+        // `Enabled` further up the chain. Counting the capture only under the
+        // instantiated class name is how a real capture ended up invisible in
+        // the report.
+        let db = get_database().expect("the bundled reflection database");
+        let declaring = declaring_class(db, "Script", "Enabled");
+
+        let mut capture = DefaultRegistry::with_origin(None, None);
+        capture.insert("Script", "Enabled", json!(true));
+
+        let pairs = ReflectionEngine::captured_pairs(db, Some(&capture));
+        assert!(pairs.contains(&("Script".to_string(), "Enabled".to_string())));
+        assert!(
+            pairs.contains(&(declaring.to_string(), "Enabled".to_string())),
+            "a captured Script.Enabled must answer for {declaring}.Enabled too"
+        );
+        assert!(
+            !pairs.contains(&("Script".to_string(), "Archivable".to_string())),
+            "only captured properties may be reported as known"
+        );
+
+        // And with no capture at all nothing is claimed to be known, so the
+        // report stays honest when Studio has never answered.
+        assert!(ReflectionEngine::captured_pairs(db, None).is_empty());
+    }
 
     #[test]
     fn test_serializable_properties_map_resolves_inheritance() {
@@ -1861,6 +2311,158 @@ mod tests {
         assert!(
             text_label_props.contains(&"BackgroundColor3".to_string()),
             "TextLabel should inherit BackgroundColor3 from GuiObject"
+        );
+    }
+
+    #[test]
+    fn a_default_captured_on_a_superclass_is_recognized_for_a_subclass() {
+        // `Color` is declared on `BasePart`, while a capture is keyed by the
+        // class the engine instantiated. A `Part` instance must still see the
+        // superclass's captured default as its own, or the write path would
+        // restate it on every instance.
+        let mut capture = DefaultRegistry::with_origin(None, None);
+        capture.insert("BasePart", "Color", json!("#A3A2A5"));
+
+        assert!(
+            ReflectionEngine::is_captured_default_in(
+                "Part",
+                "Color",
+                &json!("#A3A2A5"),
+                Some(&capture)
+            ),
+            "a BasePart default must answer for a Part instance"
+        );
+        assert!(
+            !ReflectionEngine::is_captured_default_in(
+                "Part",
+                "Color",
+                &json!("#FFFFFF"),
+                Some(&capture)
+            ),
+            "a value that is not the captured default stays"
+        );
+        assert!(
+            !ReflectionEngine::is_captured_default_in("Part", "Color", &json!("#A3A2A5"), None),
+            "with no capture nothing is a default"
+        );
+    }
+
+    #[test]
+    fn protected_properties_apply_to_subclasses_but_not_stranger_classes() {
+        // `Instance` entries walk the superclass chain: every instance owns
+        // `Archivable`, even though the database declares it on `Instance`.
+        assert!(
+            ReflectionEngine::is_protected_property("Part", "Archivable"),
+            "an Instance-level protected property must cover a Part"
+        );
+        assert!(
+            ReflectionEngine::is_protected_property("Model", "Archivable"),
+            "an Instance-level protected property must cover a Model"
+        );
+        // Exact-class entries stay exact: a `Lighting` property is not a
+        // `Part` property merely because the name matches.
+        assert!(ReflectionEngine::is_protected_property(
+            "Lighting",
+            "Brightness"
+        ));
+        assert!(
+            !ReflectionEngine::is_protected_property("Part", "Brightness"),
+            "a Lighting property is not protected on Part"
+        );
+        assert!(ReflectionEngine::is_protected_property("Model", "Scale"));
+        assert!(!ReflectionEngine::is_protected_property("Part", "Scale"));
+    }
+
+    #[test]
+    fn the_protected_list_is_separate_from_never_treated_as_default() {
+        // `never_treated_as_default` names structural source-of-truth
+        // properties; the protected list is a compatibility list. Keeping them
+        // separate is the point, so neither should imply the other.
+        assert!(ReflectionEngine::never_treated_as_default("Source"));
+        assert!(
+            !ReflectionEngine::is_protected_property("Script", "Source"),
+            "the compatibility list must not re-declare a never-default property"
+        );
+        assert!(ReflectionEngine::is_protected_property(
+            "Model",
+            "WorldPivotData"
+        ));
+        assert!(!ReflectionEngine::never_treated_as_default(
+            "WorldPivotData"
+        ));
+    }
+
+    #[test]
+    fn protected_properties_map_is_pre_expanded_and_serializable_only() {
+        let map = ReflectionEngine::protected_properties_map();
+        let part = map
+            .get("Part")
+            .expect("Part must carry its inherited protected properties");
+        assert!(
+            part.contains(&"Archivable".to_string()),
+            "Part must inherit Instance.Archivable: {part:?}"
+        );
+        // `Model.Scale` / `Model.WorldPivotData` are protected (see the
+        // predicate test) but the database marks them read-only/hidden, so they
+        // are correctly *not* advertised: the handshake map is restricted to the
+        // properties it already serializes.
+        assert!(
+            !map.get("Model").is_some_and(|props| props
+                .iter()
+                .any(|property| property == "Scale" || property == "WorldPivotData")),
+            "a non-serializable protected property must not reach the handshake"
+        );
+        assert!(
+            map.get("Lighting")
+                .is_some_and(|props| props.contains(&"Brightness".to_string())),
+            "Lighting.Brightness must be advertised"
+        );
+        // `UniqueId` is filtered out of the serialized property map, so it is
+        // never advertised even though it is protected.
+        assert!(
+            map.values()
+                .all(|props| !props.iter().any(|property| property == "UniqueId")),
+            "the handshake map must be restricted to serialized properties"
+        );
+    }
+
+    #[test]
+    fn default_values_equal_ignores_integer_float_spelling() {
+        assert!(default_values_equal(&json!(1), &json!(1.0)));
+        assert!(default_values_equal(&json!(1.5), &json!(1.5)));
+        assert!(!default_values_equal(&json!(1), &json!(2)));
+        assert!(!default_values_equal(&json!(true), &json!(1)));
+    }
+
+    #[test]
+    fn property_to_variant_accepts_short_hex_and_named_colors() {
+        use rbx_dom_weak::types::{Color3, Variant};
+
+        let yaml = |text: &str| serde_yaml::Value::String(text.to_string());
+
+        // `#FFF` used to vanish from a build; it must expand to white.
+        assert_eq!(
+            ReflectionEngine::property_to_variant("Part", "Color", &yaml("#FFF")),
+            Some(Variant::Color3(Color3::new(1.0, 1.0, 1.0)))
+        );
+
+        // A named colour resolves through the shared spelling table.
+        assert_eq!(
+            ReflectionEngine::property_to_variant("Part", "Color", &yaml("maroon")),
+            Some(Variant::Color3(Color3::new(128.0_f32 / 255.0, 0.0, 0.0,)))
+        );
+
+        // A six-digit hex is unchanged.
+        assert_eq!(
+            ReflectionEngine::property_to_variant("Part", "Color", &yaml("#800000")),
+            Some(Variant::Color3(Color3::new(128.0_f32 / 255.0, 0.0, 0.0,)))
+        );
+
+        // A float triple keeps its exact components rather than being rounded
+        // into bytes.
+        assert_eq!(
+            ReflectionEngine::property_to_variant("Part", "Color", &yaml("0.5, 0.25, 0.125")),
+            Some(Variant::Color3(Color3::new(0.5, 0.25, 0.125)))
         );
     }
 }

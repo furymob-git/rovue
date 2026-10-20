@@ -1,0 +1,34 @@
+[package]
+name = "rovue-dev"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+# A dev-only harness: it validates the protected-properties list against a
+# Studio build and is never shipped. There is deliberately no library for
+# other crates to depend on.
+publish = false
+
+[[bin]]
+name = "rovue-dev"
+path = "src/main.rs"
+
+[lib]
+name = "rovue_dev"
+path = "src/lib.rs"
+
+[dependencies]
+rovue-core = { path = "../rovue-core" }
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rbx_dom_weak = "2.7"
+rbx_xml = "0.13"
+rbx_reflection = "7.0.0"
+rbx_reflection_database = "3.0"
+
+[dev-dependencies]
+serde_json = "1.0"
+rbx_xml = "0.13"

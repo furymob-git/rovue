@@ -6,15 +6,28 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
 jobs:
+  version-gate:
+    name: Version consistency gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check version consistency
+        run: node .github/scripts/check-version.mjs
+
   build-cli:
     name: Build ${{ matrix.target }}
+    needs: version-gate
     strategy:
       fail-fast: false
       matrix:
@@ -42,17 +55,20 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
+    permissions:
+      contents: read
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           target: ${{ matrix.target }}
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: release-${{ matrix.target }}
 
@@ -81,7 +97,7 @@ jobs:
           tar -czf "${{ matrix.archive_name }}" -C package .
 
       - name: Upload CLI archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ matrix.archive_name }}
           path: ${{ matrix.archive_name }}
@@ -90,19 +106,15 @@ jobs:
 
   package-vscode:
     name: Build VS Code extension
+    needs: version-gate
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Synchronize VS Code version with release tag
-        working-directory: editors/vscode
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          npm version "$version" --no-git-tag-version --allow-same-version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Node dependencies
         working-directory: editors/vscode
@@ -147,7 +159,7 @@ jobs:
             --out "../../rovue-vscode-${version}.vsix"
 
       - name: Upload VS Code extension
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-vscode
           path: rovue-vscode-*.vsix
@@ -156,15 +168,20 @@ jobs:
 
   package-plugin:
     name: Build Roblox plugin
-    needs: build-cli
+    needs:
+      - version-gate
+      - build-cli
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download Linux CLI
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-rovue-linux-x64.tar.gz
           path: cli-package
@@ -181,7 +198,7 @@ jobs:
             --target model
 
       - name: Upload generated plugin
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plugin-rovue-roblox-plugin
           path: rovue-roblox-plugin.rbxm
@@ -196,28 +213,47 @@ jobs:
       - package-plugin
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
     steps:
       - name: Download CLI archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cli-*
           path: release-assets
           merge-multiple: true
 
       - name: Download plugin
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plugin-rovue-roblox-plugin
           path: release-assets
 
       - name: Download VS Code extension
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: editor-vscode
           path: release-assets
 
+      - name: Attest CLI archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          # subject-path supports a glob pattern or a list of paths
+          # (actions/attest-build-provenance action.yml input description).
+          subject-path: "release-assets/rovue-*.{zip,tar.gz}"
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum * > /tmp/SHA256SUMS
+          mv /tmp/SHA256SUMS ./SHA256SUMS
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ github.ref_name }}
           name: Rovue ${{ github.ref_name }}

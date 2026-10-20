@@ -74,6 +74,15 @@ rovue serve --verbose
 
 Then enable the Rovue plugin in Studio and click **Toggle Sync**.
 
+On the first connection the plugin captures what a brand-new instance of each class actually holds
+and the server writes it to `defaults.json` beside `rovue.yaml`. Roblox publishes no property
+default (the API dump carries `Default` only on function parameters), so the engine is the only
+source for one; capturing it once is what lets `rovue schema`, `rovue get --schema` and the VS Code
+extension be right afterwards — including with Studio closed. `rovue defaults` reports the capture
+in use, `rovue defaults --import <file>` installs one without Studio (a teammate's capture, or a
+committed file), and a project with no capture is honest instead: a default it cannot vouch for is
+reported as `defaultKnown: false` with no value rather than a guess.
+
 The default server configuration is:
 
 | Setting | Default |
@@ -168,12 +177,27 @@ Tags:
   - MapPart
 ```
 
+`Properties` lists what makes this instance different from a fresh one: a value equal to the
+class default is left out, and a property that comes back to its default leaves the file. So an
+absent property means "the default", which is how Roblox's own files behave and what keeps a
+two-line change a two-line change. The comparison is made against the engine's own values (the
+plugin reads them from a throwaway `Instance.new`, the CLI from `defaults.json`), never against a
+table that could disagree with the engine — and a default nobody reported keeps the value rather
+than dropping it.
+
 `meta.yaml` supports:
 
 - `ClassName`
 - `Properties`
 - `Attributes`
 - `Tags`
+
+`Properties` describes what this project says, so it holds only the values that differ from what
+a brand-new instance of that class already is: a pull leaves the engine's own values out, and a
+property set back to its default leaves the file instead of restating it. Absence therefore means
+"the default" — the same contract Roblox's own files use. Which value is a default is answered by
+the engine (see `rovue defaults`), never by a hardcoded table, and a property whose default is
+unknown keeps its value rather than disappearing.
 
 Reflection and conversion cover common Roblox values including booleans, numbers, colors,
 sequences, vectors, UDim values, CFrames, rectangles, rays, faces, axes, BrickColors, and fonts.
@@ -187,9 +211,12 @@ Run `rovue --help` or `rovue <command> --help` for the complete interface.
 | `init <name>` | Initialize a project and its sync directory |
 | `import rojo` | Convert a Rojo project into a separate Rovue project |
 | `serve` | Start the WebSocket server and filesystem watcher |
-| `build` | Export a `.rbxl`, `.rbxlx`, `.rbxm`, or `.rbxmx` file |
+| `build` | Export a `.rbxl`, `.rbxlx`, `.rbxm`, or `.rbxmx` file (`--watch` to rebuild on change) |
+| `doctor` | Read-only environment/project health report |
+| `completions <shell>` | Generate shell completion script (bash, zsh, fish, powershell, elvish) |
 | `sourcemap` | Generate a sourcemap, optionally in watch mode |
 | `info --value-compatibility` | Audit reflected Roblox default values and editor coverage |
+| `defaults` | Report the captured engine defaults Rovue is reading, or `--import` one |
 | `mk` / `create` | Create an instance folder with `meta.yaml` |
 | `rm` / `del` | Delete an instance directory |
 | `cp` / `copy` | Copy an instance directory |
@@ -309,6 +336,8 @@ A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset a
 - YAML metadata parsing and atomic writes.
 - Binary and XML place/model building.
 - Studio plugin with reconnect handling, buffering, serialization, UI, and cleanup.
+- Engine-captured property defaults (`defaults.json`), so the schema, the editor and the audit stay
+  truthful without Studio running. Services and `NotCreatable` classes stay unknown by design.
 - VS Code extension with an explorer, property editor, git-style project discovery (nested
   `rovue.yaml` folders are grouped as projects), and server lifecycle management.
 

@@ -2,13 +2,83 @@ use crate::dom::RovueDom;
 use crate::parser::ProjectParser;
 use crate::reflection::ReflectionEngine;
 use crate::{Result, RovueError};
-use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::types::{Attributes, Ref, Tags, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use serde_yaml::Value as YamlValue;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
+
+/// The property name rbx-dom uses for the serialized attribute map.
+const ATTRIBUTES_PROPERTY: &str = "Attributes";
+/// The property name rbx-dom uses for the instance's tag list.
+const TAGS_PROPERTY: &str = "Tags";
+
+/// One `meta.yaml` attribute value as an rbx-dom `Variant`.
+///
+/// Attributes carry no class descriptor to consult, and a value published by
+/// Studio is a plain JSON scalar, so the mapping is deliberately small: a
+/// boolean, a number, or a string. Anything else is left out rather than
+/// guessed at, which keeps a malformed attribute from aborting the build.
+fn attribute_value_to_variant(value: &YamlValue) -> Option<Variant> {
+    match value {
+        YamlValue::Bool(flag) => Some(Variant::Bool(*flag)),
+        YamlValue::Number(number) => number.as_f64().map(Variant::Float64),
+        YamlValue::String(text) => Some(Variant::String(text.clone())),
+        _ => None,
+    }
+}
+
+fn attributes_variant(attributes: &std::collections::BTreeMap<String, YamlValue>) -> Variant {
+    let mut map = Attributes::new();
+    for (name, value) in attributes {
+        if let Some(variant) = attribute_value_to_variant(value) {
+            map.insert(name.clone(), variant);
+        }
+    }
+    Variant::Attributes(map)
+}
+
+/// Apply a node's attributes and tags to a builder.
+///
+/// Both are serialized as ordinary rbx-dom properties (`Attributes` and
+/// `Tags`), which is what rbx-dom's own binary and XML writers expect.
+fn with_attributes_and_tags(
+    mut builder: InstanceBuilder,
+    node: &crate::dom::RovueNode,
+) -> InstanceBuilder {
+    if let Some(attributes) = node.attributes.as_ref() {
+        if !attributes.is_empty() {
+            builder = builder.with_property(ATTRIBUTES_PROPERTY, attributes_variant(attributes));
+        }
+    }
+    if let Some(tags) = node.tags.as_ref() {
+        if !tags.is_empty() {
+            builder = builder.with_property(TAGS_PROPERTY, Variant::Tags(Tags::from(tags.clone())));
+        }
+    }
+    builder
+}
+
+/// Apply a node's attributes and tags to an already-inserted instance.
+fn apply_attributes_and_tags(instance: &mut rbx_dom_weak::Instance, node: &crate::dom::RovueNode) {
+    if let Some(attributes) = node.attributes.as_ref() {
+        if !attributes.is_empty() {
+            instance
+                .properties
+                .insert(ATTRIBUTES_PROPERTY.into(), attributes_variant(attributes));
+        }
+    }
+    if let Some(tags) = node.tags.as_ref() {
+        if !tags.is_empty() {
+            instance.properties.insert(
+                TAGS_PROPERTY.into(),
+                Variant::Tags(Tags::from(tags.clone())),
+            );
+        }
+    }
+}
 
 pub struct ProjectBuilder;
 
@@ -249,6 +319,7 @@ impl ProjectBuilder {
                                         .insert(prop_name.as_str().into(), variant);
                                 }
                             }
+                            apply_attributes_and_tags(service_inst, node);
                         }
 
                         path_refs.insert(Self::canonical_path(&p), svc_ref);
@@ -284,6 +355,8 @@ impl ProjectBuilder {
                             builder = builder.with_property(prop_name, variant);
                         }
                     }
+
+                    builder = with_attributes_and_tags(builder, node);
 
                     let new_ref = weak_dom.insert(instance_parent, builder);
                     path_refs.insert(Self::canonical_path(&p), new_ref);

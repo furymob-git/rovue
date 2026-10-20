@@ -1,0 +1,1511 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rovue dock — design directions</title>
+<style>
+/* ============================================================================
+   Rovue dock — review surface
+   Self-contained. No external fonts, no network, no images.
+   Every mock is rendered at 1:1 with the real Studio token values, so the
+   pixel decisions here are the pixel decisions we intend to ship.
+   ========================================================================== */
+
+:root{
+  /* --- page chrome (the document, not the product) --- */
+  --page:#0f1113; --panel:#15171a; --panel-2:#1a1d21; --line:#24282d; --line-2:#2e3339;
+  --ink:#e4e7ea; --ink-2:#98a0a8; --ink-3:#6a7178; --link:#4cb6ff;
+
+  /* --- Studio dark tokens (medium confidence, see spec) --- */
+  --win:#2e2e2e; --titlebar:#353535; --border:#222222; --sep:#222222;
+  --btn:#3c3c3c; --btn-t:#cccccc; --btn-b:#2a2a2a; --btn-off:#2b2b2b; --btn-off-t:#6e6e6e;
+  --main:#00a2ff; --main-t:#ffffff;
+  --input:#252525; --input-b:#1a1a1a;
+  --ink-s:#cccccc; --bright:#e5e5e5; --sub:#aaaaaa; --dim:#666666;
+  --link-s:#35b5ff; --warn:#ff8e3c; --err:#ff4444;
+  --ok:#39c582;            /* Foundation Success (same light/dark) */
+  --surface:#2b2b2b;       /* Dropdown — chips, tabs (unverified hex) */
+  --card:#333333;          /* HeaderSection — the raised card tone */
+  --scroll:#383838; --scroll-bg:#292929;
+  --check:#35b5ff;         /* CheckedFieldIndicator */
+  --warn-bg:#4a3417;       /* InfoBarWarningBackground — unverified hex */
+
+  --ff:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--page);color:var(--ink);
+  font-family:var(--ff);font-size:14px;line-height:1.55;
+  -webkit-font-smoothing:antialiased;
+}
+a{color:var(--link);text-decoration:none}
+a:hover{text-decoration:underline}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
+
+.wrap{max-width:1560px;margin:0 auto;padding:0 40px}
+
+/* ---------- hero ---------- */
+.hero{padding:72px 0 56px;border-bottom:1px solid var(--line)}
+.eyebrow{font:600 10px/1 var(--ff);letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3)}
+.hero h1{margin:18px 0 0;font-size:34px;line-height:1.12;font-weight:650;letter-spacing:-.02em;max-width:24ch}
+.hero p.lede{margin:20px 0 0;font-size:16px;line-height:1.6;color:var(--ink-2);max-width:74ch}
+.hero .note{margin:28px 0 0;padding:14px 16px;border:1px solid var(--line);border-left:2px solid var(--line-2);
+  background:var(--panel);border-radius:0 8px 8px 0;color:var(--ink-2);font-size:13px;max-width:88ch}
+.hero .note b{color:var(--ink);font-weight:600}
+
+/* ---------- sections ---------- */
+section{padding:56px 0;border-bottom:1px solid var(--line)}
+.shead{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:6px}
+.shead .num{font:600 11px/1 var(--ff);letter-spacing:.16em;color:var(--ink-3)}
+.shead h2{margin:0;font-size:21px;font-weight:600;letter-spacing:-.01em}
+.pitch{margin:0 0 26px;color:var(--ink-2);max-width:88ch;font-size:14px}
+.pitch b{color:var(--ink);font-weight:600}
+h3.sub{margin:34px 0 14px;font:600 10px/1 var(--ff);letter-spacing:.16em;text-transform:uppercase;color:var(--ink-3)}
+p.note{color:var(--ink-2);max-width:88ch}
+
+/* ---------- legend ---------- */
+.legend{display:flex;flex-wrap:wrap;gap:8px 26px;padding:16px 18px;border:1px solid var(--line);
+  border-radius:10px;background:var(--panel);margin:0 0 34px}
+.legend div{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2)}
+.legend i{width:14px;height:14px;flex:none;display:inline-block}
+
+/* ---------- foundation: swatches ---------- */
+.found{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:34px}
+.card2{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:20px 22px 22px}
+.card2 h4{margin:0 0 4px;font-size:13px;font-weight:600;letter-spacing:.01em}
+.card2 .cap{margin:0 0 16px;font-size:11.5px;color:var(--ink-3)}
+
+.type-row{display:flex;align-items:baseline;gap:14px;padding:7px 0;border-top:1px solid var(--line)}
+.type-row:first-of-type{border-top:0}
+.type-row .tag{flex:none;width:88px;font:500 10px/1.4 var(--ff);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.type-row .use{flex:none;width:120px;font-size:11px;color:var(--ink-3);text-align:right}
+
+.ruler{display:flex;align-items:flex-end;gap:0;height:34px;margin-bottom:12px}
+.ruler span{width:8px;background:linear-gradient(180deg,var(--line-2),var(--line));border-left:1px solid var(--line-2)}
+.ruler span:nth-child(odd){background:linear-gradient(180deg,#39424a,var(--line-2))}
+.ticks{display:flex;gap:0;font:500 10px/1 var(--ff);color:var(--ink-3)}
+.ticks span{width:44px}
+
+.swatches{display:flex;flex-wrap:wrap;gap:10px}
+.sw{display:flex;align-items:center;gap:8px;font:500 11px/1 var(--ff);color:var(--ink-2)}
+.sw i{width:22px;height:22px;border-radius:4px;display:inline-block;border:1px solid rgba(255,255,255,.08)}
+
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 10px/1.4 var(--ff);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+td.c,th.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;color:var(--ink-2)}
+
+/* ---------- dock frames ---------- */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:34px 30px;justify-items:center}
+.shot{margin:0;width:340px;max-width:100%}
+.shot figcaption{margin-bottom:9px;font:600 9.5px/1.3 var(--ff);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.shot figcaption em{font-style:normal;color:#8a9299;text-transform:none;letter-spacing:.02em;font-weight:500}
+
+.dock{
+  width:340px;height:460px;flex:none;display:flex;flex-direction:column;overflow:hidden;
+  background:var(--win);border:1px solid var(--border);border-radius:4px;position:relative;
+  color:var(--ink-s);font-family:var(--ff);
+}
+.dock.min{width:300px}
+
+/* Studio's own native chrome (drawn by Studio, not by us).
+   Every glyph in this file is a real inline <svg> from Lucide (ISC) — no data
+   URI, no icon font, no emoji, no network request. */
+.chrome{height:24px;flex:none;background:var(--titlebar);border-bottom:1px solid var(--border);
+  display:flex;align-items:center;padding:0 5px 0 8px;gap:6px}
+.chrome b{font:600 10px/1 var(--ff);color:#8e8e8e;letter-spacing:.02em}
+.chrome .g{flex:none;width:13px;height:13px;display:flex;align-items:center;justify-content:center;
+  color:#7d7d7d;opacity:.62}
+.chrome .g svg{width:12px;height:12px;display:block}
+
+/* in-dock header */
+.hdr{flex:none;padding:8px 12px 7px;border-bottom:1px solid var(--sep);position:relative}
+.hdr__r{display:flex;align-items:center;gap:8px;height:20px}
+.hdr__t{font-size:16px;font-weight:600;letter-spacing:-.01em;color:var(--bright);line-height:1}
+.hdr__s{font-size:11px;color:var(--dim);line-height:13px;margin-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hdr__s.right{margin-left:auto;flex:none;padding-left:8px}
+
+/* state chip */
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:11px;
+  background:var(--surface);border:1px solid var(--border);font-size:12px;font-weight:600;color:var(--sub);flex:none}
+.chip.ok{color:var(--bright)}
+.chip.warn{color:var(--warn)}
+.chip.err{color:var(--err)}
+
+/* dots: state marks are a 6px filled disc or a hollow 6px ring, never a glyph */
+.dot{width:6px;height:6px;border-radius:3px;flex:none;background:var(--dim)}
+.dot.ok{background:var(--ok)}
+.dot.warn{background:var(--warn);animation:pulse 700ms cubic-bezier(.4,0,.6,1) infinite}
+.dot.err{background:none;border:1px solid var(--err);width:7px;height:7px;border-radius:4px}
+.dot.off{background:none;border:1px solid var(--dim);width:7px;height:7px;border-radius:4px}
+@keyframes pulse{0%{opacity:.3}50%{opacity:1}100%{opacity:.3}}
+
+/* body + scroll affordance */
+.body{flex:1;position:relative;overflow:hidden}
+.body>.inner{padding:12px;height:100%;overflow:hidden}
+.sbar{position:absolute;top:0;right:0;bottom:0;width:6px;background:var(--scroll-bg)}
+.sbar i{position:absolute;top:2px;left:1px;right:1px;height:64px;background:var(--scroll);border-radius:3px}
+
+.stack>*+*{margin-top:12px}
+.stack.tight>*+*{margin-top:8px}
+.stack.g4>*+*{margin-top:4px}
+
+/* buttons */
+.acts{display:flex;gap:8px;height:26px}
+.btn{height:26px;flex:none;width:68px;border-radius:4px;border:1px solid var(--btn-b);
+  background:var(--btn);color:var(--btn-t);font:600 13px/24px var(--ff);text-align:center;padding:0 6px;
+  cursor:default;white-space:nowrap;overflow:hidden}
+/* flex-basis 0, not auto: Push/Pull are a fixed 68px in the plugin (UDim2 0,68),
+   so Connect must absorb whatever is left and can never squeeze the pair out of
+   shape — which is what flex-basis:auto did to it as soon as a busy label
+   ("Waiting…") grew wider than "Push". */
+.btn.fill{flex:1 1 0;width:auto}
+.btn.pri{background:var(--main);color:var(--main-t);border-color:transparent;font-weight:600}
+.btn.dlg{border-color:#2a2a2a}
+.btn.wide{flex:1 1 0;width:auto}
+.btn.tall{height:30px;line-height:28px}
+.btn[disabled]{background:var(--btn-off);border-color:#262626;color:var(--btn-off-t);font-weight:600}
+.btn.mini{height:22px;line-height:20px;font-size:12px}
+
+/* type inside the dock */
+.hint{font-size:11px;color:var(--dim);line-height:14px;margin:8px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.line{font-size:11px;line-height:14px;margin:8px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.line.ok{color:var(--sub)}
+.line.warn{color:var(--warn)}
+.line.err{color:var(--err)}
+.rule{height:1px;background:var(--sep);margin:12px 0}
+
+/* section header: 11px bold uppercase + hairline, caret drawn with two borders */
+.sec{display:flex;align-items:center;gap:6px;height:14px;padding-bottom:6px;border-bottom:1px solid var(--sep);
+  font:700 11px/14px var(--ff);letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin-top:4px}
+.sec .a{margin-left:auto;font:500 11px/14px var(--ff);letter-spacing:0;text-transform:none;color:var(--link-s);cursor:default}
+.caret{width:5px;height:5px;flex:none;border-right:1.4px solid var(--dim);border-bottom:1.4px solid var(--dim);
+  transform:rotate(45deg) translate(-1px,1px)}
+.caret.down{transform:rotate(-135deg) translate(-1px,1px)}
+
+/* field rows: label column 72 (a 8px multiple) + value */
+.f{display:grid;grid-template-columns:72px 1fr;align-items:center;height:22px}
+.f .k{font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.f .v{font-size:13px;color:var(--ink-s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.f .v.link{color:var(--link-s)}
+.f .v.t{color:var(--bright);font-weight:600}
+
+/* stacked field (no gutter) */
+.fs+.fs{margin-top:6px}
+.fs .k{display:block;font-size:11px;color:var(--sub);line-height:13px}
+.fs .v{display:block;font-size:13px;color:var(--ink-s);line-height:17px;word-break:break-word}
+
+/* surfaces */
+.card{background:var(--card);border:1px solid var(--border);border-radius:4px;padding:12px;position:relative}
+.card>.top{position:absolute;left:0;right:0;top:0;height:2px;border-radius:4px 4px 0 0;background:var(--dim)}
+.card>.top.ok{background:var(--ok)}
+.card>.top.warn{background:var(--warn)}
+.card>.top.err{background:var(--err)}
+
+/* inputs */
+.inp{height:22px;border-radius:4px;border:1px solid var(--input-b);background:var(--input);color:var(--ink-s);
+  font:400 13px/20px var(--ff);padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inp.ph{color:var(--dim)}
+.ilbl{font-size:11px;color:var(--sub);line-height:14px;margin-bottom:6px}
+.port{display:grid;grid-template-columns:72px 1fr;align-items:center}
+
+/* checkbox: box 16, tick = a real Lucide `check` inline <svg> (an icon asset in
+   the plugin, resolved from one id table). min-height, not height: the "Connect
+   automatically…" label wraps to 2 lines at 340 px and must push the next row
+   down, never overlap it. */
+.chk{display:flex;align-items:flex-start;gap:8px;min-height:22px;cursor:default}
+.chk i{width:16px;height:16px;flex:none;border-radius:4px;background:var(--surface);border:1px solid var(--input-b);
+  position:relative;margin-top:3px;display:flex;align-items:center;justify-content:center}
+.chk i svg{width:11px;height:11px;display:none;color:var(--check)}
+.chk.on i svg{display:block}
+.chk span{font-size:13px;line-height:16px;color:var(--ink-s);padding-top:3px}
+
+/* banner: left rule + InfoBarWarningBackground */
+.banner{display:flex;gap:8px;padding:8px 10px;border-left:2px solid var(--warn);background:var(--warn-bg);border-radius:0 4px 4px 0}
+.banner .txt{flex:1;font-size:11px;line-height:14px;color:var(--warn)}
+.banner .txt b{display:block;color:#ffc48c;font-weight:600;margin-bottom:2px}
+
+/* tab strip (direction C) */
+.tabs{display:flex;gap:4px;padding:8px 12px 0;flex:none}
+.tab{height:24px;padding:0 10px;border-radius:12px;border:1px solid var(--border);background:var(--surface);
+  font:500 12px/22px var(--ff);color:var(--ink-s);position:relative;cursor:default}
+.tab[aria-selected="true"]{background:#3c3c3c;border-color:#2a2a2a;color:var(--bright);font-weight:600}
+.tab[aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:-5px;height:2px;background:var(--link-s);border-radius:1px}
+.tabrow{position:relative;padding-bottom:6px;border-bottom:1px solid var(--sep)}
+
+/* metric grid (details pane, direction C) */
+.mrow{display:grid;grid-template-columns:1fr;gap:8px}
+
+/* diff modal */
+.dock.wide{width:720px;height:480px}
+.dock.wide.min{width:520px;height:320px}
+.chips{display:flex;gap:4px;height:24px;align-items:center;flex:1 1 auto;min-width:0;overflow:hidden}
+.chips span{height:24px;padding:0 10px;border-radius:12px;border:1px solid var(--border);background:var(--surface);
+  font:500 12px/22px var(--ff);color:var(--ink-s);white-space:nowrap}
+.chips span[aria-pressed="true"]{background:#3c3c3c;border-color:#2a2a2a;color:var(--bright);font-weight:600}
+.drow{display:grid;grid-template-columns:32px 1fr 96px;align-items:center;height:40px;border-bottom:1px solid var(--sep);padding:0 12px}
+.drow .m{font:700 15px/1 var(--ff);text-align:center}
+.drow .m.ok{color:var(--ok)} .drow .m.warn{color:var(--warn)} .drow .m.err{color:var(--err)}
+.drow .p{font-size:13px;font-weight:600;color:var(--ink-s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 6px}
+.drow .c{font-size:11px;color:var(--dim);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drow .d{grid-column:2 / 4;font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-8px}
+.ftr{flex:none;display:flex;align-items:center;gap:8px;padding:11px 12px;border-top:1px solid var(--sep);background:var(--titlebar)}
+.ftr .sp{flex:1}
+
+/* icon buttons (revised Ledger): real Lucide outlines (2px stroke) inlined in
+   the mockups — `settings` for the cog, `arrow-left` for the back arrow. Roblox
+   renders no SVG, so the runtime loads those two names as raster assets instead;
+   the preview-to-runtime mapping is the icon table in the spec. */
+.ico{width:24px;height:24px;flex:none;border-radius:4px;display:flex;align-items:center;justify-content:center;color:var(--sub);cursor:default}
+.ico:hover{background:#3d3d3d;color:var(--bright)}
+.ico svg{width:15px;height:15px;display:block}
+.hdr__gap{margin-left:auto;flex:none;padding-left:8px}
+
+/* ledger: what the session reports — three hairline rows, key left, value right */
+.led{margin-top:16px}
+.led .row{display:grid;grid-template-columns:72px 1fr;align-items:center;height:24px;border-bottom:1px solid var(--sep)}
+.led .k{font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.led .v{font-size:13px;color:var(--ink-s);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.led .v.t{color:var(--bright);font-weight:600}
+
+/* one-shot phases: the button keeps its Studio colors, only its label dims
+   (runtime: TextTransparency .4) — which is why it still reads as enabled
+   while a transfer waits for the server or runs */
+.btn.mute{color:rgba(204,204,204,.55)}
+
+/* direction 02 only: the revised header carries a 24px icon button at y=6 and
+   the subtitle at y=32, so the shared .hdr needs its own vertical rhythm. The
+   cog is anchored to the right edge (Position 1,-24), which is why it pulls
+   out of the 12px inset instead of sitting inside it. */
+#dir-b .hdr{padding:6px 12px 3px}
+#dir-b .hdr__r{height:24px}
+#dir-b .hdr__s{margin-top:2px}
+#dir-b .hdr__gap{margin-right:-12px}
+#dir-b .sec{margin-top:16px}
+#dir-b .sec:first-child{margin-top:0}
+
+/* light placeholder */
+.light{--win:#ffffff;--titlebar:#f3f3f3;--border:#dcdcdc;--sep:#e6e6e6;--btn:#e8e8e8;--btn-t:#333333;
+  --btn-b:#d0d0d0;--btn-off:#f2f2f2;--btn-off-t:#a8a8a8;--main:#0a78d2;--main-t:#ffffff;--input:#ffffff;
+  --input-b:#c4c4c4;--ink-s:#333333;--bright:#000000;--sub:#666666;--dim:#9a9a9a;--link-s:#0a6fc2;
+  --warn:#b8611a;--err:#c0272d;--ok:#39c582;--surface:#fafafa;--card:#f6f6f6;--scroll:#c9c9c9;--scroll-bg:#f2f2f2;
+  --check:#0a78d2;--warn-bg:#fdf2e3}
+.light .chrome b{color:#767676}
+.light .btn.mute{color:rgba(51,51,51,.5)}
+.light .tab[aria-selected="true"]{background:#dfe6ee;border-color:#cfd6dd}
+
+.banner-ph{margin:0 0 30px;padding:14px 16px;border:1px solid #3a2a18;border-left:2px solid var(--warn);
+  background:#1b1409;border-radius:0 8px 8px 0;color:var(--ink-2);font-size:13px;max-width:92ch}
+.banner-ph b{color:#ffbf80}
+
+/* notes */
+.notes{margin-top:30px;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.notes tr:hover td{background:#1c2025}
+
+/* trade-offs */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-top:30px}
+@media(max-width:820px){.two{grid-template-columns:1fr}}
+.tbox{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:18px 20px}
+.tbox h5{margin:0 0 10px;font:600 10px/1 var(--ff);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.tbox ul{margin:0;padding-left:18px;color:var(--ink-2);font-size:13px}
+.tbox li{margin-bottom:7px}
+.tbox li:last-child{margin-bottom:0}
+.tbox.good h5{color:#7fbf8f}
+.tbox.risk h5{color:#e0a06a}
+
+footer{padding:52px 0 80px;color:var(--ink-3);font-size:12.5px}
+footer p{max-width:92ch;margin:0 0 10px}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Rovue · plugin dock · design proposal</div>
+    <h1>Trois directions pour le panneau Rovue</h1>
+    <p class="lede">
+      Le dock fait 340&nbsp;×&nbsp;460 (mini 300&nbsp;×&nbsp;300). Il doit rester lisible en 300&nbsp;px,
+      dire l'état de connexion avant tout le reste, et se teinter exactement comme Studio.
+      Les trois directions ci-dessous partagent la même fondation — mêmes tokens, même échelle de typo,
+      même grille 4&nbsp;px, mêmes états. Ce qui change, c'est l'architecture de l'information&nbsp;:
+      liste continue, carte unique, ou onglets.
+    </p>
+    <div class="note">
+      <b>Surface de relecture&nbsp;: cette page.</b> Je ne peux pas lancer Studio ni capturer de copies d'écran
+      depuis cet environnement&nbsp;: toutes les maquettes ci-dessous sont rendues en HTML à l'échelle 1:1
+      (mêmes tailles de texte que les vrais <span class="mono">TextSize</span>, mêmes valeurs de tokens),
+      ce n'est <b>pas</b> une capture du plugin. Les couleurs sombres viennent de valeurs Studio
+      de confiance <b>moyenne</b> et doivent être confirmées dans Studio avant d'être figées&nbsp;;
+      les couleurs claires sont des <b>placeholders non vérifiés</b> (section dédiée, plus bas).
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<!-- ===================== 0. FONDATIONS ===================== -->
+<section id="foundation">
+  <div class="shead"><span class="num">00</span><h2>Fondations partagées</h2></div>
+  <p class="pitch">
+    Les trois directions n'inventent pas de vocabulaire&nbsp;: elles consomment exactement la même table de tokens
+    (résolue par <span class="mono">settings().Studio.Theme:GetColor</span>), la même échelle de typo,
+    la même grille 4&nbsp;px et les mêmes marques d'état. Un élément qui change d'une direction à l'autre
+    ne change que sa <b>place dans l'arbre</b>, jamais sa fabrication.
+  </p>
+
+  <div class="legend">
+    <div><i class="dot ok" style="background:var(--ok)"></i> Connecté · <span class="mono">Success</span> → <span class="mono">Color.System.Success</span></div>
+    <div><i class="dot warn" style="background:var(--warn)"></i> Connexion en cours · <span class="mono">Warning</span> → <span class="mono">WarningText</span></div>
+    <div><i class="dot err"></i> Hors ligne · <span class="mono">Danger</span> → <span class="mono">ErrorText</span></div>
+    <div><i class="dot off"></i> Jamais connecté · <span class="mono">DimmedText</span></div>
+    <div><span class="caret" style="display:inline-block"></span> chevron = deux bordures 1.4&nbsp;px (aucun glyphe)</div>
+    <div><span class="dot" style="border:1px solid var(--ink-3);background:none"></span> <span style="font-size:11px">Les hex sont indiqués dans <code>docs/design/rovue-dock-spec.md</code></span></div>
+  </div>
+
+  <div class="found">
+
+    <div class="card2">
+      <h4>Échelle de typo</h4>
+      <p class="cap">5 pas. Le 14 et le 17 disparaissent&nbsp;: trop proches du 13, et le 17 n'était utilisé que par le glyphe de diff.</p>
+      <div class="type-row"><span class="tag">16 · 600</span><span style="font-size:16px;font-weight:600;color:#e5e5e5">Rovue</span><span class="use">Titre du dock</span></div>
+      <div class="type-row"><span class="tag">15 · 600</span><span style="font-size:15px;font-weight:600;color:#e5e5e5">Connected</span><span class="use">État (direction B)</span></div>
+      <div class="type-row"><span class="tag">13 · 600</span><span style="font-size:13px;font-weight:600;color:#cccccc">Disconnect</span><span class="use">Boutons</span></div>
+      <div class="type-row"><span class="tag">13 · 400</span><span style="font-size:13px;color:#cccccc">services + children, 12 rule(s)</span><span class="use">Corps / valeurs</span></div>
+      <div class="type-row"><span class="tag">12 · 500</span><span style="font-size:12px;color:#cccccc">Filter by path…</span><span class="use">Contrôle compact</span></div>
+      <div class="type-row"><span class="tag">11 · 700</span><span style="font-size:11px;font-weight:700;letter-spacing:.06em;color:#666">STATUS</span><span class="use">Légende de section</span></div>
+      <div class="type-row"><span class="tag">11 · 400</span><span style="font-size:11px;color:#aaaaaa">Push = disk → Studio</span><span class="use">Légende / ligne d'état</span></div>
+    </div>
+
+    <div class="card2">
+      <h4>Grille &amp; espacements</h4>
+      <p class="cap">Base 4&nbsp;px. On supprime les 6 et les 10 qui coexistaient avec les 8.</p>
+      <div class="ruler">
+        <span style="height:10px"></span><span style="height:14px"></span><span style="height:18px"></span>
+        <span style="height:22px"></span><span style="height:26px"></span><span style="height:30px"></span>
+        <span style="height:34px"></span><span style="height:16px"></span><span style="height:24px"></span>
+        <span style="height:28px"></span><span style="height:32px"></span><span style="height:36px"></span>
+      </div>
+      <div class="ticks"><span>2</span><span>4</span><span>6</span><span>8</span><span>10</span><span>12</span><span>14</span><span>16</span><span>20</span><span>24</span><span>28</span><span>32</span></div>
+      <table style="margin-top:14px">
+        <tr><td class="c">2</td><td>retrait de la coche dans sa case de 16&nbsp;px</td></tr>
+        <tr><td class="c">4</td><td>écart dans une pile serrée, gap de chips/onglets</td></tr>
+        <tr><td class="c">6</td><td>écart label→valeur dans une pile</td></tr>
+        <tr><td class="c">8</td><td>écart entre contrôles d'une même rangée</td></tr>
+        <tr><td class="c">12</td><td>marge de fenêtre, inset de carte, écart de section</td></tr>
+        <tr><td class="c">16</td><td>respiration entre deux groupes majeurs</td></tr>
+        <tr><td class="c">72</td><td>colonne label des champs (9&nbsp;×&nbsp;8, au lieu de 92/100)</td></tr>
+      </table>
+    </div>
+
+    <div class="card2">
+      <h4>Rayons &amp; marques d'état</h4>
+      <p class="cap">Un seul rayon littéral dans le code&nbsp;: <span class="mono">4</span>. Le pilule est dérivé (hauteur/2), comme les boutons de filtre de Studio.</p>
+      <div class="swatches" style="margin-bottom:16px">
+        <div class="sw"><i style="background:#3c3c3c;border-radius:4px"></i> contrôle · 4</div>
+        <div class="sw"><i style="background:#2b2b2b;border-radius:4px"></i> surface · 4</div>
+        <div class="sw"><i style="background:#3c3c3c;border-radius:11px;height:22px"></i> pilule · h/2</div>
+      </div>
+      <table>
+        <tr><td class="c">Connecté</td><td>disque plein 6&nbsp;px <span class="mono">Success</span> + mot en <span class="mono">BrightText</span></td></tr>
+        <tr><td class="c">Connexion</td><td>disque <span class="mono">Warning</span> + pulsation 700&nbsp;ms (TweenService)</td></tr>
+        <tr><td class="c">Hors ligne</td><td>anneau 1&nbsp;px <span class="mono">Danger</span></td></tr>
+        <tr><td class="c">Disjoint</td><td>anneau 1&nbsp;px <span class="mono">DimmedText</span></td></tr>
+        <tr><td class="c">Curseur</td><td>0 px de décalage, 0 ombre — Studio n'anime pas son chrome</td></tr>
+      </table>
+      <p class="cap" style="margin:14px 0 0">Aucun glyphe emoji. Le chevron, la coche et la croix sont des
+      <span class="mono">ImageLabel</span> qui chargent un id d'asset, donc jamais un carré vide si la police
+      ne contient pas le caractère.</p>
+    </div>
+
+    <div class="card2">
+      <h4>Mouvement</h4>
+      <p class="cap">Studio ne transitionne pas son propre chrome. On n'anime donc que ce qui porte une information.</p>
+      <table>
+        <tr><td class="c">Hover / press</td><td class="c">0 ms</td><td>modificateur Studio (<span class="mono">Hover</span>, <span class="mono">Pressed</span>)</td></tr>
+        <tr><td class="c">Repli des réglages</td><td class="c">0 ms</td><td>instantané, comme les sections pliantes d'Explorer</td></tr>
+        <tr><td class="c">Rotation du chevron</td><td class="c">120 ms</td><td>45° → −135°, Quad Out</td></tr>
+        <tr><td class="c">Pulsation « connexion »</td><td class="c">700 ms</td><td>Transparency .3→1, Yoyo, en boucle</td></tr>
+        <tr><td class="c">Bandeau d'erreur</td><td class="c">140 ms</td><td>GroupTransparency 1→0, Quad Out</td></tr>
+        <tr><td class="c">Bascule de ligne d'état</td><td class="c">80 ms</td><td>fondu du texte, jamais de saut</td></tr>
+      </table>
+      <p class="cap" style="margin:14px 0 0">Une seule boucle <span class="mono">TweenService</span> possible
+      (la pulsation). Aucune boucle <span class="mono">RenderStepped</span>, aucun compteur par frame.</p>
+    </div>
+
+  </div>
+</section>
+
+<!-- ===================== A. CONSOLE ===================== -->
+<section id="dir-a">
+  <div class="shead"><span class="num">01</span><h2>Direction A — Console</h2></div>
+  <p class="pitch">
+    <b>Le panneau que Studio aurait dessiné.</b> Aucune carte&nbsp;: les éléments reposent sur le fond de la fenêtre,
+    séparés par des filets d'1&nbsp;px. Une rangée de boutons, une légende, une ligne d'état, puis une liste de
+    champs à colonne label fixe de 72&nbsp;px. Les réglages se déplient dans le même flux, sans cadre.
+    C'est la direction la plus dense&nbsp;: tout tient à 340&nbsp;px, et la quasi-totalité tient à 300&nbsp;px.
+  </p>
+
+  <h3 class="sub">États · réglages repliés</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Disconnected · <em>replié</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip"><i class="dot off"></i>Disconnected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Connect</span><span class="btn" disabled>Push</span><span class="btn" disabled>Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line">Connect to start syncing</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">—</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret"></i>Settings</div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Connecting… · <em>replié</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip warn"><i class="dot warn"></i>Connecting…</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Connect</span><span class="btn" disabled>Push</span><span class="btn" disabled>Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line warn">Connecting to ws://127.0.0.1:7683…</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">—</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret"></i>Settings</div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Connected · <em>replié</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line ok">Connected to Rovue 0.4.0 · merge mode</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">3</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">services + children, 12 rule(s)</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret"></i>Settings</div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <h3 class="sub">États · réglages dépliés</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Disconnected · <em>déplié · la liste défile</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip"><i class="dot off"></i>Disconnected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Connect</span><span class="btn" disabled>Push</span><span class="btn" disabled>Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line">Connect to start syncing</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">—</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret down"></i>Settings<span class="a">Restore defaults</span></div>
+          <div class="stack tight" style="padding-top:10px">
+            <div>
+              <div class="ilbl">Server address (host, host:port or ws://host:port)</div>
+              <div class="inp">127.0.0.1</div>
+            </div>
+            <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            <div class="acts" style="height:26px"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk on"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Connecting… · <em>déplié · la liste défile</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip warn"><i class="dot warn"></i>Connecting…</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Connect</span><span class="btn" disabled>Push</span><span class="btn" disabled>Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line warn">Connecting to ws://127.0.0.1:7683…</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">—</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">—</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret down"></i>Settings<span class="a">Restore defaults</span></div>
+          <div class="stack tight" style="padding-top:10px">
+            <div>
+              <div class="ilbl">Server address (host, host:port or ws://host:port)</div>
+              <div class="inp">127.0.0.1</div>
+            </div>
+            <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            <div class="acts" style="height:26px"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            <div class="chk on"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Connected · <em>déplié · la liste défile</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line ok">Connected to Rovue 0.4.0 · merge mode</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">3</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">services + children, 12 rule(s)</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret down"></i>Settings<span class="a">Restore defaults</span></div>
+          <div class="stack tight" style="padding-top:10px">
+            <div>
+              <div class="ilbl">Server address (host, host:port or ws://host:port)</div>
+              <div class="inp">127.0.0.1</div>
+            </div>
+            <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            <div class="acts" style="height:26px"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Connected · <em>déplié · mini 300 · défile</em></figcaption>
+      <div class="dock min">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://studio-internal-…:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull =…</p>
+          <p class="line ok">Connected to Rovue 0.4.0 · merge</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v t">Rovue 0.4.0-alpha</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://studio-interna…</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">3</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">services + children, 12…</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret down"></i>Settings<span class="a">Restore defaults</span></div>
+          <div class="stack tight" style="padding-top:10px">
+            <div>
+              <div class="ilbl">Server address (host, host:port or ws://host:port)</div>
+              <div class="inp">studio-internal-…</div>
+            </div>
+            <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            <div class="acts" style="height:26px"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <div class="notes">
+    <table>
+      <tr><th>Élément</th><th>Token</th><th>Décision</th></tr>
+      <tr><td>Chip d'état (entête)</td><td class="c">Surface + Border · texte SubText/BrightText · Warning / Success / Danger</td><td>Le mot porte le sens, la couleur ne fait que le doubler. Remplace le positionnement absolu + les largeurs 108/120/140 par une rangée flex : plus aucun nombre magique.</td></tr>
+      <tr><td>Titre / sous-titre</td><td class="c">BrightText (16/600) · DimmedText (11)</td><td>Entête ramené à 48&nbsp;px ; l'URL reste lisible en 300&nbsp;px grâce à l'ellipse.</td></tr>
+      <tr><td>Rangée d'actions</td><td class="c">DialogMainButton (Connect) · Button (Push/Pull) · modifier Disabled</td><td>Connect remplit la largeur restante, Push/Pull font 68&nbsp;px fixes&nbsp;: aucun <span class="mono">0.5, -3</span> ni 120&nbsp;px codés en dur.</td></tr>
+      <tr><td>Ligne d'état</td><td class="c">SubText / WarningText / ErrorText (11)</td><td>Une seule ligne, remplacée atomiquement&nbsp;; l'historique reste dans Output. C'est le « récit » en dock qui manquait.</td></tr>
+      <tr><td>Champs</td><td class="c">SubText (label 11) · MainText (valeur 13)</td><td>Colonne label 72&nbsp;px (multiple de 8) au lieu de 92/100 ; les valeurs tronquent proprement à 300&nbsp;px.</td></tr>
+      <tr><td>Légendes</td><td class="c">DimmedText (11/700, majuscules) · Caret = asset</td><td>Une seule casse (majuscules) gérée par <span class="mono">sectionHeader</span> ; « Restore defaults » devient un lien à droite, ce qui libère un bouton.</td></tr>
+    </table>
+  </div>
+
+  <div class="two">
+    <div class="tbox good"><h5>Forces</h5><ul>
+      <li>Zéro surface ajoutée&nbsp;: rien à désaccorder, rien qui puisse dériver du thème.</li>
+      <li>Densité maximale&nbsp;: les 7 champs et les réglages dépliés tiennent dans une seule hauteur d'écran.</li>
+      <li>Robuste à 300&nbsp;px&nbsp;: la colonne 72&nbsp;px est un multiple de 8, donc aucune largeur «magique» ne peut dériver.</li>
+      <li>Le plus proche de l'esthétique des panneaux Studio natifs (liste + filets).</li>
+    </ul></div>
+    <div class="tbox risk"><h5>Risques</h5><ul>
+      <li>La ligne d'état colorée est le seul élément « non plat » : à 11&nbsp;px en <span class="mono">ErrorText</span> sur <span class="mono">MainBackground</span>, le contraste est faible — à mesurer.</li>
+      <li>La liste de 7 champs n'a aucune hiérarchie interne&nbsp;: tout se lit pareil. C'est voulu, mais l'œil ne sait pas où s'arrêter.</li>
+      <li>Les valeurs longues sont tronquées&nbsp;: sans info-bulle, l'utilisateur n'a pas la suite (info-bulle optionnelle en phase 2).</li>
+    </ul></div>
+  </div>
+</section>
+
+<!-- ===================== B. LEDGER ===================== -->
+<section id="dir-b">
+  <div class="shead"><span class="num">02</span><h2>Direction B · Ledger (révisée)</h2></div>
+  <p class="pitch">
+    <b>Le haut ne bouge pas, le bas respire, les réglages deviennent une vue.</b> La carte — filet d'état de
+    2&nbsp;px, état, actions, ligne d'état — est celle qui a été validée telle quelle, à deux détails près&nbsp;:
+    le filet entre l'état et les boutons est parti, et la légende «&nbsp;Push = disk → Studio…&nbsp;» avec lui.
+    En dessous, les sept champs empilés deviennent un <b>registre</b> de trois lignes&nbsp;:
+    <span style="color:#98a0a8">Project</span>, <span style="color:#98a0a8">Mode</span>,
+    <span style="color:#98a0a8">Conflicts</span>, en clé à gauche et valeur à droite. Ce qui ne sert qu'une fois —
+    <span style="color:#98a0a8">Place ID</span>, <span style="color:#98a0a8">Sync roots</span>,
+    <span style="color:#98a0a8">Protocol</span> — est passé dans la vue Réglages.
+  </p>
+  <p class="pitch">
+    Les réglages ne sont plus une section repliable mais <b>une vue</b>&nbsp;: un <b>rouage en haut à droite</b>
+    l'ouvre, la <b>flèche qui prend sa place</b> la referme. Le titre reste ancré («&nbsp;Rovue ·
+    Settings&nbsp;») et l'URL reste visible, donc on ne se perd jamais. Le contenu est un fondu croisé
+    de 230&nbsp;ms, sans reconstruction&nbsp;: une adresse en cours de saisie, une case cochée ou une
+    position de défilement ne peut pas être perdue.
+  </p>
+  <p class="pitch">
+    Enfin, <b>Push et Pull ne sont jamais désactivés</b>. Hors session, le clic est une promesse en un geste&nbsp;:
+    il se connecte, fait le transfert, se déconnecte — et il attend le serveur aussi longtemps qu'il le faut,
+    comme le push/pull du terminal. Pendant ce temps le bouton concerné affiche sa phase
+    (<span class="mono">Waiting…</span> puis <span class="mono">Pushing…</span> / <span class="mono">Pulling…</span>) et
+    son voisin s'assombrit sans jamais ressembler à un bouton mort.
+  </p>
+
+  <div class="legend">
+    <div><span class="ico" style="border:1px solid #333"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span>
+      rouage → vue Réglages <span class="mono">(Lucide <span class="mono">settings</span>)</span></div>
+    <div><span class="ico" style="border:1px solid #333"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
+      flèche → retour à la vue principale <span class="mono">(Lucide <span class="mono">arrow-left</span>)</span></div>
+    <div><i class="dot ok" style="background:var(--ok)"></i> <i class="dot warn" style="background:var(--warn)"></i> <i class="dot err"></i> <i class="dot off"></i> les quatre états, inchangés</div>
+    <div><span class="btn mute" style="width:68px;height:22px;line-height:20px;font-size:12px">Push</span> bouton muet&nbsp;: il garde ses couleurs Studio, seul le libellé s'assombrit</div>
+  </div>
+
+  <h3 class="sub">Vue principale · les trois états</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Vue principale · Disconnected</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span>
+            <span class="hdr__gap ico"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card" style="padding-top:14px"><div class="top"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot off"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--sub);margin-left:8px">Disconnected</span>
+              <span style="margin-left:auto;font-size:11px;color:var(--dim)">no session</span>
+            </div>
+            <div class="acts" style="margin-top:8px"><span class="btn fill pri">Connect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+            <p class="line">Connect to start syncing</p>
+          </div>
+          <div class="led">
+            <div class="row"><span class="k">Project</span><span class="v t">—</span></div>
+            <div class="row"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="row"><span class="k">Conflicts</span><span class="v">—</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:40px"></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Vue principale · Connecting…</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span>
+            <span class="hdr__gap ico"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card" style="padding-top:14px"><div class="top warn"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot warn"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--warn);margin-left:8px">Connecting…</span>
+            </div>
+            <div class="acts" style="margin-top:8px"><span class="btn fill pri">Connect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+            <p class="line warn">Connecting to ws://127.0.0.1:7683…</p>
+          </div>
+          <div class="led">
+            <div class="row"><span class="k">Project</span><span class="v t">—</span></div>
+            <div class="row"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="row"><span class="k">Conflicts</span><span class="v">—</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:40px"></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Vue principale · Connected</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span>
+            <span class="hdr__gap ico"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card" style="padding-top:14px"><div class="top ok"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot ok"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--bright);margin-left:8px">Connected</span>
+              <span style="margin-left:auto;font-size:11px;color:var(--dim)">live session</span>
+            </div>
+            <div class="acts" style="margin-top:8px"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+            <p class="line ok">Connected to Rovue 0.4.0 merge mode</p>
+          </div>
+          <div class="led">
+            <div class="row"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+            <div class="row"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="row"><span class="k">Conflicts</span><span class="v">3</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:40px"></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <h3 class="sub">Vue principale · les deux phases d'un transfert hors session</h3>
+  <p class="note" style="margin:-6px 0 24px">
+    On a cliqué <b>Push</b> alors que le serveur est arrêté. Le bouton ne s'est pas grisé&nbsp;: il a lancé la
+    connexion, il attend, puis il envoie. <b>Un seul transfert à la fois</b> — le voisin reste cliquable en
+    apparence mais n'accepte plus le clic, sinon deux transferts s'empileraient derrière des libellés
+    impossibles à distinguer.
+  </p>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Push · <em>phase « waiting » — le serveur ne répond pas encore</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span>
+            <span class="hdr__gap ico"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card" style="padding-top:14px"><div class="top warn"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot warn"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--warn);margin-left:8px">Connecting…</span>
+            </div>
+            <div class="acts" style="margin-top:8px"><span class="btn fill pri">Connect</span><span class="btn">Waiting…</span><span class="btn mute">Pull</span></div>
+            <p class="line warn">Connecting to ws://127.0.0.1:7683…</p>
+          </div>
+          <div class="led">
+            <div class="row"><span class="k">Project</span><span class="v">—</span></div>
+            <div class="row"><span class="k">Mode</span><span class="v">—</span></div>
+            <div class="row"><span class="k">Conflicts</span><span class="v">—</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:40px"></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Pull · <em>phase « acting » — la requête est partie, on attend l'ACK</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span>
+            <span class="hdr__gap ico"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card" style="padding-top:14px"><div class="top ok"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot ok"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--bright);margin-left:8px">Connected</span>
+              <span style="margin-left:auto;font-size:11px;color:var(--dim)">live session</span>
+            </div>
+            <div class="acts" style="margin-top:8px"><span class="btn fill pri">Disconnect</span><span class="btn mute">Push</span><span class="btn">Pulling…</span></div>
+            <p class="line ok">Connected to Rovue 0.4.0 merge mode</p>
+          </div>
+          <div class="led">
+            <div class="row"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+            <div class="row"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="row"><span class="k">Conflicts</span><span class="v">3</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:40px"></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <h3 class="sub">Vue Réglages · les deux vues de la même navigation</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Vue Réglages · <em>ouverte depuis le rouage</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r">
+            <span class="ico" style="margin-right:8px"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
+            <span class="hdr__t" style="font-size:16px">Rovue · Settings</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="sec">Server<span class="a">Restore defaults</span></div>
+          <div class="card">
+            <div class="stack tight">
+              <div>
+                <div style="font-size:11px;line-height:13px;color:var(--sub)">Current server</div>
+                <div style="font-size:11px;line-height:15px;color:var(--link-s);margin-top:2px;word-break:break-all">ws://127.0.0.1:7683</div>
+              </div>
+              <div>
+                <div style="font-size:11px;line-height:13px;color:var(--sub)">Server address (host, host:port or ws://host:port)</div>
+                <div class="inp" style="margin-top:6px">127.0.0.1</div>
+              </div>
+              <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+              <div class="acts"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            </div>
+          </div>
+          <div class="sec">Behaviour</div>
+          <div class="stack tight">
+            <div class="chk on"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+          <div class="sec">Session details</div>
+          <div class="stack g4">
+            <div class="fs"><span class="k" style="color:var(--dim)">Place ID</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">1458203119</span></div>
+            <div class="fs"><span class="k" style="color:var(--dim)">Sync roots</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">services + children, 12 rule(s)</span></div>
+            <div class="fs"><span class="k" style="color:var(--dim)">Protocol</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">server 3 / plugin 3</span></div>
+          </div>
+          <p class="hint" style="margin-top:8px">Read-only: these values come from the server handshake.</p>
+        </div><div class="sbar"><i style="height:150px"></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Vue Réglages · <em>défilée · les diagnostics restent une ligne chacun</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r">
+            <span class="ico" style="margin-right:8px"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
+            <span class="hdr__t" style="font-size:16px">Rovue · Settings</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner" style="position:relative;top:-118px">
+          <div class="sec">Server<span class="a">Restore defaults</span></div>
+          <div class="card">
+            <div class="stack tight">
+              <div>
+                <div style="font-size:11px;line-height:13px;color:var(--sub)">Current server</div>
+                <div style="font-size:11px;line-height:15px;color:var(--link-s);margin-top:2px">ws://127.0.0.1:7683</div>
+              </div>
+              <div>
+                <div style="font-size:11px;line-height:13px;color:var(--sub)">Server address (host, host:port or ws://host:port)</div>
+                <div class="inp" style="margin-top:6px">127.0.0.1</div>
+              </div>
+              <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            </div>
+          </div>
+          <div class="sec">Behaviour</div>
+          <div class="stack tight">
+            <div class="chk on"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+          <div class="sec">Session details</div>
+          <div class="stack g4">
+            <div class="fs"><span class="k" style="color:var(--dim)">Place ID</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">1458203119</span></div>
+            <div class="fs"><span class="k" style="color:var(--dim)">Sync roots</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">services + children, 12 rule(s)</span></div>
+            <div class="fs"><span class="k" style="color:var(--dim)">Protocol</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">server 3 / plugin 3</span></div>
+          </div>
+          <p class="hint" style="margin-top:8px">Read-only: these values come from the server handshake.</p>
+        </div><div class="sbar"><i style="height:150px"></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <h3 class="sub">Largeur mini 300</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Vue principale · Connected · <em>mini 300</em></figcaption>
+      <div class="dock min">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span>
+            <span class="hdr__gap ico"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></div>
+          <div class="hdr__s">ws://studio-internal-…:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card" style="padding-top:14px"><div class="top ok"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot ok"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--bright);margin-left:8px">Connected</span>
+              <span style="margin-left:auto;font-size:11px;color:var(--dim)">live session</span>
+            </div>
+            <div class="acts" style="margin-top:8px"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+            <p class="line ok">Connected to Rovue 0.4.0-alpha merge mode</p>
+          </div>
+          <div class="led">
+            <div class="row"><span class="k">Project</span><span class="v t">Rovue 0.4.0-alpha</span></div>
+            <div class="row"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="row"><span class="k">Conflicts</span><span class="v">128</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:40px"></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Vue Réglages · <em>mini 300 · valeurs longues, la carte Server grandit</em></figcaption>
+      <div class="dock min">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r">
+            <span class="ico" style="margin-right:8px"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
+            <span class="hdr__t" style="font-size:16px">Rovue · Settings</span></div>
+          <div class="hdr__s">ws://studio-internal-…</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="sec">Server<span class="a">Restore defaults</span></div>
+          <div class="card">
+            <div class="stack tight">
+              <div>
+                <div style="font-size:11px;line-height:13px;color:var(--sub)">Current server</div>
+                <div style="font-size:11px;line-height:15px;color:var(--link-s);margin-top:2px;word-break:break-all">ws://studio-internal-render-01:7683</div>
+              </div>
+              <div>
+                <div style="font-size:11px;line-height:13px;color:var(--sub)">Server address (host, host:port or ws://host:port)</div>
+                <div class="inp" style="margin-top:6px">studio-internal-render-01</div>
+              </div>
+              <div class="port"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+              <div class="acts"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            </div>
+          </div>
+          <div class="sec">Session details</div>
+          <div class="stack g4">
+            <div class="fs"><span class="k" style="color:var(--dim)">Sync roots</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">services + children, 12 rule(s)</span></div>
+            <div class="fs"><span class="k" style="color:var(--dim)">Protocol</span><span class="v" style="font-size:11px;line-height:14px;color:var(--sub)">server 3 / plugin 3</span></div>
+          </div>
+        </div><div class="sbar"><i style="height:150px"></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <div class="notes">
+    <table>
+      <tr><th>Élément</th><th>Token</th><th>Décision</th></tr>
+      <tr><td>Rouage (vue Réglages)</td><td class="c">SubText → BrightText au survol · plaque RowHover (Midlight)</td><td>Seul point d'entrée des réglages. Icône <b>Lucide <span class="mono">settings</span></b> dans cette maquette&nbsp;; Roblox ne sait pas rendre de l'SVG, donc le plugin charge cette icône comme un asset (un id d'asset par icône, tous à 0 pour l'instant — une plaque blanche tient la place) — voir la table d'icônes de la spec. Le survol n'invente aucune couleur&nbsp;: modificateur Studio et <span class="mono">Midlight</span>, parce que <span class="mono">Highlight</span> n'existe pas dans le style guide.</td></tr>
+      <tr><td>Registre de session</td><td class="c">SubText 12 (clé) · MainText 13 (valeur) · BrightText pour Project</td><td>Le label-au-dessus-de-la-valeur est parti&nbsp;: trois paragraphes serrés qui se lisaient comme un brouillon de formulaire. Clé à gauche, valeur à droite, un filet par ligne&nbsp;: un registre. <b>Aucun en-tête de section</b> — la carte est déjà le titre du bloc, et un «&nbsp;SESSION&nbsp;» au-dessus de trois lignes ne faisait qu'ajouter du bruit.</td></tr>
+      <tr><td>Phases Push / Pull</td><td class="c">Button inchangé · <span class="mono">TextTransparency .4</span> sur le voisin</td><td>Les boutons ne sont jamais désactivés&nbsp;: hors session, le clic est le transfert. <span class="mono">Waiting…</span> puis <span class="mono">Pushing…</span> / <span class="mono">Pulling…</span>, 68&nbsp;px choisis pour que le mot long tienne là où «&nbsp;Push&nbsp;» tenait. Le voisin garde ses couleurs Studio et perd seulement son clic&nbsp;: jamais un couple de boutons gris.</td></tr>
+      <tr><td>Filet d'état 2&nbsp;px en haut de la carte</td><td class="c">Success / WarningText / ErrorText / DimmedText</td><td>Inchangé, c'est la partie validée telle quelle.</td></tr>
+      <tr><td>Ligne d'état</td><td class="c">SubText / WarningText / ErrorText (11)</td><td>Une seule ligne, remplacée atomiquement&nbsp;; l'historique complet est imprimé dans <b>Output</b>. Plus de liste d'activité dans le panneau&nbsp;: elle occupait le tiers inférieur de la fenêtre.</td></tr>
+      <tr><td>Flèche de retour</td><td class="c">SubText → BrightText · plaque RowHover</td><td>Icône <b>Lucide <span class="mono">arrow-left</span></b> dans la maquette, le même asset dans le plugin. Elle prend la place du rouage, à gauche&nbsp;: le passage se lit comme un aller-retour.</td></tr>
+      <tr><td>Bloc Session details (3 champs)</td><td class="c">DimmedText 11 (label) · SubText 11 (valeur)</td><td>Place ID, Sync roots et Protocol quittent le flux principal&nbsp;: ce sont des informations de diagnostic, affichées à une taille et une couleur qui disent «&nbsp;secondaire&nbsp;».</td></tr>
+      <tr><td>Carte Serveur</td><td class="c">HeaderSection (Card) + Border, rayon 4, inset 12</td><td>Une seule surface dans le dock. <span class="mono">Current server</span> reprend l'ancien champ <span class="mono">Server</span>, avec sa couleur de lien, juste au-dessus de l'adresse éditable.</td></tr>
+      <tr><td>«&nbsp;Restore defaults&nbsp;»</td><td class="c">LinkText, lien de section</td><td>Quitte la rangée de boutons&nbsp;: il ne reste qu'un bouton pleine largeur dans la carte, donc plus de <span class="mono">0.5, -3</span>.</td></tr>
+    </table>
+  </div>
+
+  <div class="two">
+    <div class="tbox good"><h5>Ce que la révision règle</h5><ul>
+      <li>Le bas n'est plus un mur de sept champs&nbsp;: trois lignes, une respiration, et l'espace qui reste est du vide plutôt que du bruit.</li>
+      <li>Plus de légende «&nbsp;Push = disk → Studio&nbsp;» et plus de filet entre l'état et les boutons&nbsp;: la carte se lit en trois temps, et rien ne double le mot «&nbsp;état&nbsp;».</li>
+      <li>Les réglages ne peuvent plus pousser les boutons hors de l'écran&nbsp;: c'est désormais impossible, pas seulement improbable.</li>
+      <li>Un seul endroit pour la configuration, avec une seule façon d'y entrer et une seule façon d'en sortir.</li>
+      <li>Aucun état n'est perdu en changeant de vue&nbsp;: les deux vues existent en permanence et ne sont jamais reconstruites.</li>
+      <li>Push et Pull sont toujours là&nbsp;: plus de bouton mort quand le serveur est arrêté, l'attente est dite en toutes lettres.</li>
+    </ul></div>
+    <div class="tbox risk"><h5>Risques</h5><ul>
+      <li>Le rouage est un emplacement d'icône dont le rendu n'est pas encore prouvé&nbsp;: les ids sont à 0, donc un id asset ne rend rien et seule une plaque blanche s'affiche (je ne peux pas lancer Studio). C'est le seul élément réellement nouveau.</li>
+      <li>«&nbsp;Toujours activé&nbsp;» veut dire «&nbsp;le clic partira quand même&nbsp;»&nbsp;: l'orchestration (connecter, attendre, transférer, déconnecter) doit être pilotée par <span class="mono">Main</span> via <span class="mono">panel.setActionState</span>. Le panneau ne fait que l'afficher.</li>
+      <li>Les trois champs déplacés ne sont plus visibles sans ouvrir les réglages — un choix assumé, mais un changement de comportement du point de vue de l'utilisateur.</li>
+      <li>La vue Réglages défile à 340&nbsp;px&nbsp;: c'est normal et attendu, l'ascenseur est visible.</li>
+      <li>Deux vues dans le dock&nbsp;: il faudra vérifier qu'aucune ne retient un <span class="mono">CanvasGroup</span> en transparence 1 après un changement de thème pendant la transition.</li>
+    </ul></div>
+  </div>
+</section>
+
+<!-- ===================== C. RIBBON ===================== -->
+<section id="dir-c">
+  <div class="shead"><span class="num">03</span><h2>Direction C — Ribbon</h2></div>
+  <p class="pitch">
+    <b>Trois panneaux, une seule truth line.</b> Un bandeau d'onglets (les boutons de filtre de Studio,
+    donc les bons tokens) sépare <span style="color:#98a0a8">Sync</span> /
+    <span style="color:#98a0a8">Details</span> / <span style="color:#98a0a8">Settings</span>.
+    Le haut du dock — point d'état + libellé + URL — ne bouge jamais, quelle que soit l'onglet&nbsp;:
+    on sait toujours si on est connecté, et les réglages ne peuvent pas « pousser » les actions hors de l'écran.
+    Note de correspondance&nbsp;: ici « réglages dépliés » = onglet <span style="color:#98a0a8">Settings</span> sélectionné.
+  </p>
+
+  <h3 class="sub"> Onglet Sync · les trois états</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Sync · Disconnected</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip" style="margin-left:auto"><i class="dot off"></i>Disconnected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab" aria-selected="true">Sync</span><span class="tab">Details</span><span class="tab">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="acts" style="height:30px"><span class="btn fill tall pri">Connect</span></div>
+          <p class="line">Connect to start syncing</p>
+          <div class="rule" style="margin-top:14px"></div>
+          <div class="sec">Transfer</div>
+          <div style="padding-top:10px">
+            <div class="acts" style="height:28px"><span class="btn fill tall" disabled>Push to Studio</span><span class="btn fill tall" disabled>Pull to disk</span></div>
+            <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec">Session<span class="a">Details</span></div>
+          <div style="padding-top:8px"><p class="hint" style="margin:0">Nothing yet — connect to read the project handshake.</p></div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Sync · Connecting…</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip warn" style="margin-left:auto"><i class="dot warn"></i>Connecting…</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab" aria-selected="true">Sync</span><span class="tab">Details</span><span class="tab">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="acts" style="height:30px"><span class="btn fill tall pri">Connect</span></div>
+          <p class="line warn">Connecting to ws://127.0.0.1:7683…</p>
+          <div class="rule" style="margin-top:14px"></div>
+          <div class="sec">Transfer</div>
+          <div style="padding-top:10px">
+            <div class="acts" style="height:28px"><span class="btn fill tall" disabled>Push to Studio</span><span class="btn fill tall" disabled>Pull to disk</span></div>
+            <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec">Session<span class="a">Details</span></div>
+          <div style="padding-top:8px"><p class="hint" style="margin:0">Handshake in progress…</p></div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Sync · Connected</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok" style="margin-left:auto"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab" aria-selected="true">Sync</span><span class="tab">Details</span><span class="tab">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="acts" style="height:30px"><span class="btn fill tall pri">Disconnect</span></div>
+          <p class="line ok">Connected to Rovue 0.4.0 · merge mode</p>
+          <div class="rule" style="margin-top:14px"></div>
+          <div class="sec">Transfer</div>
+          <div style="padding-top:10px">
+            <div class="acts" style="height:28px"><span class="btn fill tall">Push to Studio</span><span class="btn fill tall">Pull to disk</span></div>
+            <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec">Session<span class="a">Details</span></div>
+          <div style="padding-top:8px"><p class="hint" style="margin:0">Rovue 0.4.0 · merge mode · 3 conflicts</p></div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <h3 class="sub">Onglets Details &amp; Settings · bandeau d'erreur</h3>
+  <div class="grid">
+
+    <figure class="shot">
+      <figcaption>Details · Connected</figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok" style="margin-left:auto"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab">Sync</span><span class="tab" aria-selected="true">Details</span><span class="tab">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="sec">Session</div>
+          <div style="padding-top:8px">
+            <div class="fs"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+            <div class="fs"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="fs"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="fs"><span class="k">Conflicts</span><span class="v">3</span></div>
+            <div class="fs"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+            <div class="fs"><span class="k">Sync roots</span><span class="v">services + children, 12 rule(s)</span></div>
+            <div class="fs"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+          </div>
+          <p class="hint" style="margin-top:14px">Read-only: these values come from the server handshake.</p>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Settings · <em>équivalent « déplié »</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok" style="margin-left:auto"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab">Sync</span><span class="tab">Details</span><span class="tab" aria-selected="true">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="sec">Server<span class="a">Restore defaults</span></div>
+          <div style="padding-top:10px">
+            <div class="ilbl">Server address (host, host:port or ws://host:port)</div>
+            <div class="inp">127.0.0.1</div>
+            <div class="port" style="margin-top:8px"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            <div class="acts" style="margin-top:12px;height:26px"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec">Behaviour</div>
+          <div style="padding-top:10px">
+            <div class="chk on"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+          <p class="hint" style="margin-top:14px">Changes apply to every Rovue window.</p>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Sync · Disconnected + <em>bandeau place ID incompatible</em></figcaption>
+      <div class="dock">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip warn" style="margin-left:auto"><i class="dot warn"></i>Connecting…</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab" aria-selected="true">Sync</span><span class="tab">Details</span><span class="tab">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="banner"><div class="txt"><b>Wrong place — the sync was refused</b>
+            rovue.yaml targets 1458203119 but this place is 1458203000.<span style="display:block;margin-top:6px;color:#ffbf80">Dismiss</span></div></div>
+          <div class="acts" style="height:30px;margin-top:12px"><span class="btn fill tall pri">Connect</span></div>
+          <p class="line">Connect to start syncing</p>
+          <div class="rule" style="margin-top:14px"></div>
+          <div class="sec">Transfer</div>
+          <div style="padding-top:10px">
+            <div class="acts" style="height:28px"><span class="btn fill tall" disabled>Push to Studio</span><span class="btn fill tall" disabled>Pull to disk</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Details · <em>largeur mini 300 · valeurs longues</em></figcaption>
+      <div class="dock min">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok" style="margin-left:auto"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://studio-internal-…</div>
+        </div>
+        <div class="tabrow"><div class="tabs"><span class="tab">Sync</span><span class="tab" aria-selected="true">Details</span><span class="tab">Settings</span></div></div>
+        <div class="body"><div class="inner">
+          <div class="sec">Session</div>
+          <div style="padding-top:8px">
+            <div class="fs"><span class="k">Project</span><span class="v t">Rovue 0.4.0-alpha</span></div>
+            <div class="fs"><span class="k">Server</span><span class="v link">ws://studio-internal-…</span></div>
+            <div class="fs"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="fs"><span class="k">Conflicts</span><span class="v">128</span></div>
+            <div class="fs"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+            <div class="fs"><span class="k">Sync roots</span><span class="v">services + children, 12 rule(s)</span></div>
+            <div class="fs"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+  </div>
+
+  <div class="notes">
+    <table>
+      <tr><th>Élément</th><th>Token</th><th>Décision</th></tr>
+      <tr><td>Bandeau d'onglets</td><td class="c">FilterButtonDefault / Hover / Checked · FilterButtonBorder · FilterButtonAccent</td><td>Ce sont exactement les tokens des boutons de filtre de Studio&nbsp;: l'onglet est un objet natif, pas une imitation. Pilule dérivée (24/2), rayon pas codé en dur.</td></tr>
+      <tr><td>Sous-titre 2&nbsp;px</td><td class="c">FilterButtonAccent</td><td>Seule utilisation de l'accent en plus du bouton principal, et elle répond à une vraie question&nbsp;: « dans quel panneau suis-je ? » quand la fenêtre fait 300&nbsp;px.</td></tr>
+      <tr><td>Bandeau permanent</td><td class="c">Surface/Border pour le chip, DimmedText pour l'URL</td><td>Point d'état + libellé restent visibles même dans l'onglet Settings&nbsp;: c'est la réponse à « les réglages ont poussé l'état hors de l'écran ».</td></tr>
+      <tr><td>Boutons Push/Pull</td><td class="c">Button · DialogMainButton pour Connect</td><td>Sur une rangée de 2, les libellés complets tiennent enfin&nbsp;: « Push to Studio » / « Pull to disk ». La légende reste, car elle porte la sémantique directionnelle.</td></tr>
+      <tr><td>Bandeau d'erreur</td><td class="c">InfoBarWarningBackground + InfoBarWarningText · lien Dismiss en LinkText</td><td>Seul nouveau composant. Il donne enfin une histoire en dock aux deux erreurs d'abandon de session (place ID, protocole) qui ne vivaient que dans Output.</td></tr>
+    </table>
+  </div>
+
+  <div class="two">
+    <div class="tbox good"><h5>Forces</h5><ul>
+      <li>Aucune information n'est jamais accessible&nbsp;: 3 panneaux, zéro défilement horizontal, zéro clic pour « savoir où on en est ».</li>
+      <li>Les réglages ne peuvent pas pousser les actions hors de l'écran — le problème historique du dock 340&nbsp;px est structurellement supprimé.</li>
+      <li>Libellés longs possibles (« Push to Studio ») : plus de puzzling sur le sens de Push/Pull.</li>
+      <li>Le bandeau d'état permanent rend la connexion vérifiable même dans l'onglet Settings.</li>
+    </ul></div>
+    <div class="tbox risk"><h5>Risques</h5><ul>
+      <li>Les 7 champs passent à un clic&nbsp;: la preuve que la session fonctionne n'est plus immédiate.</li>
+      <li>Le bandeau d'onglets coûte 36&nbsp;px de hauteur utile dans une fenêtre de 460&nbsp;px — un tiers de l'espace d'un onglet.</li>
+      <li>C'est la seule direction où la navigation existe&nbsp;: elle doit être testée à 300&nbsp;px et au trackpad.</li>
+      <li>Dupliquons le point d'état (entête) et le filet d'état (direction B) : deux réponses au même besoin, à ne pas importer ensemble.</li>
+    </ul></div>
+  </div>
+</section>
+
+<!-- ===================== DIFF MODAL ===================== -->
+<section id="diff">
+  <div class="shead"><span class="num">04</span><h2>Alignement DiffModal</h2></div>
+  <p class="pitch">
+    La fenêtre de différences (720&nbsp;×&nbsp;480, mini 520&nbsp;×&nbsp;320) n'est pas re Dessinée ce tour&nbsp;:
+    on corrige seulement sa <b>géométrie</b>, pour qu'elle consomme exactement la même fondation que le dock.
+    Trois points&nbsp;: le pied est ancré par <span class="mono">UDim2.new(0,0,1,-52)</span> et ses boutons sont
+    placés à <span class="mono">1,-400</span> et <span class="mono">1,-200</span>&nbsp;; la rangée de chips et le champ
+    de recherche sont positionnés à <span class="mono">1,-168</span>&nbsp;; et la racine n'a aucun
+    <span class="mono">UIListLayout</span>. On passe la racine en <span class="mono">UIListLayout</span> vertical
+    (Entête / Liste / Pied, emplacements 1-2-3) et chaque rangée interne en layout horizontal.
+  </p>
+  <div class="stack" style="gap:34px">
+    <figure class="shot" style="width:720px">
+      <figcaption>720&nbsp;×&nbsp;480 · <em>pied aligné à droite, chips + recherche en rangée</em></figcaption>
+      <div class="dock wide">
+        <div class="chrome"><b>Rovue · Studio ↔ disk differences</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr" style="padding:10px 14px 7px">
+          <div style="font-size:16px;font-weight:600;color:var(--bright);line-height:20px">3 difference(s) found</div>
+          <div style="font-size:11px;color:var(--sub);line-height:14px;margin-top:2px">Pick a side with the buttons below; it applies to every row shown.</div>
+          <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+            <div class="chips" style="flex:1;overflow:hidden">
+              <span aria-pressed="true">All (3)</span><span>+ Studio only (1)</span><span>+ Disk only (1)</span><span>~ Modified (1)</span><span>- Removed (0)</span>
+            </div>
+            <div class="inp" style="width:152px;flex:none">Filter by path…</div>
+          </div>
+        </div>
+        <div class="body">
+          <div class="drow"><span class="m err">-</span><span class="p">ServerScriptService/Config</span><span class="c">ModuleScript</span><span class="d">Removed from Studio · pull will restore it on disk</span></div>
+          <div class="drow"><span class="m warn">~</span><span class="p">ReplicatedStorage/Shared/Settings</span><span class="c">ModuleScript</span><span class="d">Modified on disk · 4 properties differ</span></div>
+          <div class="drow"><span class="m ok">+</span><span class="p">Workspace/Map/Props</span><span class="c">Folder</span><span class="d">Only in Studio · pull will create it on disk</span></div>
+          <div class="sbar"><i style="height:120px"></i></div>
+        </div>
+        <div class="ftr">
+          <span class="btn mini" style="width:76px">Cancel</span>
+          <span class="sp"></span>
+          <span class="btn dlg" style="width:132px">Keep Studio</span>
+          <span class="btn pri" style="width:124px">Keep Disk</span>
+        </div>
+      </div>
+    </figure>
+
+    <figure class="shot" style="width:520px">
+      <figcaption>520&nbsp;×&nbsp;320 · <em>largeur minimale — le cluster tient encore</em></figcaption>
+      <div class="dock wide min">
+        <div class="chrome"><b>Rovue · differences</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr" style="padding:8px 12px 6px">
+          <div style="font-size:16px;font-weight:600;color:var(--bright);line-height:18px">3 difference(s) found</div>
+          <div style="font-size:11px;color:var(--sub);line-height:14px;margin-top:3px">Keep Studio writes Studio over disk; Keep Disk writes disk over Studio.</div>
+        </div>
+        <div class="body">
+          <div class="drow"><span class="m err">-</span><span class="p">ServerScriptService/Config</span><span class="c">ModuleScript</span><span class="d">Removed from Studio</span></div>
+          <div class="drow"><span class="m warn">~</span><span class="p">ReplicatedStorage/Shared/Settings</span><span class="c">ModuleScript</span><span class="d">Modified on disk</span></div>
+          <div class="sbar"><i style="height:60px"></i></div>
+        </div>
+        <div class="ftr" style="padding:8px 12px">
+          <span class="btn mini" style="width:68px">Cancel</span>
+          <span class="sp"></span>
+          <span class="btn mini dlg" style="width:108px">Keep Studio</span>
+          <span class="btn mini pri" style="width:100px">Keep Disk</span>
+        </div>
+      </div>
+    </figure>
+  </div>
+  <p class="note" style="margin-top:24px">
+    Trois conséquences d'alignement, sans changer le comportement&nbsp;: (1) le libellé long des boutons
+    (« Keep Studio (pull to disk) ») disparaît au profit d'une phrase unique dans le sous-titre de l'entête —
+    la direction se lit une fois au lieu d'être répétifiée sur chaque bouton&nbsp;;
+    (2) le pied devient un <span class="mono">UIListLayout</span> horizontal aligné à droite, donc il ne peut plus
+    chevaucher la liste&nbsp;; (3) le glyphe de diff passe de 17&nbsp;px à 15&nbsp;px pour rejoindre l'échelle,
+    et reste en ASCII&nbsp;(<span class="mono">+ ~ -</span>) — pas d'emoji.
+  </p>
+</section>
+
+<!-- ===================== LIGHT ===================== -->
+<section id="light">
+  <div class="shead"><span class="num">05</span><h2>Variante claire</h2></div>
+  <div class="banner-ph">
+    <b>Placeholders non vérifiés.</b> Les tokens du thème sont résolus via
+    <span class="mono">Studio.Theme:GetColor</span>, donc le plugin suit le thème clair <b>sans aucun code
+    supplémentaire</b>. Les valeurs hex ci-dessous sont des <b>estimations de mise en page</b>&nbsp;: elles servent
+    uniquement à vérifier qu'aucune surface ne devient illisible en clair (bordures trop sombres, texte trop clair,
+    état « connecté » trop faible). Elles doivent être remplacées par les vraies valeurs
+    <span class="mono">GetColor</span> avant toute décision de design définitif.
+  </div>
+  <div class="grid">
+    <figure class="shot">
+      <figcaption>Direction A · Connected · <em>clair (placeholder)</em></figcaption>
+      <div class="dock light">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="chip ok"><i class="dot ok"></i>Connected</span></div>
+          <div class="hdr__s">ws://127.0.0.1:7683</div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="acts"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+          <p class="hint">Push = disk → Studio · Pull = Studio → disk</p>
+          <p class="line ok">Connected to Rovue 0.4.0 · merge mode</p>
+          <div class="rule"></div>
+          <div class="sec">Status</div>
+          <div style="padding-top:6px">
+            <div class="f"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+            <div class="f"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+            <div class="f"><span class="k">Mode</span><span class="v">merge</span></div>
+            <div class="f"><span class="k">Conflicts</span><span class="v">3</span></div>
+            <div class="f"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+            <div class="f"><span class="k">Sync roots</span><span class="v">services + children, 12 rule(s)</span></div>
+            <div class="f"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret"></i>Settings</div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+
+    <figure class="shot">
+      <figcaption>Direction B · Connected · <em>clair (placeholder)</em></figcaption>
+      <div class="dock light">
+        <div class="chrome"><b>Rovue</b><i class="g" style="margin-left:auto"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></svg></i><i class="g"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></i></div>
+        <div class="hdr">
+          <div class="hdr__r"><span class="hdr__t">Rovue</span><span class="hdr__s right" style="margin-left:auto;padding-left:8px">ws://127.0.0.1:7683</span></div>
+        </div>
+        <div class="body"><div class="inner">
+          <div class="card"><div class="top ok"></div>
+            <div style="display:flex;align-items:center;height:20px">
+              <i class="dot ok"></i>
+              <span style="font-size:15px;font-weight:600;color:var(--bright);margin-left:8px">Connected</span>
+              <span style="margin-left:auto;font-size:11px;color:var(--sub)">3 conflicts</span>
+            </div>
+            <div class="rule" style="margin:10px 0"></div>
+            <div class="acts"><span class="btn fill pri">Disconnect</span><span class="btn">Push</span><span class="btn">Pull</span></div>
+            
+            <p class="line ok" style="margin-top:8px">Connected to Rovue 0.4.0 · merge mode</p>
+          </div>
+          <div style="margin-top:16px">
+            <div class="sec">Session</div>
+            <div style="padding-top:8px">
+              <div class="fs"><span class="k">Project</span><span class="v t">Rovue 0.4.0</span></div>
+              <div class="fs"><span class="k">Server</span><span class="v link">ws://127.0.0.1:7683</span></div>
+              <div class="fs"><span class="k">Mode</span><span class="v">merge</span></div>
+              <div class="fs"><span class="k">Conflicts</span><span class="v">3</span></div>
+              <div class="fs"><span class="k">Place ID</span><span class="v">1458203119</span></div>
+              <div class="fs"><span class="k">Sync roots</span><span class="v">services + children, 12 rule(s)</span></div>
+              <div class="fs"><span class="k">Protocol</span><span class="v">server 3 / plugin 3</span></div>
+            </div>
+          </div>
+          <div class="rule" style="margin-top:16px"></div>
+          <div class="sec"><i class="caret down"></i>Settings<span class="a">Restore defaults</span></div>
+          <div style="padding-top:10px">
+            <div class="ilbl">Server address (host, host:port or ws://host:port)</div>
+            <div class="inp">127.0.0.1</div>
+            <div class="port" style="margin-top:8px"><span style="font-size:11px;color:var(--sub)">Port</span><span class="inp">7683</span></div>
+            <div class="acts" style="margin-top:10px;height:26px"><span class="btn fill dlg">Save &amp; reconnect</span></div>
+            <div class="chk" style="margin-top:10px"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Connect automatically when Studio opens this place</span></div>
+            <div class="chk"><i><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></i><span>Verbose plugin logs</span></div>
+          </div>
+        </div><div class="sbar"><i></i></div></div>
+      </div>
+    </figure>
+  </div>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p><b>Comment relire.</b> Comparer d'abord les trois directions sur le même état (par exemple « Connected ·
+  réglages repliés ») plutôt que direction par direction&nbsp;: la différence utile est l'architecture de
+  l'information, pas le rendu, puisque la fondation est identique.</p>
+  <p><b>Ce que cette page ne peut pas prouver.</b> Elle ne prouve ni le rendu réel des tokens Studio, ni la
+  métrique réelle de la police dans Studio, ni le comportement au redimensionnement. Ces trois points sont
+  listés comme risques non vérifiés dans <span class="mono">docs/design/rovue-dock-spec.md</span>.</p>
+  <p>Rovue · proposition de design · 3 directions, 1 fondation · texte produit en anglais, revue en français.</p>
+</footer>
+
+</body>
+</html>

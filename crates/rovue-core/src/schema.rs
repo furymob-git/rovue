@@ -1,0 +1,271 @@
+//! Machine-readable schemas.
+//!
+//! The editor consumes these instead of hardcoding a key list, so a key added
+//! here is completed and validated everywhere the moment this binary ships.
+
+use crate::reflection::ReflectionEngine;
+use crate::Result;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// JSON Schema for `rovue.yaml`.
+///
+/// Deliberately declarative: the VS Code extension injects it with
+/// `# yaml-language-server: $schema=…` (or registers it with the YAML
+/// extension), which is what makes completion and validation work even when our
+/// own provider is not running.
+pub fn config_schema() -> Value {
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://rovue.dev/schema/v1/rovue.schema.json",
+        "title": "Rovue project configuration",
+        "description": "Maps a disk directory tree onto a Roblox DataModel subtree.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "schemaVersion": {
+                "type": "integer",
+                "default": 1,
+                "minimum": 1,
+                // Accepted, never written, and therefore never suggested: a
+                // completion list offers what a config should contain.
+                "deprecated": true,
+                "description": "Accepted for compatibility with older files. Rovue no longer writes it and refuses to read a newer version."
+            },
+            "name": {
+                "type": "string",
+                "description": "Project name shown in the Studio plugin. Defaults to the folder holding rovue.yaml."
+            },
+            "version": {
+                "type": "string",
+                "default": "0.0.0",
+                "description": "Free-form project version, forwarded in the plugin handshake."
+            },
+            "root": {
+                "type": "string",
+                "default": "src",
+                "description": "Default disk root for rules that do not set their own src."
+            },
+            "port": {
+                "type": "integer",
+                "default": 7683,
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "Port of the sync server."
+            },
+            "place_id": {
+                "type": "integer",
+                "default": 0,
+                "description": "Place id the project belongs to. 0 accepts any place."
+            },
+            "mode": {
+                "type": "string",
+                "default": "bidirectional",
+                "enum": ["bidirectional", "toStudio", "toDisk", "manual"],
+                "description": "Default sync direction for every subtree that does not override it."
+            },
+            "priority": {
+                "type": "string",
+                "default": "ask",
+                "enum": ["ask", "disk", "studio"],
+                "description": "Who wins a conflict when both sides changed."
+            },
+            "sync_roots": {
+                "type": "boolean",
+                "default": true,
+                "description": "Sync rule containers themselves, not only their children."
+            },
+            "reconcile": {
+                "type": "boolean",
+                "default": true,
+                "description": "Allow the Studio reconciliation modal for conflicts."
+            },
+            "watch": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Watcher behaviour.",
+                "properties": {
+                    "debounce": {
+                        "type": ["string", "integer"],
+                        "default": "120ms",
+                        "description": "How long a burst of writes on one path is collapsed before Rovue decides. Accepts 120ms, 2s, 1m or a number of milliseconds."
+                    },
+                    "ignore": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Patterns that are invisible to Rovue: never watched, never mapped, never reported. Matched against the path relative to the project root; a leading ! negates a previous pattern."
+                    }
+                }
+            },
+            "tree": {
+                "type": "array",
+                "description": "The sync tree: one entry per disk directory and Roblox subtree.",
+                "items": { "$ref": "#/definitions/treeRule" }
+            },
+            "sync": {
+                "type": "array",
+                "description": "Pre-1.0 spelling of tree. Accepted forever; `rovue fmt` rewrites it.",
+                "items": { "$ref": "#/definitions/treeRule" }
+            },
+            "rules": {
+                "type": "array",
+                "description": "Per-path overrides, applied in order after the tree entry matched. The last match wins.",
+                "items": { "$ref": "#/definitions/pathRule" }
+            }
+        },
+        "definitions": {
+            "glob": {
+                "type": "string",
+                "description": "Workspace-relative glob: * (one segment), ** (any depth), ? , {a,b}, [abc]. A leading ! negates."
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["bidirectional", "toStudio", "toDisk", "manual"],
+                "description": "Direction: bidirectional, disk to Studio only (toStudio), Studio to disk only (toDisk), or manual (only explicit push/pull)."
+            },
+            "ownership": {
+                "type": "string",
+                "enum": ["shared", "disk", "studio", "vendor"],
+                "description": "Who may write: shared (both), disk (Studio may not overwrite the files), studio (disk may not overwrite Studio), vendor (like disk, for third-party files)."
+            },
+            "ignore": {
+                "oneOf": [
+                    { "type": "boolean", "description": "true excludes everything this entry matches." },
+                    {
+                        "type": "array",
+                        "items": { "$ref": "#/definitions/glob" },
+                        "description": "Patterns excluded inside this entry."
+                    }
+                ]
+            },
+            "treeRule": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["src", "target"],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Label used by diagnostics and by rovue.local.yaml merges."
+                    },
+                    "src": {
+                        "type": "string",
+                        "description": "Disk directory (or file), relative to the project root."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Roblox subtree such as game.ReplicatedStorage.Shared."
+                    },
+                    "mode": { "$ref": "#/definitions/mode" },
+                    "ownership": { "$ref": "#/definitions/ownership" },
+                    "ignore": { "$ref": "#/definitions/ignore" }
+                }
+            },
+            "pathRule": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["match"],
+                "properties": {
+                    "match": { "$ref": "#/definitions/glob" },
+                    "mode": { "$ref": "#/definitions/mode" },
+                    "ownership": { "$ref": "#/definitions/ownership" },
+                    "ignore": { "$ref": "#/definitions/ignore" }
+                }
+            }
+        }
+    })
+}
+
+/// JSON Schema for the `meta.yaml` of one class, straight from the reflection
+/// database.
+///
+/// The same function answers `rovue get --schema` and the editor's completion,
+/// so the two can never disagree about what a class accepts.
+pub fn meta_schema(class_name: &str) -> Result<Value> {
+    let full = ReflectionEngine::get_full_schema(class_name, &BTreeMap::new(), true);
+    let raw = full.get("Properties").and_then(Value::as_object);
+
+    let mut properties = serde_json::Map::new();
+    if let Some(raw) = raw {
+        for (name, info) in raw {
+            let tags: Vec<&str> = info
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|tags| tags.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            // `locked` and the tag names come straight from the reflection
+            // database, so the editor greys out exactly what Studio refuses to
+            // edit, without a second copy of that knowledge anywhere.
+            properties.insert(
+                name.clone(),
+                json!({
+                    "type": info.get("type").cloned().unwrap_or(Value::Null),
+                    "value": info.get("value").cloned().unwrap_or(Value::Null),
+                    // False means "nobody told us what this property defaults
+                    // to", which is not the same as "it defaults to null": the
+                    // editor must not offer an invented value as the default.
+                    "defaultKnown": info
+                        .get("defaultKnown")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    "readOnly": info.get("locked").and_then(Value::as_bool).unwrap_or(false),
+                    "deprecated": tags.contains(&"Deprecated"),
+                    "hidden": tags.contains(&"Hidden") || tags.contains(&"NotBrowsable"),
+                }),
+            );
+        }
+    }
+
+    Ok(json!({
+        "className": class_name,
+        "properties": properties,
+        "classes": ReflectionEngine::get_creatable_classes()?,
+        "attributes": "free",
+        "tags": Vec::<String>::new(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_schema_is_a_valid_object_schema() {
+        let schema = config_schema();
+        assert_eq!(schema["$schema"], "http://json-schema.org/draft-07/schema#");
+        assert_eq!(schema["type"], "object");
+        // Every key we document has to be present, or completion silently loses it.
+        for key in [
+            "schemaVersion",
+            "name",
+            "version",
+            "root",
+            "port",
+            "place_id",
+            "mode",
+            "priority",
+            "sync_roots",
+            "reconcile",
+            "watch",
+            "tree",
+            "rules",
+        ] {
+            assert!(
+                schema["properties"].get(key).is_some(),
+                "missing key {key} in the schema"
+            );
+        }
+        assert_eq!(schema["definitions"]["treeRule"]["required"][0], "src");
+        assert_eq!(schema["definitions"]["ownership"]["enum"][0], "shared");
+    }
+
+    #[test]
+    fn meta_schema_exposes_a_real_class() {
+        let schema = meta_schema("Part").expect("reflection database");
+        assert_eq!(schema["className"], "Part");
+        assert_eq!(schema["properties"]["Anchored"]["type"], "boolean");
+        assert_eq!(schema["properties"]["Anchored"]["readOnly"], false);
+        assert!(schema["classes"]
+            .as_array()
+            .is_some_and(|classes| classes.iter().any(|class| class == "Folder")));
+    }
+}

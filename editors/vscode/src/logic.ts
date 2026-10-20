@@ -146,6 +146,27 @@ export function compareExplorerEntries(
     || leftClass.localeCompare(rightClass);
 }
 
+/**
+ * Encode a list of URIs into the standard `text/uri-list` payload used by
+ * drag-and-drop. URIs are separated by real CRLF (`\\r\\n`), not a literal
+ * backslash sequence.
+ */
+export function encodeUriList(uris: readonly string[]): string {
+  return uris.join('\r\n');
+}
+
+/**
+ * Decode a `text/uri-list` payload back into its URIs. Comment lines (those
+ * starting with `#`) and blank lines are ignored; both real CR/LF variants are
+ * tolerated, including a trailing newline.
+ */
+export function decodeUriList(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+}
+
 function unquote(value: string): string {
   return value.trim().replace(/^['"]|['"]$/g, '');
 }

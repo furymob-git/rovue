@@ -1,8 +1,8 @@
-use crate::config::RovueConfig;
+use crate::config::{Direction, PolicyMatch, RovueConfig, Scope};
 use crate::dom::RovueDom;
 use crate::sync::SyncEngine;
 use crate::yaml::MetaFile;
-use crate::Result;
+use crate::{Result, RovueError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,7 +52,9 @@ impl DiffEngine {
         for (node_path, node) in &disk_dom.nodes {
             let rbx_path = SyncEngine::map_path_to_roblox(node_path, watch_dir, config);
             let norm_path = normalize_roblox_path(&rbx_path);
-            if !is_ignored_roblox_path(&norm_path) {
+            // A directory that has no Roblox counterpart (it lives outside the
+            // watch directory) is not an instance the diff can talk about.
+            if !is_ignored_roblox_path(&norm_path) && SyncEngine::is_valid_roblox_path(&norm_path) {
                 disk_by_roblox_path.insert(norm_path, (node_path, node));
             }
         }
@@ -61,7 +63,10 @@ impl DiffEngine {
         let mut studio_by_norm_path = HashMap::new();
         for item in studio_snapshot {
             let norm_path = normalize_roblox_path(&item.path);
-            if !is_ignored_roblox_path(&norm_path) {
+            // Studio can already hold junk this project never owned (a Folder
+            // chain named after a disk path, for instance). It is not an instance
+            // the diff can resolve to disk, so it is not reported as a change.
+            if !is_ignored_roblox_path(&norm_path) && SyncEngine::is_valid_roblox_path(&norm_path) {
                 studio_by_norm_path.insert(norm_path, item);
             }
         }
@@ -88,10 +93,10 @@ impl DiffEngine {
                         path: path.clone(),
                         class_name: disk_node.class_name.clone(),
                         diff_type: "ADDED_ON_DISK".to_string(),
-                        details: format!(
-                            "Exists on disk ({}) but missing in Roblox Studio",
-                            disk_node.class_name
-                        ),
+                        // The row already shows the class name, and the plugin's
+                        // diff list shows the side in its filter chips. Keep the
+                        // second line about what the choice will do.
+                        details: "Only on disk · push will create it in Studio".to_string(),
                         studio_source: None,
                         disk_source: disk_node.script_content.clone(),
                     });
@@ -102,10 +107,7 @@ impl DiffEngine {
                         path: path.clone(),
                         class_name: studio_inst.class_name.clone(),
                         diff_type: "ADDED_IN_STUDIO".to_string(),
-                        details: format!(
-                            "Exists in Roblox Studio ({}) but not yet saved to disk",
-                            studio_inst.class_name
-                        ),
+                        details: "Only in Studio · pull will create it on disk".to_string(),
                         studio_source: studio_inst.script_content.clone(),
                         disk_source: None,
                     });
@@ -146,7 +148,7 @@ impl DiffEngine {
                             path: path.clone(),
                             class_name: studio_inst.class_name.clone(),
                             diff_type: "MODIFIED".to_string(),
-                            details: differences.join("; "),
+                            details: differences.join(" · "),
                             studio_source: studio_inst.script_content.clone(),
                             disk_source: disk_node.script_content.clone(),
                         });
@@ -189,9 +191,16 @@ impl DiffEngine {
         // next to the project files and the next push then tries to recreate
         // services inside the project tree.
         let mut outside_scope: Vec<String> = Vec::new();
+        let mut had_failure = false;
 
         for item in studio_snapshot {
             if !path_is_in_sync_scope(&item.path, config) {
+                outside_scope.push(item.path.clone());
+                continue;
+            }
+            // Ownership and direction: a disk-owned or Studio-owned subtree is
+            // not written from a snapshot, whatever the snapshot contains.
+            if !allows_studio_to_disk(&item.path, config) {
                 outside_scope.push(item.path.clone());
                 continue;
             }
@@ -212,14 +221,41 @@ impl DiffEngine {
 
             if let Err(e) = fs::create_dir_all(&disk_dir) {
                 warn!("Failed to create directory {:?}: {}", disk_dir, e);
+                had_failure = true;
                 continue;
             }
 
-            // Convert json properties to serde_yaml properties
+            // Convert json properties to serde_yaml properties.
+            //
+            // A value equal to the class default is left out: a new instance
+            // already holds it, so writing it would only restate the engine and
+            // turn every file into a full property dump. `is_captured_default`
+            // answers that question from a capture and from nothing else — the
+            // reflection table publishes no engine default (Roblox's own API
+            // dump carries `Default` on function parameters only), so a value
+            // must never drop out of a project because a stale table guessed
+            // wrong.
             let mut yaml_properties = BTreeMap::new();
             if let Some(ref props) = item.properties {
                 let mut mapped_props = serde_json::Map::new();
                 for (k, v) in props {
+                    // A protected property is excluded from the default rule
+                    // entirely: a capture (or a stale database) that happens to
+                    // agree with a divergent default must never be what makes it
+                    // leave the file.
+                    if !crate::reflection::ReflectionEngine::never_treated_as_default(k)
+                        && !crate::reflection::ReflectionEngine::is_protected_property(
+                            &item.class_name,
+                            k,
+                        )
+                        && crate::reflection::ReflectionEngine::is_captured_default(
+                            &item.class_name,
+                            k,
+                            v,
+                        )
+                    {
+                        continue;
+                    }
                     mapped_props.insert(k.clone(), v.clone());
                 }
                 SyncEngine::map_instance_properties_to_workspace(
@@ -268,12 +304,14 @@ impl DiffEngine {
 
             if let Err(e) = meta.save_atomic(&meta_path) {
                 warn!("Failed to save metadata to {:?}: {}", meta_path, e);
+                had_failure = true;
                 continue;
             }
 
             if let Some(ref source) = item.script_content {
                 if let Err(e) = fs::write(&script_path, source) {
                     warn!("Failed to save script to {:?}: {}", script_path, e);
+                    had_failure = true;
                 }
             }
 
@@ -288,25 +326,24 @@ impl DiffEngine {
             }
         }
 
-        if !outside_scope.is_empty() {
-            warn!(
-                "Ignored {} Studio instance(s) outside the project's sync rules: {}",
-                outside_scope.len(),
-                outside_scope
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        }
+        SyncEngine::report_skipped_paths("Studio", &outside_scope);
 
-        remove_instances_missing_from_snapshot(studio_snapshot, watch_dir, config, sync_engine)?;
+        if let Err(e) =
+            remove_instances_missing_from_snapshot(studio_snapshot, watch_dir, config, sync_engine)
+        {
+            warn!("Failed to prune stale disk instances: {}", e);
+            had_failure = true;
+        }
 
         if let Some(pb) = pb {
             pb.finish_and_clear();
         }
 
+        if had_failure {
+            return Err(RovueError::Generic(
+                "Failed to apply Studio snapshot to disk".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -330,6 +367,36 @@ fn remove_instances_missing_from_snapshot(
         .map(|item| normalize_roblox_path(&item.path))
         .collect();
 
+    // A snapshot only describes the rule targets it actually mentions. When it
+    // drops a chunk, or the place only loaded part of the project, pruning every
+    // unmentioned directory would wipe the rest of the project from disk. So a
+    // target is only pruned when the snapshot proves it looked inside it.
+    let mut prune_everywhere = false;
+    let mut covered_targets: Vec<String> = Vec::new();
+    for rule in config.effective_tree_rules() {
+        let target = normalize_roblox_path(&rule.target);
+        let target = target.trim_matches('/');
+        if target.is_empty() || target == "game" || target == "DataModel" {
+            // The project mirrors the whole DataModel: the snapshot covers it.
+            prune_everywhere = true;
+            break;
+        }
+        if scoped_paths
+            .iter()
+            .any(|path| path == target || path.starts_with(&format!("{target}/")))
+        {
+            covered_targets.push(target.to_string());
+        }
+    }
+
+    if !prune_everywhere && covered_targets.is_empty() {
+        info!(
+            "Snapshot mentions none of the project's sync targets ({} instance(s)); keeping disk instances",
+            studio_snapshot.len()
+        );
+        return Ok(());
+    }
+
     let mut stale: Vec<std::path::PathBuf> = Vec::new();
     for entry in walkdir::WalkDir::new(watch_dir)
         .into_iter()
@@ -347,7 +414,16 @@ fn remove_instances_missing_from_snapshot(
         if is_ignored_roblox_path(&roblox_path) {
             continue;
         }
-        if !path_is_inside_sync_scope(&roblox_path, config) {
+        if !path_is_inside_sync_scope(&roblox_path, config)
+            || !allows_studio_to_disk(&roblox_path, config)
+        {
+            continue;
+        }
+        if !prune_everywhere
+            && !covered_targets.iter().any(|target| {
+                roblox_path == *target || roblox_path.starts_with(&format!("{target}/"))
+            })
+        {
             continue;
         }
         if !scoped_paths.contains(&roblox_path) {
@@ -358,12 +434,16 @@ fn remove_instances_missing_from_snapshot(
     // Remove descendants before ancestors so a parent removal never hides a
     // nested stale directory.
     stale.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    let mut had_failure = false;
     for path in stale {
         if let Some(engine) = sync_engine {
             engine.lock_path(&path);
+            engine.lock_path(&path.join("meta.yaml"));
+            engine.lock_path(&path.join("init.luau"));
         }
         if let Err(error) = fs::remove_dir_all(&path) {
             warn!("Failed to remove stale disk instance {:?}: {}", path, error);
+            had_failure = true;
         } else {
             info!(
                 "Removed disk instance {:?} that no longer exists in Studio",
@@ -371,7 +451,28 @@ fn remove_instances_missing_from_snapshot(
             );
         }
     }
+    if had_failure {
+        return Err(RovueError::Generic(
+            "Failed to remove one or more stale disk instances".to_string(),
+        ));
+    }
     Ok(())
+}
+
+/// Resolve the sync policy for a Roblox path, refusing strings that are not
+/// Roblox paths at all.
+///
+/// A payload can carry a filesystem path where a DataModel path is expected — a
+/// bare `C:/Users/...`, or a rule target followed by an absolute Windows path.
+/// No rule can own something that is not an instance, so answering `None` stops
+/// every caller from creating, writing or deleting anything, whichever
+/// direction the payload came from.
+fn scoped_policy(roblox_path: &str, config: &RovueConfig) -> Option<PolicyMatch> {
+    let normalized = normalize_roblox_path(roblox_path);
+    if !SyncEngine::is_valid_roblox_path(&normalized) {
+        return None;
+    }
+    Some(config.policy_for_roblox_path(&normalized))
 }
 
 /// Write-side counterpart of [`path_is_inside_sync_scope`].
@@ -385,40 +486,41 @@ fn remove_instances_missing_from_snapshot(
 /// tried to recreate as services inside the project tree. Only write what a rule
 /// actually owns.
 pub(crate) fn path_is_in_sync_scope(roblox_path: &str, config: &RovueConfig) -> bool {
-    let rules = config.effective_sync_rules();
-    if rules.is_empty() {
-        // No rules at all: the project mirrors its whole watch directory.
-        return true;
+    let Some(policy) = scoped_policy(roblox_path, config) else {
+        return false;
+    };
+    if policy.is_ignored() {
+        return false;
     }
-
-    let roblox_path = normalize_roblox_path(roblox_path);
-    let roblox_path = roblox_path.trim_matches('/');
-    for rule in rules {
-        let target = normalize_roblox_path(&rule.target);
-        let target = target.trim_matches('/');
-        if target.is_empty() || target == "game" || target == "DataModel" {
-            return true;
-        }
-        if roblox_path == target || roblox_path.starts_with(&format!("{target}/")) {
-            return true;
-        }
-    }
-    false
+    // A rule target is in scope, and so is everything under a rule that owns the
+    // whole DataModel. Without any rule the project mirrors its watch directory.
+    !matches!(policy.scope, Scope::Unowned)
 }
 
 fn path_is_inside_sync_scope(roblox_path: &str, config: &RovueConfig) -> bool {
-    for rule in config.effective_sync_rules() {
-        let target = normalize_roblox_path(&rule.target);
-        let target = target.trim_matches('/');
-        if target.is_empty() || target == "game" || target == "DataModel" {
-            return true;
-        }
-        // Equal to the rule container is not itself an instance to delete.
-        if roblox_path.starts_with(&format!("{target}/")) {
-            return true;
-        }
+    let Some(policy) = scoped_policy(roblox_path, config) else {
+        return false;
+    };
+    if policy.is_ignored() {
+        return false;
     }
-    false
+    // Equal to the rule container is not itself an instance to delete.
+    policy.is_inside_rule()
+}
+
+/// May a Studio value be written to disk here?
+///
+/// `mode: toStudio` and `ownership: disk|vendor` refuse this direction, which is
+/// the whole point of writing the policy next to the rule instead of in a doc.
+pub(crate) fn allows_studio_to_disk(roblox_path: &str, config: &RovueConfig) -> bool {
+    scoped_policy(roblox_path, config).is_some_and(|policy| policy.allows(Direction::StudioToDisk))
+}
+
+/// May a disk value be written to Studio here?
+///
+/// `mode: toDisk` and `ownership: studio` refuse this direction.
+pub(crate) fn allows_disk_to_studio(roblox_path: &str, config: &RovueConfig) -> bool {
+    scoped_policy(roblox_path, config).is_some_and(|policy| policy.allows(Direction::DiskToStudio))
 }
 
 fn tags_differ(disk: Option<&Vec<String>>, studio: Option<&Vec<String>>) -> bool {
@@ -473,7 +575,7 @@ fn json_scalar_string(value: &JsonValue) -> Option<String> {
     }
 }
 
-fn normalize_roblox_path(path_str: &str) -> String {
+pub(crate) fn normalize_roblox_path(path_str: &str) -> String {
     let s = path_str.trim().replace(['\\', '.'], "/");
     let clean = s
         .trim_start_matches("game/")
@@ -483,7 +585,7 @@ fn normalize_roblox_path(path_str: &str) -> String {
     clean
 }
 
-fn is_ignored_roblox_path(norm_path: &str) -> bool {
+pub(crate) fn is_ignored_roblox_path(norm_path: &str) -> bool {
     const IGNORED_PREFIXES: &[&str] = &["Workspace/Camera"];
 
     for ignored in IGNORED_PREFIXES {
@@ -517,6 +619,19 @@ mod tests {
                 children: Vec::new(),
             },
         );
+        dom.nodes.insert(
+            PathBuf::from("src/ReplicatedStorage/DiskOnly"),
+            RovueNode {
+                name: "DiskOnly".to_string(),
+                path: PathBuf::from("src/ReplicatedStorage/DiskOnly"),
+                class_name: "Folder".to_string(),
+                properties: BTreeMap::new(),
+                attributes: None,
+                tags: None,
+                script_content: None,
+                children: Vec::new(),
+            },
+        );
 
         let studio_snapshot = vec![
             StudioInstanceSnapshot {
@@ -538,19 +653,113 @@ mod tests {
         ];
 
         let diffs = DiffEngine::compute_diff(&dom, &studio_snapshot, Path::new("src"), &config);
-        assert_eq!(diffs.len(), 2);
+        assert_eq!(diffs.len(), 3);
 
         let modified = diffs
             .iter()
             .find(|d| d.path == "Workspace/ExistingScript")
             .unwrap();
         assert_eq!(modified.diff_type, "MODIFIED");
+        // The diff list shows the class on its own column and this line as the
+        // second row, so the details have to stay short and specific.
+        assert_eq!(modified.class_name, "Script");
+        assert_eq!(modified.details, "Script source differs");
 
         let added = diffs
             .iter()
             .find(|d| d.path == "ReplicatedStorage/StudioPart")
             .unwrap();
         assert_eq!(added.diff_type, "ADDED_IN_STUDIO");
+        assert_eq!(
+            added.details,
+            "Only in Studio · pull will create it on disk"
+        );
+
+        let disk_only = diffs
+            .iter()
+            .find(|d| d.path == "ReplicatedStorage/DiskOnly")
+            .unwrap();
+        assert_eq!(disk_only.diff_type, "ADDED_ON_DISK");
+        assert_eq!(disk_only.class_name, "Folder");
+        assert_eq!(
+            disk_only.details,
+            "Only on disk · push will create it in Studio"
+        );
+    }
+
+    fn atmosphere_snapshot() -> Vec<StudioInstanceSnapshot> {
+        vec![StudioInstanceSnapshot {
+            path: "Lighting/Atmosphere".to_string(),
+            class_name: "Atmosphere".to_string(),
+            properties: None,
+            attributes: None,
+            tags: None,
+            script_content: None,
+        }]
+    }
+
+    #[test]
+    fn partial_snapshot_never_prunes_a_rule_target_it_does_not_mention() {
+        // A truncated snapshot (dropped chunk, or a place that only loaded part
+        // of the project) must not wipe the rest of the project from disk.
+        let temp = tempfile::tempdir().unwrap();
+        let watch_dir = temp.path().join("src");
+        fs::create_dir_all(watch_dir.join("Workspace").join("Baseplate")).unwrap();
+        fs::write(
+            watch_dir
+                .join("Workspace")
+                .join("Baseplate")
+                .join("meta.yaml"),
+            "ClassName: Part\n",
+        )
+        .unwrap();
+        fs::create_dir_all(watch_dir.join("Lighting").join("Atmosphere")).unwrap();
+        fs::write(
+            watch_dir
+                .join("Lighting")
+                .join("Atmosphere")
+                .join("meta.yaml"),
+            "ClassName: Atmosphere\n",
+        )
+        .unwrap();
+
+        let config = RovueConfig::default_project(Some("Partial"));
+        remove_instances_missing_from_snapshot(&atmosphere_snapshot(), &watch_dir, &config, None)
+            .unwrap();
+
+        assert!(watch_dir
+            .join("Lighting")
+            .join("Atmosphere")
+            .join("meta.yaml")
+            .exists());
+        assert!(watch_dir
+            .join("Workspace")
+            .join("Baseplate")
+            .join("meta.yaml")
+            .exists());
+    }
+
+    #[test]
+    fn snapshot_still_prunes_instances_missing_from_a_covered_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let watch_dir = temp.path().join("src");
+        for instance in ["Lighting/Atmosphere", "Lighting/Sky"] {
+            fs::create_dir_all(watch_dir.join(instance)).unwrap();
+            fs::write(
+                watch_dir.join(instance).join("meta.yaml"),
+                "ClassName: Instance\n",
+            )
+            .unwrap();
+        }
+
+        let config = RovueConfig::default_project(Some("Covered"));
+        remove_instances_missing_from_snapshot(&atmosphere_snapshot(), &watch_dir, &config, None)
+            .unwrap();
+
+        assert!(watch_dir.join("Lighting").join("Atmosphere").exists());
+        // `Lighting` is covered by the snapshot, so a child Studio no longer has
+        // is pruned as before.
+        assert!(!watch_dir.join("Lighting").join("Sky").exists());
     }
 
     #[test]
@@ -561,11 +770,10 @@ mod tests {
 
         // The shape of a project scoped to one subtree of the place.
         let mut config = RovueConfig::default_project(None);
-        config.sync = Some(vec![crate::config::SyncRule {
-            name: None,
-            src: PathBuf::from("src"),
-            target: "game.Workspace.Rovue".to_string(),
-        }]);
+        config.tree = Some(vec![crate::config::TreeRule::mapped(
+            "src",
+            "game.Workspace.Rovue",
+        )]);
 
         let item = |path: &str, class_name: &str| StudioInstanceSnapshot {
             path: path.to_string(),
@@ -613,11 +821,10 @@ mod tests {
     #[test]
     fn test_sync_scope_matches_rule_subtrees() {
         let mut scoped = RovueConfig::default_project(None);
-        scoped.sync = Some(vec![crate::config::SyncRule {
-            name: None,
-            src: PathBuf::from("src"),
-            target: "game.Workspace.Rovue".to_string(),
-        }]);
+        scoped.tree = Some(vec![crate::config::TreeRule::mapped(
+            "src",
+            "game.Workspace.Rovue",
+        )]);
         assert!(path_is_in_sync_scope("game/Workspace/Rovue", &scoped));
         assert!(path_is_in_sync_scope("Workspace.Rovue.UI.Button", &scoped));
         assert!(!path_is_in_sync_scope("Workspace.Terrain", &scoped));
@@ -633,7 +840,7 @@ mod tests {
 
         // A project without rules mirrors the whole watch directory.
         let mut mirror = RovueConfig::default_project(None);
-        mirror.sync = Some(Vec::new());
+        mirror.tree = Some(Vec::new());
         assert!(path_is_in_sync_scope("game/Anything", &mirror));
     }
 
@@ -653,5 +860,48 @@ mod tests {
         assert_eq!(parsed.class_name, "Part");
         assert_eq!(parsed.tags, Some(vec!["TagA".to_string()]));
         assert_eq!(parsed.script_content, Some("return true".to_string()));
+    }
+
+    #[test]
+    fn apply_studio_snapshot_reports_failure_when_directory_cannot_be_created() {
+        // `map_roblox_to_disk` resolves rule targets relative to the process
+        // working directory rather than to `watch_dir`, so an absolute watch_dir
+        // cannot by itself make the pull write into a temp location. Restore
+        // the original cwd through a Drop guard so a failed assertion cannot
+        // leak a changed cwd into other tests.
+        struct CwdGuard(std::path::PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let original_dir = std::env::current_dir().unwrap();
+        let _guard = CwdGuard(original_dir.clone());
+        std::env::set_current_dir(temp.path()).unwrap();
+
+        let watch_dir = std::path::PathBuf::from("src");
+        fs::create_dir_all(&watch_dir).unwrap();
+        let config = RovueConfig::default_project(Some("Block"));
+        let blocked_disk_path =
+            SyncEngine::map_roblox_to_disk("Workspace/Foo", &watch_dir, &config);
+        let blocker = std::path::PathBuf::from(&blocked_disk_path);
+        if let Some(parent) = blocker.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&blocker, "block").unwrap();
+
+        let snapshot = &[StudioInstanceSnapshot {
+            path: "Workspace/Foo".to_string(),
+            class_name: "Part".to_string(),
+            properties: None,
+            attributes: None,
+            tags: None,
+            script_content: None,
+        }];
+
+        let result = DiffEngine::apply_studio_snapshot_to_disk(snapshot, &watch_dir, &config, None);
+        assert!(result.is_err(), "a blocked directory must report failure");
     }
 }
