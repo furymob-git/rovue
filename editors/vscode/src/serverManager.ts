@@ -58,33 +58,33 @@ export class RovueServerManager implements vscode.Disposable {
 
   public updateStatusBar(): void {
     if (this.isSyncing) {
-      this.statusBarItem.text = '$(sync~spin) Rovue: Syncing...';
-      this.statusBarItem.tooltip = 'Synchronizing with Roblox Studio... Click for options.';
+      this.statusBarItem.text = '$(sync~spin) Rovue';
+      this.statusBarItem.tooltip = 'Synchronizing with Roblox Studio. Click for options.';
       this.statusBarItem.backgroundColor = undefined;
       return;
     }
 
     if (this.isStarting) {
-      this.statusBarItem.text = '$(sync~spin) Rovue: Starting...';
-      this.statusBarItem.tooltip = `Starting Rovue WebSocket server on port ${this.port}...`;
+      this.statusBarItem.text = '$(sync~spin) Rovue';
+      this.statusBarItem.tooltip = `Starting the Rovue WebSocket server on port ${this.port}...`;
       this.statusBarItem.backgroundColor = undefined;
       return;
     }
 
     if (this.isStopping) {
-      this.statusBarItem.text = '$(sync~spin) Rovue: Stopping...';
-      this.statusBarItem.tooltip = `Stopping Rovue server on port ${this.port}...`;
+      this.statusBarItem.text = '$(sync~spin) Rovue';
+      this.statusBarItem.tooltip = `Stopping the Rovue server on port ${this.port}...`;
       this.statusBarItem.backgroundColor = undefined;
       return;
     }
 
     if (this.isServing) {
-      this.statusBarItem.text = `$(radio-tower) Rovue: Serving (${this.port})`;
+      this.statusBarItem.text = '$(radio-tower) Rovue';
       this.statusBarItem.tooltip = `Rovue server is active on port ${this.port}.\nClick for server & sync actions.`;
       this.statusBarItem.backgroundColor = undefined;
     } else {
-      this.statusBarItem.text = '$(circle-slash) Rovue: Stopped';
-      this.statusBarItem.tooltip = `Rovue server is stopped (Port ${this.port}).\nClick to start or sync.`;
+      this.statusBarItem.text = '$(circle-slash) Rovue';
+      this.statusBarItem.tooltip = `Rovue server is stopped (port ${this.port}).\nClick for server & sync actions.`;
       this.statusBarItem.backgroundColor = undefined;
     }
   }
@@ -147,14 +147,6 @@ export class RovueServerManager implements vscode.Disposable {
         action: () => this.configurePort()
       }
     );
-
-    if (this.onRefreshExplorer) {
-      items.push({
-        label: '$(refresh) Refresh Explorer',
-        detail: 'Reload local instance tree in the Rovue Explorer',
-        action: () => this.onRefreshExplorer!()
-      });
-    }
 
     const selected = await vscode.window.showQuickPick(items, {
       title: `Rovue Server & Sync (Status: ${isOnline ? `Serving on port ${this.port}` : 'Stopped'})`,

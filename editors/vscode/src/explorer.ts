@@ -5,7 +5,7 @@ import { RovueCli } from './cli';
 import { WorkspaceConfig } from './config';
 import { RovueNode } from './model';
 import { RobloxIconManager } from './iconManager';
-import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, shouldOpenScript, shouldShowSyncRoot, visibleDirectoryNames } from './logic';
+import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, isProjectOwnedRoot, resolveRootLabel, shouldOpenScript, shouldShowSyncRoot, visibleDirectoryNames } from './logic';
 
 const META_FILE = 'meta.yaml';
 const SCRIPT_FILE = 'init.luau';
@@ -42,7 +42,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
         // A single project keeps the historical flat layout: hidden source
         // roots surface their instance directories at the top level.
         for (const sourceRoot of config.sourceRoots()) {
-          this.roots.push(this.makeRoot(sourceRoot, config));
+          this.roots.push(this.makeRoot(sourceRoot, config, true));
         }
       }
     } else {
@@ -387,7 +387,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       children: [],
       parent: undefined
     };
-    project.children = config.sourceRoots().map((sourceRoot) => this.makeRoot(sourceRoot, config));
+    project.children = config.sourceRoots().map((sourceRoot) => this.makeRoot(sourceRoot, config, false));
     for (const child of project.children) child.parent = project;
     project.hasChildren = project.children.length > 0;
     return project;
@@ -401,11 +401,18 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     }
   }
 
-  private makeRoot(rootPath: string, config: WorkspaceConfig): RovueNode {
+  private makeRoot(rootPath: string, config: WorkspaceConfig, topLevel = false): RovueNode {
     const rule = config.read().sync?.find((item) => path.resolve(config.root, item.src) === rootPath);
     const metadata = this.readMetadataSync(rootPath);
     const hasMetadata = fs.existsSync(path.join(rootPath, META_FILE));
-    const name = rule?.name || metadata.name || path.basename(rootPath) || 'Rovue';
+    const ruleCount = config.read().sync?.length ?? 0;
+    const projectOwned = topLevel && isProjectOwnedRoot(ruleCount, rule?.name);
+    const name = resolveRootLabel({
+      ruleName: rule?.name,
+      metadataName: metadata.name,
+      projectName: projectOwned ? config.name : undefined,
+      folderName: path.basename(rootPath)
+    });
     const hidden = !shouldShowSyncRoot(hasMetadata);
     console.info(`[Rovue] Sync root: ${rootPath} (exists=${fs.existsSync(rootPath)}, metadata=${hasMetadata}, hidden=${hidden})`);
     return {

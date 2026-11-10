@@ -103,4 +103,26 @@ assert.deepEqual(logic.decodeUriList('file:///a/meta.yaml\r\n# comment\r\n\r\nfi
 assert.deepEqual(logic.decodeUriList('file:///x\r\n# note\r\n\r\n'), ['file:///x']);
 assert.deepEqual(logic.decodeUriList('file:///c\n# head\n\nftp://ignored'), ['file:///c', 'ftp://ignored']);
 
+// A sync root that stands for the whole project (single rule, no name) takes
+// the project name.
+assert.equal(logic.isProjectOwnedRoot(1, undefined), true);
+assert.equal(logic.resolveRootLabel({ ruleName: undefined, metadataName: undefined, projectName: 'Rovue', folderName: 'src' }), 'Rovue');
+
+// A named sync rule still wins over the project name.
+assert.equal(logic.isProjectOwnedRoot(1, 'Shared'), false);
+assert.equal(logic.resolveRootLabel({ ruleName: 'Shared', metadataName: undefined, projectName: 'Rovue', folderName: 'src' }), 'Shared');
+
+// A meta.yaml Name: stays more specific than the project name.
+assert.equal(logic.resolveRootLabel({ ruleName: undefined, metadataName: 'InstanceName', projectName: 'Rovue', folderName: 'src' }), 'InstanceName');
+
+// Several rules mean the root does not stand for the whole project.
+assert.equal(logic.isProjectOwnedRoot(2, undefined), false);
+assert.equal(logic.resolveRootLabel({ folderName: 'src' }), 'src');
+
+// In the wrapped (multi-project) layout the caller never passes a project name.
+assert.equal(logic.resolveRootLabel({ ruleName: undefined, metadataName: undefined, folderName: 'src' }), 'src');
+
+// An empty folder name still falls back to the literal Rovue.
+assert.equal(logic.resolveRootLabel({ folderName: '' }), 'Rovue');
+
 console.log('explorer logic tests passed');

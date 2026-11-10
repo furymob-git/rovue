@@ -120,7 +120,8 @@ local TEXT_PROPS = {
 	"TextSize",
 	"TextXAlignment",
 	"TextYAlignment",
-	"TextWrapped",
+	-- No `TextWrapped`: a label is one line and truncates. Wrapping breaks the
+	-- row heights the panel lays out, so the property is not even accepted.
 	"TextTruncate",
 	"RichText",
 	"TextScaled",
@@ -307,24 +308,19 @@ end
 	Icons live in one table. No drawing code is left in this module: a glyph is
 	an ImageLabel showing one asset id, and `kind` is only the key it looks up.
 
-	Every id is 0 for now. `rbxassetid://0` renders nothing, so what shows
-	instead is the white placeholder plate below: a visible square that proves
-	the slot is wired up, sized and tinted, waiting to be filled in.
-
-	WHEN THE REAL ICONS LAND: paste the asset ids into `ICON_IDS` and flip
-	`ICON_PLACEHOLDER_BG` to false. Nothing else in the module changes.
+	Asset ids are filled in here as the assets land. A kind that still has no
+	id (0) falls back to the white placeholder plate below, so its slot keeps
+	showing that it is wired up, sized and tinted. A kind that has a real id
+	shows only that icon, with a transparent background. Nothing else in the
+	module changes when an id is added.
 --]]
 local ICON_IDS: { [string]: number } = {
 	caret = 0,
-	back = 0,
+	back = 7072983528,
 	check = 0,
 	close = 0,
-	gear = 0,
+	gear = 7072721682,
 }
-
--- One flag, one place: `true` paints the white placeholder plate behind the
--- image, `false` leaves the slot transparent so only the real icon shows.
-local ICON_PLACEHOLDER_BG = true
 
 local ICON_PLACEHOLDER_COLOR = Color3.fromRGB(255, 255, 255)
 
@@ -350,7 +346,14 @@ function Components.glyph(props: any)
 
 	local frame = new("ImageLabel", prop(props, "Parent", "parent")) :: ImageLabel
 	put(frame, "Name", prop(props, "Name", "name") or "Glyph")
-	put(frame, "Size", UDim2.fromOffset(size, size))
+	-- The size is a number of pixels, or a UDim2 when the glyph has to scale
+	-- with its parent (a share of an icon button, for instance).
+	if typeof(size) == "UDim2" then
+		put(frame, "Size", size)
+	else
+		put(frame, "Size", UDim2.fromOffset(size, size))
+	end
+	put(frame, "AnchorPoint", prop(props, "AnchorPoint", "anchorPoint") or Vector2.new(0, 0))
 	put(frame, "Position", prop(props, "Position", "position"))
 	put(frame, "LayoutOrder", prop(props, "LayoutOrder", "layoutOrder"))
 	put(frame, "BorderSizePixel", 0)
@@ -358,11 +361,13 @@ function Components.glyph(props: any)
 	put(frame, "ImageTransparency", 0)
 	put(frame, "Image", iconAsset(kind))
 
-	if ICON_PLACEHOLDER_BG then
+	-- Per-kind placeholder: a real asset shows only the icon, a missing one
+	-- keeps the white plate so the slot stays visibly wired up.
+	if (ICON_IDS[kind] or 0) ~= 0 then
+		put(frame, "BackgroundTransparency", 1)
+	else
 		put(frame, "BackgroundColor3", ICON_PLACEHOLDER_COLOR)
 		put(frame, "BackgroundTransparency", 0)
-	else
-		put(frame, "BackgroundTransparency", 1)
 	end
 
 	local currentToken = token
@@ -425,14 +430,18 @@ function Components.iconButton(props: any)
 		})
 	plate.Visible = false
 
-	local iconSize = size - 8
+	-- The glyph is placed by its own anchor point and sized as a share of the
+	-- button, so it keeps its place whatever size the button takes. The values
+	-- go through the props: `Components.glyph` hands back a table, not the
+	-- ImageLabel, so setting them on its result would write on the table.
 	local icon = Components.glyph({
 		parent = button,
 		Name = "Icon",
 		kind = prop(props, "Kind", "kind") or "gear",
-		size = iconSize,
+		size = UDim2.new(0.55, 0, 0.55, 0),
 		token = "SubText",
-		Position = UDim2.fromOffset((size - iconSize) / 2, (size - iconSize) / 2),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
 	})
 
 	local hovering = false
@@ -775,7 +784,7 @@ function Components.toggle(props: any)
 	label.Font = Components.FONT.regular
 	label.TextSize = Components.TYPE.body
 	label.LineHeight = 16
-	label.TextWrapped = true
+	label.TextTruncate = Enum.TextTruncate.AtEnd
 	label.TextXAlignment = Enum.TextXAlignment.Left
 	label.TextYAlignment = Enum.TextYAlignment.Top
 	label.Text = (props and props.label) or ""
@@ -1009,8 +1018,7 @@ function Components.field(props: any)
 		Text = (props and props.value) or "—",
 		TextSize = if stacked then Components.TYPE.body else Components.TYPE.body,
 		LineHeight = 17,
-		TextWrapped = stacked,
-		TextTruncate = if stacked then nil else Enum.TextTruncate.AtEnd,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		token = (props and props.token) or "Text",
 	})

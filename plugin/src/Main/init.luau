@@ -26,23 +26,27 @@ local TestRunner = require(script.Parent.TestRunner)
 local DefaultsProbe = require(script.Parent.DefaultsProbe)
 
 local TOOLBAR_ICON = "rbxassetid://133731501997225"
+local TOOLBAR_ICON_DISCONNECTED = "rbxassetid://135012521579303"
+local TOOLBAR_ICON_CONNECTED = "rbxassetid://107039251696222"
+local ICON_CONNECT = "rbxassetid://7072720722"
+local ICON_DISCONNECT = "rbxassetid://7072722963"
+local ICON_PUSH = "rbxassetid://7072724260"
+local ICON_PULL = "rbxassetid://7072715724"
 local SNAPSHOT_CHUNK_SIZE = 200
 
 local settings = Settings.load(plugin)
 local networkClient = Network.new(Settings.serverUrl(settings))
 local panel
 local isSyncActive = false
-local toggleButton
-local panelButton
-local pushButton
-local pullButton
+local toolbarButton
+local lastSyncData: any = nil
 
 --[[
 	Streams the Studio instance tree to the server in chunks. Used both for the
 	automatic snapshot after a handshake and for explicit pulls.
 ]]
 local function sendSnapshot(data: any)
-	local snapshot = SyncClient.collectSnapshot(data.sync, data.syncRoots)
+	local snapshot, missingScopes = SyncClient.collectSnapshot(data.sync, data.syncRoots)
 	local totalChunks = math.max(1, math.ceil(#snapshot / SNAPSHOT_CHUNK_SIZE))
 
 	for index = 1, totalChunks do
@@ -60,6 +64,19 @@ local function sendSnapshot(data: any)
 	end
 
 	panel.log("info", string.format("Sent %d instance(s) to the server", #snapshot))
+
+	-- A target that does not exist in Studio yet leaves the snapshot without
+	-- that subtree, and the reconciliation then lists every instance of it as
+	-- new. Saying so keeps a first push from looking like a broken diff.
+	if #missingScopes > 0 then
+		panel.log(
+			"warning",
+			string.format(
+				"Studio has no %s yet: every instance under it will be created",
+				table.concat(missingScopes, ", ")
+			)
+		)
+	end
 end
 
 local function startSync()
@@ -67,7 +84,6 @@ local function startSync()
 		return
 	end
 	isSyncActive = true
-	toggleButton:SetActive(true)
 	panel:setVisible(true)
 	networkClient:Connect()
 end
@@ -102,7 +118,7 @@ local oneShot: OneShot? = nil
 
 --[[
 	Entry-point guard. The panel mutes its own pair while a phase runs, but the
-	toolbar pair lives outside that seam, so this flag is what makes a double click
+	toolbar button lives outside that seam, so this flag is what makes a double click
 	a no-op instead of two transfers queued behind one another.
 ]]
 local oneShotInFlight = false
@@ -137,7 +153,6 @@ local function stopSync(reason: string?)
 		return
 	end
 	isSyncActive = false
-	toggleButton:SetActive(false)
 	networkClient:Disconnect()
 	SyncClient.stop()
 	-- A stopped session can never answer a queued transfer, so the flow waiting on
@@ -236,10 +251,20 @@ local function runOneShot(action: string, wireAction: string, choice: string)
 		end
 
 		panel.setActionState(action, "acting")
+		-- A push writes Studio's content out to the disk, so the server needs a
+		-- snapshot of the place as it is NOW. The one from the handshake is the
+		-- state of the connection, not the state of the place since.
+		if action == "push" and lastSyncData ~= nil then
+			sendSnapshot(lastSyncData)
+		end
 		networkClient:Send(wireAction, { choice = choice })
+		-- The direction is relative to where the command runs. In Studio, the
+		-- working copy is the DataModel: pushing sends Studio's content out to
+		-- the disk, pulling brings the disk's content in. The CLI does the
+		-- opposite, because there the disk is the working copy.
 		panel.log("info", if action == "push"
-			then "Asked the server to push disk content into Studio…"
-			else "Asked the server to pull Studio content to disk…")
+			then "Asked the server to push Studio content to disk…"
+			else "Asked the server to pull disk content into Studio…")
 
 		-- The ACK handler above ends the run; this thread only waits for it, and
 		-- hands the entry-point guard back when it happens.
@@ -251,31 +276,27 @@ local function runOneShot(action: string, wireAction: string, choice: string)
 end
 
 -- Toolbar ----------------------------------------------------------------
+-- One button: its label is fixed at creation, its icon follows the connection
+-- state (see below) and its pressed state follows the panel visibility.
 local toolbar = plugin:CreateToolbar("Rovue")
-toggleButton = toolbar:CreateButton(
-	"RovueToggleSync",
-	"Start or stop the Rovue sync session",
-	TOOLBAR_ICON,
-	"Rovue Sync"
+toolbarButton = toolbar:CreateButton(
+	"Rovue",
+	"Open the Rovue menu",
+	TOOLBAR_ICON_DISCONNECTED,
+	"Rovue"
 )
-panelButton = toolbar:CreateButton(
-	"RovuePanelButton",
-	"Open the Rovue panel (status, actions, settings)",
-	TOOLBAR_ICON,
-	"Panel"
-)
-pushButton = toolbar:CreateButton(
-	"RovuePushButton",
-	"Push disk content to Roblox Studio",
-	TOOLBAR_ICON,
-	"Push"
-)
-pullButton = toolbar:CreateButton(
-	"RovuePullButton",
-	"Pull Roblox Studio content to disk",
-	TOOLBAR_ICON,
-	"Pull"
-)
+
+-- The toolbar icon follows the connection state: connected icon when a session
+-- is open, base icon otherwise. `PluginToolbarButton` has no icon setter, so the
+-- `Icon` property is assigned directly. It is updated on state changes and
+-- once at load.
+local function updateToolbarIcon()
+	toolbarButton.Icon = if networkClient.state == "connected" then TOOLBAR_ICON_CONNECTED else TOOLBAR_ICON_DISCONNECTED
+end
+mainTrove:Connect(networkClient.OnStateChanged, function()
+	updateToolbarIcon()
+end)
+updateToolbarIcon()
 
 -- Overflow menu -----------------------------------------------------------
 --[[
@@ -296,25 +317,61 @@ pullButton = toolbar:CreateButton(
 local OVERFLOW_MENUS = {
 	-- Not connected yet: the menu offers Connect. Renamed from "offline" —
 	-- the dock has no offline mode any more, only idle and connecting.
+	--
+	-- Each entry carries the hover text as well: "Push" and "Pull" mean the
+	-- opposite things in the CLI and in the plugin, so the direction is spelled
+	-- out rather than left to be guessed.
 	idle = {
 		id = "rovue.overflow.idle",
-		items = { { "connect", "Connect" }, { "push", "Push" }, { "pull", "Pull" } },
+		items = {
+			{ "panel", "Panel", TOOLBAR_ICON, "Open the Rovue panel" },
+			{ "connect", "Connect", ICON_CONNECT, "Connect to the Rovue server" },
+			{ "push", "Push", ICON_PUSH, "Push Studio's content to the disk" },
+			{ "pull", "Pull", ICON_PULL, "Pull the disk's content into Roblox Studio" },
+		},
 	},
 	live = {
 		id = "rovue.overflow.live",
-		items = { { "disconnect", "Disconnect" }, { "push", "Push" }, { "pull", "Pull" } },
+		items = {
+			{ "panel", "Panel", TOOLBAR_ICON, "Open the Rovue panel" },
+			{ "disconnect", "Disconnect", ICON_DISCONNECT, "Disconnect from the Rovue server" },
+			{ "push", "Push", ICON_PUSH, "Push Studio's content to the disk" },
+			{ "pull", "Pull", ICON_PULL, "Pull the disk's content into Roblox Studio" },
+		},
 	},
 }
 
 local overflowCommands: { [Instance]: string } = {}
 local overflowMenus: { [string]: any } = {}
 
+--[[
+	Which action the user picked.
+
+	`ShowAsync` is documented to return the selected action, but the action's
+	`Triggered` event is the signal that cannot be missed: a menu dismissed
+	without a choice fires nothing, and a Studio that returns nil would
+	otherwise swallow the whole command with no trace. The event is the source
+	of truth, the return value is the fallback.
+]]
+local lastTriggered: Instance? = nil
+
 for key, spec in pairs(OVERFLOW_MENUS) do
 	local menu = plugin:CreatePluginMenu(spec.id, "Rovue", "")
 	for _, item in ipairs(spec.items) do
-		-- Empty icon on purpose: `rbxassetid://` textures in a PluginMenu freeze
-		-- Studio (acknowledged Roblox bug), and an empty string is the safe default.
-		local action = plugin:CreatePluginAction(spec.id .. "." .. item[1], item[2], item[2], "", false)
+		-- The menu's own icon stays empty (see the CreatePluginMenu call above):
+		-- updating `PluginMenu.Icon` to a non-bundled `rbxassetid://` texture
+		-- freezes Studio (documented Roblox bug). An action's icon is fixed at
+		-- creation, though, so it is safe to set here and never touched again.
+		local action = plugin:CreatePluginAction(
+			spec.id .. "." .. item[1],
+			item[2],
+			item[4] or item[2],
+			item[3],
+			false
+		)
+		action.Triggered:Connect(function()
+			lastTriggered = action
+		end)
 		menu:AddAction(action)
 		overflowCommands[action] = item[1]
 	end
@@ -332,13 +389,41 @@ local function chooseOverflowAction(): string?
 	-- session being opened or held", not "is the socket up": during the retry
 	-- loop `IsConnected()` is false while the dock already says Disconnect.
 	local menu = overflowMenus[if (networkClient.state or "idle") == "idle" then "idle" else "live"]
+	lastTriggered = nil
 	overflowShowing = true
 	local picked = menu:ShowAsync()
 	overflowShowing = false
-	if picked == nil then
+	local chosen = lastTriggered or picked
+	if chosen == nil then
 		return nil
 	end
-	return overflowCommands[picked]
+	return overflowCommands[chosen]
+end
+
+--[[
+	One dispatch for every entry point: the toolbar button and the panel's narrow
+	mode "…" affordance open the same menu, so both run the same commands. The
+	"panel" command is meaningful from the panel too — it closes it.
+]]
+local function runMenuCommand(command: string?)
+	if command == nil then
+		return
+	end
+	-- The menu is the only entry point for these commands now, so the Output
+	-- window says which one ran: a menu that opened but did nothing is visible
+	-- there instead of looking like a dead button.
+	panel.log("info", string.format("Rovue menu: %s", command))
+	if command == "panel" then
+		panel:setVisible(not panel:isVisible())
+	elseif command == "connect" then
+		startSync()
+	elseif command == "disconnect" then
+		stopSync()
+	elseif command == "push" then
+		runOneShot("push", "FORCE_OVERWRITE_DISK", "KEEP_STUDIO")
+	elseif command == "pull" then
+		runOneShot("pull", "FORCE_OVERWRITE_STUDIO", "KEEP_DISK")
+	end
 end
 
 -- Panel ------------------------------------------------------------------
@@ -346,57 +431,38 @@ end
 panel = Panel.new(plugin, networkClient, {
 	connect = startSync,
 	disconnect = stopSync,
-	pushToStudio = function()
-		runOneShot("push", "FORCE_OVERWRITE_STUDIO", "KEEP_DISK")
+	--[[
+		The direction is relative to where the command runs. In Studio the
+		working copy is the DataModel, so pushing sends Studio's content out to
+		the disk and pulling brings the disk's content in. The CLI does the
+		opposite, because there the disk is the working copy.
+	]]
+	pushToDisk = function()
+		runOneShot("push", "FORCE_OVERWRITE_DISK", "KEEP_STUDIO")
 	end,
-	pullToDisk = function()
-		runOneShot("pull", "FORCE_OVERWRITE_DISK", "KEEP_STUDIO")
+	pullToStudio = function()
+		runOneShot("pull", "FORCE_OVERWRITE_STUDIO", "KEEP_DISK")
 	end,
 	settingsChanged = function(state)
 		networkClient:SetVerbose(state.verbose)
 		networkClient:SetUrl(Settings.serverUrl(state))
 	end,
 	visibilityChanged = function(visible: boolean)
-		panelButton:SetActive(visible)
+		toolbarButton:SetActive(visible)
 	end,
 }, {
 	onOverflow = function()
-		local command = chooseOverflowAction()
-		if command == "connect" then
-			startSync()
-		elseif command == "disconnect" then
-			stopSync()
-		elseif command == "push" then
-			runOneShot("push", "FORCE_OVERWRITE_STUDIO", "KEEP_DISK")
-		elseif command == "pull" then
-			runOneShot("pull", "FORCE_OVERWRITE_DISK", "KEEP_STUDIO")
-		end
+		runMenuCommand(chooseOverflowAction())
 	end,
 })
 
-toggleButton.Click:Connect(function()
-	if isSyncActive then
-		stopSync()
-	else
-		startSync()
-	end
-end)
-
-panelButton.Click:Connect(function()
-	panel:setVisible(not panel:isVisible())
-end)
-
 --[[
-	Toolbar and panel share one entry point: the buttons are never rejected for
-	being off session, they run the same one-shot promise the panel's own buttons
-	run. `runOneShot` holds the guard that keeps a double click to one transfer.
+	The toolbar button opens the overflow menu; the same menu the panel's narrow
+	mode "…" affordance uses, so there is one entry point for every command. The
+	commands are then dispatched here.
 ]]
-pushButton.Click:Connect(function()
-	runOneShot("push", "FORCE_OVERWRITE_STUDIO", "KEEP_DISK")
-end)
-
-pullButton.Click:Connect(function()
-	runOneShot("pull", "FORCE_OVERWRITE_DISK", "KEEP_STUDIO")
+toolbarButton.Click:Connect(function()
+	runMenuCommand(chooseOverflowAction())
 end)
 
 -- Server messages ---------------------------------------------------------
@@ -408,6 +474,9 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 
 	if payload.action == "SYNC_HANDSHAKE" then
 		local data = payload.data or {}
+		-- Kept for the transfers: a push needs the sync scope to photograph the
+		-- place, and the handshake is where that scope is announced.
+		lastSyncData = data
 		panel.setProject(data)
 		networkClient:Log("[Rovue Plugin] Received SYNC_HANDSHAKE from server!")
 
@@ -460,6 +529,15 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 			return
 		end
 
+		-- A forced transfer decides the outcome by itself. The snapshot the
+		-- server would diff against is the state from BEFORE it, so sending it
+		-- only produces a difference report about a past — and the user reads
+		-- that as "the push did not sync". The server asks for a snapshot
+		-- itself when it needs one (`REQUEST_SNAPSHOT`).
+		if oneShot ~= nil then
+			return
+		end
+
 		sendSnapshot(data)
 	elseif payload.action == "REQUEST_SNAPSHOT" then
 		sendSnapshot(payload.data or {})
@@ -483,15 +561,20 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 			Opening the modal would offer a second, conflicting answer to the same
 			question — and a "keep Studio" click would undo the very push the
 			transfer was asked for — so the choice is suppressed for the length of
-			the run. The differences are still reported, and the next connect
-			reconciles normally.
+			the run. The report is only a trace: it describes the state from
+			before the transfer, and the next connect reconciles normally.
 		]]
 		if oneShot ~= nil then
-			panel.log("warning", string.format(
-				"%d difference(s) between Studio and disk — the %s transfer decides them",
-				#diffs,
-				oneShot.action
-			))
+			-- The report describes the state from before the transfer started,
+			-- so it must not read as "there is still something to sync".
+			panel.log(
+				"info",
+				string.format(
+					"%d difference(s) between Studio and disk — the %s transfer is applying them",
+					#diffs,
+					oneShot.action
+				)
+			)
 			return
 		end
 		panel.log("warning", string.format("%d difference(s) between Studio and disk", #diffs))

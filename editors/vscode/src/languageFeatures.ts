@@ -30,28 +30,21 @@ const CONFIG_SELECTOR: vscode.DocumentSelector = [
  *
  * Everything here is registered by `activateRovueProject`, which only runs when
  * a `rovue.yaml` was found and the CLI resolves. A folder that is not a Rovue
- * project therefore never gets a squiggle, a completion list or a status bar
- * item: the gate is the activation itself, not a check buried in a provider.
+ * project therefore never gets a squiggle or a completion list: the gate is
+ * the activation itself, not a check buried in a provider.
  */
 export class RovueLanguageFeatures implements vscode.Disposable {
   private readonly diagnostics = vscode.languages.createDiagnosticCollection('rovue');
-  private readonly status: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
   private readonly schemaCache = new Map<string, JsonSchemaNode>();
   private readonly metaSchemaCache = new Map<string, MetaSchema>();
   private refreshTimer: NodeJS.Timeout | undefined;
-  private lastReport: CheckReport | undefined;
 
   public constructor(
     private readonly configs: readonly WorkspaceConfig[],
     private readonly cliFor: (cwd: string) => RovueCli
   ) {
-    this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
-    this.status.command = 'workbench.actions.view.problems';
-    this.status.name = 'Rovue';
-
     this.disposables.push(
-      this.status,
       this.diagnostics,
       vscode.languages.registerCompletionItemProvider(CONFIG_SELECTOR, this.completionProvider()),
       vscode.workspace.onDidOpenTextDocument((document) => this.scheduleRefresh(document)),
@@ -73,7 +66,7 @@ export class RovueLanguageFeatures implements vscode.Disposable {
 
   public dispose(): void {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
-    // The collection and the status item are inside `disposables` already.
+    // The collection is inside `disposables` already.
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
 
@@ -99,8 +92,6 @@ export class RovueLanguageFeatures implements vscode.Disposable {
         // A missing or broken CLI is reported by the server manager, not here.
         continue;
       }
-      this.lastReport = report;
-
       for (const diagnostic of report.diagnostics) {
         const absolute = path.resolve(config.root, diagnostic.path);
         const list = collected.get(absolute) ?? [];
@@ -112,32 +103,6 @@ export class RovueLanguageFeatures implements vscode.Disposable {
     for (const [file, list] of collected) {
       this.diagnostics.set(vscode.Uri.file(file), list);
     }
-
-    this.updateStatus();
-  }
-
-  private updateStatus(): void {
-    const report = this.lastReport;
-    if (!report) {
-      this.status.hide();
-      return;
-    }
-
-    const { errors, warnings } = report.counts;
-    if (errors > 0) {
-      this.status.text = `$(error) rovue: ${errors} error${errors === 1 ? '' : 's'}`;
-      this.status.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
-    } else if (warnings > 0) {
-      this.status.text = `$(warning) rovue: ${warnings} warning${warnings === 1 ? '' : 's'}`;
-      this.status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-    } else {
-      this.status.text = '$(check) rovue: valid';
-      this.status.backgroundColor = undefined;
-    }
-
-    const schema = `schemaVersion ${report.schemaVersion}`;
-    this.status.tooltip = `rovue check: ${errors} error(s), ${warnings} warning(s) · ${schema}\nClick to open Problems`;
-    this.status.show();
   }
 
   private completionProvider(): vscode.CompletionItemProvider {

@@ -192,6 +192,9 @@ impl DiffEngine {
         // services inside the project tree.
         let mut outside_scope: Vec<String> = Vec::new();
         let mut had_failure = false;
+        // Every path this batch writes, so the whole batch can be guarded once
+        // it is written.
+        let mut touched: Vec<std::path::PathBuf> = Vec::new();
 
         for item in studio_snapshot {
             if !path_is_in_sync_scope(&item.path, config) {
@@ -319,10 +322,23 @@ impl DiffEngine {
                 engine.lock_path(&disk_dir);
                 engine.lock_path(&meta_path);
                 engine.lock_path(&script_path);
+                touched.push(disk_dir.clone());
+                touched.push(meta_path.clone());
+                touched.push(script_path.clone());
             }
 
             if let Some(ref pb) = pb {
                 pb.inc(1);
+            }
+        }
+
+        // The batch is guarded once more now that it is written. The guard
+        // taken per file covers the write itself, but a write of many files
+        // can take longer than the guard's window, and the watcher only
+        // reports those files once the whole batch is on disk.
+        if let Some(engine) = sync_engine {
+            for path in &touched {
+                engine.lock_path(path);
             }
         }
 
@@ -436,20 +452,26 @@ fn remove_instances_missing_from_snapshot(
     stale.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     let mut had_failure = false;
     for path in stale {
+        if let Err(error) = fs::remove_dir_all(&path) {
+            warn!("Failed to remove stale disk instance {:?}: {}", path, error);
+            had_failure = true;
+            continue;
+        }
+        // The guard is taken after the removal, not before it. Taken before,
+        // it still holds the fingerprint of the file that is now gone, so the
+        // watcher's removal event does not match it: the guard is dropped and
+        // the removal is reported back to Studio as if the user had deleted
+        // the instance there. A push must never delete from Studio what it
+        // just deleted from the disk.
         if let Some(engine) = sync_engine {
             engine.lock_path(&path);
             engine.lock_path(&path.join("meta.yaml"));
             engine.lock_path(&path.join("init.luau"));
         }
-        if let Err(error) = fs::remove_dir_all(&path) {
-            warn!("Failed to remove stale disk instance {:?}: {}", path, error);
-            had_failure = true;
-        } else {
-            info!(
-                "Removed disk instance {:?} that no longer exists in Studio",
-                path
-            );
-        }
+        info!(
+            "Removed disk instance {:?} that no longer exists in Studio",
+            path
+        );
     }
     if had_failure {
         return Err(RovueError::Generic(

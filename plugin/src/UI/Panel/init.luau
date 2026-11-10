@@ -39,13 +39,20 @@ local Panel = {}
 
 local WIDGET_ID = "RovuePanel"
 
-local ICON_SIZE = Components.ICON_SIZE
-local HEADER_HEIGHT = Components.HEADER_HEIGHT
 local INSET = Components.INSET
 local CARD_PADDING = Components.CARD_PADDING
 local TITLE_LEFT = 12
+-- The header no longer carries the server URL, so it only needs to fit the
+-- title row (16 px text) and the icon buttons. `Components.HEADER_HEIGHT`
+-- stays at 48 because `Components/init.luau` is out of scope for this task,
+-- so we use a panel-local height and keep the change contained in this file.
+local HEADER_HEIGHT = 36
+-- Header icon buttons are drawn larger than the 24 px `Components.ICON_SIZE`
+-- so the glyph (size - 8 = 20 px) reads as an icon next to the 16 px title
+-- text rather than as a speck. The back arrow gets the same treatment.
+local HEADER_ICON_SIZE = 28
 -- Room kept clear on the right for the cog, and on the left for the back arrow.
-local TITLE_GUTTER = ICON_SIZE + 8
+local TITLE_GUTTER = HEADER_ICON_SIZE + 8
 local ACTION_BUTTON_WIDTH = 68
 -- Minimum width the Connect button needs to show "Connect" / "Disconnect" without
 -- awkward truncation. "Disconnect" (9 chars) at 13px bold ≈ 72px; add 16px for
@@ -99,7 +106,7 @@ local STATE_META: { [string]: { label: string, token: string, line: string } } =
 
 --[[
 	Creates (or returns) the Rovue dock window and its contents.
-	`handlers` may provide: connect, disconnect, pushToStudio, pullToDisk,
+	`handlers` may provide: connect, disconnect, pushToDisk, pullToStudio,
 	settingsChanged, visibilityChanged.
 	`opts` may provide: onOverflow (called when the narrow-mode "…" affordance is clicked).
 ]]
@@ -139,46 +146,69 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 	Theme.bind(header, "BackgroundColor3", "Header")
 	header.BackgroundTransparency = 0
 
-	local title = Components.label({
+	-- The title row holds the view's own title: "Rovue" in the main view,
+	-- "Settings" in the settings view, never both. It is vertically centred in
+	-- the header so the title and both icon buttons share one optical centre.
+	local titleRow = Components.frame({
 		parent = header,
+		Name = "TitleRow",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, TITLE_LEFT, 0.5, 0),
+		Size = UDim2.new(1, -(TITLE_LEFT + TITLE_GUTTER), 0, HEADER_ICON_SIZE),
+		BackgroundTransparency = 1,
+	})
+	local titleLayout = Instance.new("UIListLayout")
+	titleLayout.FillDirection = Enum.FillDirection.Horizontal
+	titleLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	titleLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	titleLayout.Padding = UDim.new(0, Components.GAP_TIGHT)
+	titleLayout.Parent = titleRow
+
+	local titleLabel = Components.label({
+		parent = titleRow,
 		Name = "Title",
-		Position = UDim2.fromOffset(TITLE_LEFT, 6),
-		Size = UDim2.new(1, -(TITLE_LEFT + TITLE_GUTTER), 0, ICON_SIZE),
+		Size = UDim2.new(0, 0, 0, Components.TYPE.title),
 		Text = "Rovue",
 		TextSize = Components.TYPE.title,
 		weight = "bold",
 		TextYAlignment = Enum.TextYAlignment.Center,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		token = "HeaderText",
+		AutomaticSize = Enum.AutomaticSize.X,
 	})
 
-	local subtitle = Components.label({
-		parent = header,
-		Name = "Subtitle",
-		Position = UDim2.fromOffset(TITLE_LEFT, 32),
-		Size = UDim2.new(1, -(TITLE_LEFT + TITLE_GUTTER), 0, 14),
-		Text = Settings.serverUrl(state),
-		TextSize = Components.TYPE.caption,
+	local settingsLabel = Components.label({
+		parent = titleRow,
+		Name = "Settings",
+		Size = UDim2.new(0, 0, 0, Components.TYPE.title),
+		Text = "Settings",
+		TextSize = Components.TYPE.title,
+		weight = "bold",
+		TextYAlignment = Enum.TextYAlignment.Center,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		token = "SubText",
+		token = "HeaderText",
+		Visible = false,
+		AutomaticSize = Enum.AutomaticSize.X,
 	})
 
 	-- The cog and the arrow share the top of the dock: the cog opens the
 	-- settings view, the arrow closes it. Both are drawn from Frames, so neither
-	-- depends on the font shipping a symbol.
+	-- depends on the font shipping a symbol. They sit at the same height as the
+	-- title row so all four read as one centred row.
+	local iconY = (HEADER_HEIGHT - HEADER_ICON_SIZE) / 2
 	local settingsButton = Components.iconButton({
 		parent = header,
 		Name = "SettingsButton",
 		kind = "gear",
-		size = ICON_SIZE,
-		Position = UDim2.new(1, -ICON_SIZE, 0, 6),
+		size = HEADER_ICON_SIZE,
+		Position = UDim2.new(1, -HEADER_ICON_SIZE, 0, iconY),
 	})
 	local backButton = Components.iconButton({
 		parent = header,
 		Name = "BackButton",
 		kind = "back",
-		size = ICON_SIZE,
-		Position = UDim2.fromOffset(TITLE_LEFT, 6),
+		size = HEADER_ICON_SIZE,
+		Position = UDim2.fromOffset(TITLE_LEFT, iconY),
 	})
 	backButton:setVisible(false)
 
@@ -537,24 +567,20 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 	local serverValue = Components.label({
 		parent = serverContent,
 		Name = "ServerValue",
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 13),
 		Text = Settings.serverUrl(state),
 		TextSize = Components.TYPE.caption,
-		LineHeight = 15,
-		TextWrapped = true,
-		token = "Link",
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		token = "SubText",
 	})
 
 	Components.label({
 		parent = serverContent,
 		Name = "HostLabel",
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 13),
 		Text = "Server address (host, host:port or ws://host:port)",
 		TextSize = Components.TYPE.caption,
-		LineHeight = 13,
-		TextWrapped = true,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		token = "SubText",
 	})
 
@@ -597,12 +623,10 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 	local errorLabel = Components.label({
 		parent = serverContent,
 		Name = "SettingsError",
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 13),
 		Text = "",
 		TextSize = Components.TYPE.caption,
-		LineHeight = 14,
-		TextWrapped = true,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		token = "Danger",
 	})
 	errorLabel.Visible = false
@@ -690,9 +714,12 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 			stacked = true,
 		})
 		-- The whole block is secondary information: smaller and dimmer than the
-		-- three fields the main view shows.
+		-- three fields the main view shows. Single line, truncated like the rest
+		-- of the panel so long values never wrap and break the layout.
 		valueLabel.TextSize = Components.TYPE.caption
 		valueLabel.LineHeight = 14
+		valueLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		valueLabel.AutomaticSize = Enum.AutomaticSize.None
 		Theme.bind(valueLabel, "TextColor3", "SubText")
 		local labelLabel = row:FindFirstChild("Label")
 		if labelLabel and labelLabel:IsA("TextLabel") then
@@ -704,18 +731,6 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 	local placeValue = addDetailField("Place ID", 1)
 	local scopeValue = addDetailField("Sync roots", 2)
 	local protocolValue = addDetailField("Protocol", 3)
-
-	Components.label({
-		parent = settings.scroll,
-		Name = "DetailsHint",
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Text = "Read-only: these values come from the server handshake.",
-		TextSize = Components.TYPE.caption,
-		LineHeight = 14,
-		TextWrapped = true,
-		token = "DimmedText",
-	})
 
 	-- Behaviour --------------------------------------------------------------
 
@@ -769,8 +784,9 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 		end
 		settingsButton:setVisible(false)
 		backButton:setVisible(true)
-		title.Text = "Rovue · Settings"
-		title.Position = UDim2.fromOffset(TITLE_LEFT + TITLE_GUTTER, 6)
+		titleLabel.Visible = false
+		settingsLabel.Visible = true
+		titleRow.Position = UDim2.new(0, TITLE_LEFT + TITLE_GUTTER, 0.5, 0)
 	end
 
 	local function showMain()
@@ -779,8 +795,9 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 		end
 		settingsButton:setVisible(true)
 		backButton:setVisible(false)
-		title.Text = "Rovue"
-		title.Position = UDim2.fromOffset(TITLE_LEFT, 6)
+		titleLabel.Visible = true
+		settingsLabel.Visible = false
+		titleRow.Position = UDim2.new(0, TITLE_LEFT, 0.5, 0)
 	end
 
 	settingsButton.button.MouseButton1Click:Connect(showSettings)
@@ -877,7 +894,6 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 		panel.state = saved
 		hostInput.Text = saved.host
 		portInput.Text = tostring(saved.port)
-		subtitle.Text = Settings.serverUrl(saved)
 		serverValue.Text = Settings.serverUrl(saved)
 		networkClient:SetVerbose(saved.verbose)
 
@@ -907,7 +923,6 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 		autoConnectToggle:setChecked(defaults.autoConnect)
 		verboseToggle:setChecked(defaults.verbose)
 		showError("")
-		subtitle.Text = Settings.serverUrl(defaults)
 		serverValue.Text = Settings.serverUrl(defaults)
 		log("info", "Settings restored to defaults")
 		if handlers and handlers.settingsChanged then
@@ -967,9 +982,9 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 		if actionsBusy() then
 			return
 		end
-		if handlers and handlers.pushToStudio then
+		if handlers and handlers.pushToDisk then
 			-- Presentation only: Main owns connecting, the send and the phases.
-			handlers.pushToStudio()
+			handlers.pushToDisk()
 		end
 	end)
 
@@ -977,8 +992,8 @@ function Panel.new(plugin: Plugin, networkClient: any, handlers: any, opts: { on
 		if actionsBusy() then
 			return
 		end
-		if handlers and handlers.pullToDisk then
-			handlers.pullToDisk()
+		if handlers and handlers.pullToStudio then
+			handlers.pullToStudio()
 		end
 	end)
 

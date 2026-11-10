@@ -72,10 +72,18 @@ impl SyncEngine {
             let Some(guard) = map.get(&key) else {
                 return false;
             };
-            if let Some(expected) = guard.expected_fingerprint {
+            let expected = guard.expected_fingerprint;
+            if let Some(expected) = expected {
                 if Self::file_fingerprint(path) != Some(expected) {
                     map.remove(&key);
                     return false;
+                }
+                // The file still holds what the server wrote, so this event is
+                // the server's own write coming back. The window slides while
+                // that holds: a write that takes longer than the window must
+                // not leave the first files unguarded.
+                if let Some(guard) = map.get_mut(&key) {
+                    guard.expires_at = now + ECHO_GUARD_DURATION;
                 }
             }
             true

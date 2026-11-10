@@ -57,6 +57,7 @@ SyncClient.PendingReferences = {} :: { any }
 SyncClient.ObjectValues = {} :: { [Instance]: boolean }
 SyncClient.InstanceTroves = {} :: { [Instance]: any }
 SyncClient.CachedPaths = {} :: { [Instance]: string }
+SyncClient.ServerOwnedPaths = {} :: { [string]: number }
 SyncClient.LastSyncedSource = {} :: { [string]: string }
 SyncClient.Buffer = {} :: { [string]: any }
 -- Paths that already failed to materialize, so a replayed payload does not
@@ -245,6 +246,35 @@ end
 
 function SyncClient.markStudioOrigin(inst: Instance)
 	SyncClient.markStudioOriginPath(inst:GetFullName())
+end
+
+--[[
+	Records that the server owns an instance's lifecycle for the next
+	`ECHO_LOCK_SECONDS`. Studio-side listeners that fire as a consequence of the
+	server applying a change (DescendantAdded/Removing) consult this marker and
+	skip re-queuing the very change the server just made, breaking the echo loop.
+	The key is normalised through `pathKey` so a `GetFullName()` form and a
+	payload path form resolve to the same entry.
+]]
+function SyncClient.markServerOwnedPath(pathOrInst: any)
+	local pathStr = ""
+	if typeof(pathOrInst) == "Instance" then
+		pathStr = (pathOrInst :: Instance):GetFullName()
+	else
+		pathStr = tostring(pathOrInst)
+	end
+	SyncClient.ServerOwnedPaths[SyncClient.pathKey(pathStr)] = os.clock() + ECHO_LOCK_SECONDS
+end
+
+function SyncClient.isServerOwnedPath(pathStr: string): boolean
+	local now = os.clock()
+	for key, expiresAt in pairs(SyncClient.ServerOwnedPaths) do
+		if expiresAt <= now then
+			SyncClient.ServerOwnedPaths[key] = nil
+		end
+	end
+	local entry = SyncClient.ServerOwnedPaths[SyncClient.pathKey(pathStr or "")]
+	return entry ~= nil and entry > now
 end
 
 function SyncClient.shouldIgnoreIncomingPath(pathStr: string): boolean
@@ -503,6 +533,7 @@ function SyncClient.setupListeners()
 	SyncClient._listenersTrove:Clean()
 	table.clear(SyncClient.InstanceTroves)
 	table.clear(SyncClient.EchoLocks)
+	table.clear(SyncClient.ServerOwnedPaths)
 	table.clear(SyncClient.ExpectedProperties)
 	table.clear(SyncClient.ExpectedAttributes)
 	table.clear(SyncClient.ExpectedTags)
@@ -563,7 +594,11 @@ function SyncClient.bindContainer(container: Instance)
 			-- A move is seen from here as an addition as well. When the rename
 			-- for it is already queued the whole instance travels with that, and
 			-- writing it out again would describe the same instance twice.
-			if SyncClient.pendingRename(descendant) == nil then
+			-- An instance the server just created is owned by the server for the
+			-- echo window: its DescendantAdded is the echo of that creation, so
+			-- do not re-queue it as a Studio-originated addition.
+			if SyncClient.pendingRename(descendant) == nil
+				and not SyncClient.isServerOwnedPath(SyncClient.CachedPaths[descendant] or descendant:GetFullName()) then
 				SyncClient.queueInstanceChange(descendant, "ADD")
 			end
 		end
@@ -591,7 +626,13 @@ function SyncClient.bindContainer(container: Instance)
 			local wasInScope = cachedPath ~= nil and SyncClient.isPathInSyncScope(cachedPath)
 			if wasInScope then
 				SyncClient.clearReferencesToInstance(descendant, false)
-				SyncClient.queueInstanceRemove(descendant)
+				-- An instance the server just removed is owned by the server for
+				-- the echo window: the deferred removal is the echo of that
+				-- deletion, so do not send it back. The instance is already gone
+				-- by now, so the cached path is the only reliable key.
+				if not SyncClient.isServerOwnedPath(cachedPath) then
+					SyncClient.queueInstanceRemove(descendant)
+				end
 			end
 			SyncClient.unbindInstance(descendant)
 		end)
@@ -1354,6 +1395,14 @@ function SyncClient.handleIncomingPayload(payload: any)
 			local key = SyncClient.instanceKey(instance)
 			local recording = if not skipRecording then beginChangeHistoryRecording() else nil
 			SyncClient.beginIncomingApply(instance)
+			-- Mark before destruction: GetFullName() is not reliable afterwards.
+			-- The whole subtree is server-owned, so descendants are marked too,
+			-- otherwise their deferred DescendantRemoving echoes would slip
+			-- through.
+			SyncClient.markServerOwnedPath(instance)
+			for _, descendant in ipairs(instance:GetDescendants()) do
+				SyncClient.markServerOwnedPath(descendant)
+			end
 			local ok, err = pcall(function()
 				SyncClient.clearReferencesToInstance(instance, true)
 				SyncClient.unbindInstance(instance)
@@ -1395,6 +1444,12 @@ function SyncClient.handleIncomingPayload(payload: any)
 					if newName then instance.Name = newName end
 				end)
 				SyncClient.refreshCachedPaths(instance)
+				-- The move fires DescendantRemoving on the old parent and
+				-- DescendantAdded on the new one; both are echoes of this rename.
+				-- Mark the old path (still in pathStr) and the new path so the
+				-- listeners skip re-queuing them.
+				SyncClient.markServerOwnedPath(pathStr)
+				SyncClient.markServerOwnedPath(instance)
 			end)
 			SyncClient.endIncomingApply(instance, key)
 			if not skipRecording then
@@ -1470,6 +1525,7 @@ function SyncClient.stop()
 	SyncClient._listenersTrove:Clean()
 	table.clear(SyncClient.InstanceTroves)
 	table.clear(SyncClient.EchoLocks)
+	table.clear(SyncClient.ServerOwnedPaths)
 	table.clear(SyncClient.ExpectedProperties)
 	table.clear(SyncClient.ExpectedAttributes)
 	table.clear(SyncClient.ExpectedTags)
@@ -1622,12 +1678,18 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 				return nil
 			end
 			local wanted = if i == #parts then className else "Folder"
+			-- Mark before parenting so the DescendantAdded echo guard (which fires
+			-- synchronously inside createChild) sees this as server-owned.
+			local childPath = if current == game then part else current:GetFullName() .. "." .. part
+			SyncClient.markServerOwnedPath(childPath)
 			child = SyncClient.createChild(current, wanted, part, pathStr)
 			if not child then
 				-- The rest of this path would live under an instance that cannot
 				-- exist, so drop the whole payload instead of retrying it.
 				return nil
 			end
+			-- Mark again now that the instance exists, using its real path.
+			SyncClient.markServerOwnedPath(child)
 		end
 		current = child
 	end
@@ -1635,9 +1697,10 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 	return current
 end
 
-function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): { any }
+function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): ({ any }, { string })
 	local snapshot = {}
 	local scopes: { Instance } = {}
+	local missing: { string } = {}
 	local shouldSyncRoots = if syncRoots ~= nil then syncRoots else SyncClient.SyncRoots
 
 	if syncRules and #syncRules > 0 then
@@ -1661,6 +1724,12 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 				local scope = SyncClient.resolvePath(clean)
 				if scope then
 					table.insert(scopes, scope)
+				else
+					-- The target does not exist in Studio yet. A snapshot cannot
+					-- see what is not there, so the diff then reports every
+					-- instance of that rule as new. The caller says so: a first
+					-- push must not look like a broken reconciliation.
+					table.insert(missing, clean)
 				end
 			end
 		end
@@ -1756,7 +1825,7 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): {
 		end
 	end
 
-	return snapshot
+	return snapshot, missing
 end
 
 return SyncClient

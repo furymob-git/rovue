@@ -71,6 +71,31 @@ export function shouldShowSyncRoot(hasMetadata: boolean): boolean {
   return hasMetadata;
 }
 
+/**
+ * True when a sync root stands for the whole project: the project declares
+ * exactly one sync rule and that rule names nothing.
+ */
+export function isProjectOwnedRoot(ruleCount: number, ruleName: string | undefined): boolean {
+  return ruleCount === 1 && !ruleName;
+}
+
+/**
+ * The label of a sync root in the explorer. `projectName` is only passed when
+ * the root stands for the whole project.
+ */
+export function resolveRootLabel(input: {
+  ruleName?: string;
+  metadataName?: string;
+  projectName?: string;
+  folderName: string;
+}): string {
+  if (input.ruleName) return input.ruleName;
+  if (input.metadataName) return input.metadataName;
+  if (input.projectName) return input.projectName;
+  if (input.folderName) return input.folderName;
+  return 'Rovue';
+}
+
 /** Only Roblox script instances have an init.luau source file to open. */
 export function shouldOpenScript(className: string, hasInitScript: boolean): boolean {
   return hasInitScript && (className === 'Script' || className === 'LocalScript' || className === 'ModuleScript');

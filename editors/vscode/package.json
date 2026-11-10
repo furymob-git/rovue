@@ -24,7 +24,8 @@
   "files": [
     "dist/**",
     "resources/**",
-    "package.json"
+    "package.json",
+    "LICENSE"
   ],
   "contributes": {
     "configuration": {

@@ -454,7 +454,7 @@ impl RovueServer {
         let studio_hello: Arc<Mutex<Option<SyncPayload>>> = Arc::new(Mutex::new(None));
         let latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>> =
             Arc::new(Mutex::new(None));
-        let pending_disk_sync: Arc<Mutex<Option<Tx>>> = Arc::new(Mutex::new(None));
+        let pending_disk_sync: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
         let config_state = Arc::new(Mutex::new(self.config.clone()));
         let sync_engine = SyncEngine::new();
 
@@ -713,13 +713,22 @@ impl RovueServer {
                 )
                 .await
                 {
-                    if verbose {
+                    if verbose && !is_health_probe(&e) {
                         warn!("Connection error: {}", e);
                     }
                 }
             });
         }
     }
+}
+
+/// A client that opens a connection and closes it before the WebSocket
+/// handshake completes is a health probe, not a client that failed: the editor
+/// polls the port that way to know whether the server is up, every couple of
+/// seconds. Reporting it as an error fills the log with noise and buries the
+/// events that matter.
+fn is_health_probe(error: &RovueError) -> bool {
+    error.to_string().contains("Handshake not finished")
 }
 
 /// Reconcile (the Studio diff modal) is only meaningful when the project asks
@@ -761,7 +770,7 @@ async fn handle_connection(
     test_clients: Arc<ClientRegistry>,
     studio_hello: Arc<Mutex<Option<SyncPayload>>>,
     latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>>,
-    pending_disk_sync: Arc<Mutex<Option<Tx>>>,
+    pending_disk_sync: Arc<Mutex<Vec<Tx>>>,
     sync_engine: SyncEngine,
     config_state: Arc<Mutex<RovueConfig>>,
     watch_dir: PathBuf,
@@ -1169,7 +1178,21 @@ async fn handle_connection(
                     };
                     snapshot_assembly = None;
 
-                    if let Some(requester_tx) = pending_disk_sync.lock().await.take() {
+                    // Store the freshly completed snapshot so a later disk-overwrite
+                    // request can be served without asking Studio for another one.
+                    // Stored before the pending-queue check so a client that asks
+                    // right after the snapshot arrives sees it.
+                    *latest_studio_snapshot.lock().await = Some(complete_instances.clone());
+
+                    // A snapshot arrived: apply it to disk ONCE and answer EVERY
+                    // client that has been waiting for a disk overwrite. The queue
+                    // is shared across connections (the CLI asks, Studio answers),
+                    // so drain it all here rather than serving a single slot.
+                    let waiters = {
+                        let mut guard = pending_disk_sync.lock().await;
+                        std::mem::take(&mut *guard)
+                    };
+                    if !waiters.is_empty() {
                         println!(
                             "{} Applying Roblox Studio snapshot to disk ({} instances)...",
                             "[sync:disk]".cyan().bold(),
@@ -1182,7 +1205,9 @@ async fn handle_connection(
                             &sync_engine,
                         );
                         if let Ok(json_str) = serde_json::to_string(&ack) {
-                            reply(&requester_tx, Message::Text(json_str));
+                            for requester_tx in &waiters {
+                                reply(requester_tx, Message::Text(json_str.clone()));
+                            }
                         }
                         continue;
                     }
@@ -1298,7 +1323,17 @@ async fn handle_connection(
                         };
                         let instances = match instances {
                             Some(list) => Some(list),
-                            None => latest_studio_snapshot.lock().await.clone(),
+                            None => {
+                                // Use the stored snapshot only when it is present
+                                // and non-empty: an empty scope must never wipe
+                                // the project. Otherwise fall back to asking
+                                // Studio for a fresh snapshot.
+                                let stored = latest_studio_snapshot.lock().await.clone();
+                                match stored {
+                                    Some(list) if !list.is_empty() => Some(list),
+                                    _ => None,
+                                }
+                            }
                         };
 
                         if let Some(ref inst_list) = instances {
@@ -1313,7 +1348,7 @@ async fn handle_connection(
                             }
                         } else {
                             // Request fresh snapshot from Studio clients
-                            *pending_disk_sync.lock().await = Some(tx.clone());
+                            pending_disk_sync.lock().await.push(tx.clone());
                             let req = SyncPayload::new(
                                 SyncAction::RequestSnapshot,
                                 json!({
@@ -2123,6 +2158,17 @@ fn handle_incoming_payload(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn an_unfinished_handshake_is_a_health_probe_and_not_an_error() {
+        let probe = RovueError::Generic(
+            "WebSocket protocol error: Handshake not finished".to_string(),
+        );
+        assert!(is_health_probe(&probe));
+
+        let real = RovueError::Generic("WebSocket protocol error: Invalid message".to_string());
+        assert!(!is_health_probe(&real));
+    }
 
     #[test]
     fn initial_sync_orders_parents_before_children() {

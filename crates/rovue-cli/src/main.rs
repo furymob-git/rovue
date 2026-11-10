@@ -96,6 +96,9 @@ pub enum Commands {
         #[arg(short, long, help = "Directory to watch (default: src)")]
         watch_dir: Option<PathBuf>,
 
+        #[arg(long, value_name = "DIR", help = "Directory holding the project's rovue.yaml")]
+        project: Option<PathBuf>,
+
         #[arg(
             short,
             long,
@@ -593,6 +596,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             port,
             address,
             watch_dir,
+            project,
             mode,
             no_sourcemap,
             no_reconcile,
@@ -603,6 +607,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             commands::serve::execute(
                 p,
                 addr,
+                project,
                 watch_dir,
                 mode,
                 no_sourcemap,

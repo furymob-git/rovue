@@ -31,21 +31,43 @@ representation and a synchronization layer that can move changes in both directi
 
 ## <img src="assets/icons/rocket.svg" width="28" height="28" align="top" /> Quick start
 
-### 1. Build the CLI
+### 1. Build and install
+
+One script builds the CLI and then offers every install step with a y/n prompt:
+
+```bash
+bash scripts/install.sh    # Linux, macOS, WSL
+```
+
+```bat
+scripts\install.bat         # Windows
+```
+
+It compiles `target/release/rovue` and then asks, one step at a time, whether to:
+
+- install the CLI so `rovue` runs from any terminal;
+- build the Roblox Studio plugin, `build/rovue-roblox-plugin.rbxm`;
+- install the Roblox Studio plugin into the Studio plugins folder;
+- build the VS Code extension, `build/rovue-vscode-<version>.vsix`;
+- install that extension into VS Code.
+
+All artifacts the scripts produce are written to `build/`.
+
+The output of cargo, npm and vsce is captured, never printed inline: it is shown
+only when a step fails, so the terminal stays readable.
+
+The CLI is installed as `%USERPROFILE%\.cargo\bin\rovue.exe` on Windows and as
+`$HOME/.local/bin/rovue` on Linux and macOS. The script never edits your shell
+profile or your registry: when the destination is not already on `PATH`, it
+prints the exact line to add.
+
+Pass `--verbose` to also see the environment block and the live tool output.
+
+Building the CLI by hand works too:
 
 ```bash
 cargo build --release --package rovue-cli
 ```
-
-The executable is generated at `target/release/rovue` or `target/release/rovue.exe` on Windows.
-
-On Windows, install the release CLI into the current user's Cargo bin directory with the bundled script:
-
-```bat
-scripts\install-rovue.bat
-```
-
-The script installs it as `%USERPROFILE%\.cargo\bin\rovue.exe`.
 
 ### 2. Import the Studio plugin
 
@@ -57,7 +79,7 @@ rovue build --path plugin/src --output build/rovue-roblox-plugin.rbxm --target m
 
 The plugin connects to `ws://127.0.0.1:7683` by default and can be pointed anywhere: the **Rovue** panel has a server address field that accepts `host`, `host:port` or a full `ws://host:port` URL, plus auto-connect and verbose-log toggles. Those preferences are persisted per user with `plugin:SetSetting`.
 
-The toolbar adds **Rovue Sync** (start/stop the session), **Panel**, **Push** and **Pull**. The panel follows the Studio theme (it reads `settings().Studio.Theme`, so it matches light/dark and custom themes) and shows the connection state, the project advertised by the server, one-click sync actions and the activity log. The reconciliation window lists differences with a virtualized list, so projects with thousands of differing instances open instantly; diffs can be filtered by kind and searched by path.
+The toolbar has a single **Rovue** button whose icon follows the connection state: it opens a menu with the panel, the connect/disconnect action, **Push** and **Pull**. The direction of a transfer is relative to where the command runs: from the CLI and the editor, `push` sends the disk to Studio and `pull` brings Studio back to the disk; from the plugin, `push` sends Studio's content out to the disk and `pull` brings the disk's content into Studio. The panel follows the Studio theme (it reads `settings().Studio.Theme`, so it matches light/dark and custom themes) and shows the connection state, the project advertised by the server, one-click sync actions and the activity log. The reconciliation window lists differences with a virtualized list, so projects with thousands of differing instances open instantly; diffs can be filtered by kind and searched by path.
 
 Rovue and the plugin are silent by default; add `--verbose` to `rovue serve` (or `rovue test`) when you need diagnostic logs. This only controls Rovue/plugin diagnostics, not `print` calls made by your own Roblox scripts.
 

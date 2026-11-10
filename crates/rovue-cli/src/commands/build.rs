@@ -67,6 +67,26 @@ fn model_root_name(config: Option<&RovueConfig>, project_dir: &Path) -> Option<S
     Some(clean_project_name(None, project_dir))
 }
 
+/// Resolve the project config for a build, and the directory it lives in.
+///
+/// The source folder usually lives inside the project, so the project file is
+/// one directory above it: a build of `plugin/src` has to see `plugin/rovue.yaml`,
+/// or the model is named after the folder instead of after the project.
+fn resolve_config(path: &Path) -> (Option<RovueConfig>, PathBuf) {
+    if let Ok(cfg) = RovueConfig::load_from_dir(Path::new(".")) {
+        return (Some(cfg), PathBuf::from("."));
+    }
+    if let Ok(cfg) = RovueConfig::load_from_dir(path) {
+        return (Some(cfg), path.to_path_buf());
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(cfg) = RovueConfig::load_from_dir(parent) {
+            return (Some(cfg), parent.to_path_buf());
+        }
+    }
+    (None, PathBuf::from("."))
+}
+
 pub fn execute(
     output: Option<PathBuf>,
     path: PathBuf,
@@ -182,14 +202,7 @@ pub fn build_once(
         }
     }
 
-    let (config_opt, project_dir) = if let Ok(cfg) = RovueConfig::load_from_dir(Path::new(".")) {
-        (Some(cfg), PathBuf::from("."))
-    } else if let Ok(cfg) = RovueConfig::load_from_dir(&path) {
-        let p = path.clone();
-        (Some(cfg), p)
-    } else {
-        (None, PathBuf::from("."))
-    };
+    let (config_opt, project_dir) = resolve_config(&path);
 
     let mut inferred_kind: Option<&str> = None;
     let mut project_name: Option<String> = None;
@@ -363,5 +376,49 @@ mod tests {
         assert_eq!(clean_project_name(None, &game_dir), "awesome-game");
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn resolve_config_finds_config_in_parent_of_source_folder() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).expect("src dir");
+
+        let yaml = "name: Parent\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Rovue\n";
+        std::fs::write(temp.path().join("rovue.yaml"), yaml).expect("config written");
+
+        let (config_opt, dir) = resolve_config(&src);
+        assert!(config_opt.is_some(), "expected config from parent");
+        assert_eq!(dir, temp.path().to_path_buf(), "returned dir should be parent");
+        let _ = temp.close();
+    }
+
+    #[test]
+    fn resolve_config_prefers_config_in_source_folder_over_parent() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).expect("src dir");
+
+        let parent_yaml = "name: Parent\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Parent\n";
+        let src_yaml = "name: Child\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Child\n";
+        std::fs::write(temp.path().join("rovue.yaml"), parent_yaml).expect("parent config");
+        std::fs::write(src.join("rovue.yaml"), src_yaml).expect("src config");
+
+        let (config_opt, dir) = resolve_config(&src);
+        assert!(config_opt.is_some(), "expected config");
+        assert_eq!(dir, src, "returned dir should be source folder");
+        assert_eq!(config_opt.unwrap().name.as_deref(), Some("Child"));
+        let _ = temp.close();
+    }
+
+    #[test]
+    fn resolve_config_returns_none_when_no_config_anywhere() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).expect("src dir");
+
+        let (config_opt, _) = resolve_config(&src);
+        assert!(config_opt.is_none(), "expected no config");
+        let _ = temp.close();
     }
 }
