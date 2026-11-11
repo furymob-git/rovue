@@ -38,6 +38,8 @@ export interface RovueNode {
   parent?: RovueNode;
   readonly isRoot?: boolean;
   readonly isProjectRoot?: boolean;
+  /** A source root that is itself a Roblox instance (it has a meta.yaml). */
+  readonly isInstanceRoot?: boolean;
   readonly hidden?: boolean;
   readonly hasInitScript?: boolean;
   name: string;

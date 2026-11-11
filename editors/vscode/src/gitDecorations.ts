@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { GitDecorationMode, gitDecorationMatches } from './logic';
 
 export class RovueGitDecorationProvider implements vscode.FileDecorationProvider, vscode.Disposable {
   private readonly _onDidChangeFileDecorations = new vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined>();
@@ -13,7 +14,10 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
     this.initGitApi();
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('rovue.gitDecorations')) {
+        if (
+          e.affectsConfiguration('rovue.gitDecorations')
+          || e.affectsConfiguration('rovue.gitDecorationsMode')
+        ) {
           this._onDidChangeFileDecorations.fire(undefined);
         }
       })
@@ -76,10 +80,10 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
     if (!isEnabled || !this.gitApi || uri.scheme !== 'file') {
       return undefined;
     }
+    const mode = vscode.workspace.getConfiguration('rovue').get<GitDecorationMode>('gitDecorationsMode', 'tree');
+    const propagate = mode === 'tree';
 
     const targetFsPath = path.normalize(uri.fsPath).toLowerCase();
-    const targetDir = (path.extname(targetFsPath) ? path.dirname(targetFsPath) : targetFsPath).toLowerCase();
-    const targetDirPrefix = targetDir.endsWith(path.sep) ? targetDir : targetDir + path.sep;
 
     let hasConflict = false;
     let hasModified = false;
@@ -91,14 +95,7 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
     const matchesTarget = (changeUri: vscode.Uri | undefined): boolean => {
       if (!changeUri || changeUri.scheme !== 'file') return false;
       const changeFsPath = path.normalize(changeUri.fsPath).toLowerCase();
-      const changePrefix = changeFsPath.endsWith(path.sep) ? changeFsPath : changeFsPath + path.sep;
-      return (
-        changeFsPath === targetFsPath ||
-        changeFsPath === targetDir ||
-        changeFsPath.startsWith(targetDirPrefix) ||
-        targetFsPath.startsWith(changePrefix) ||
-        targetDir.startsWith(changePrefix)
-      );
+      return gitDecorationMatches(targetFsPath, changeFsPath, mode);
     };
 
     for (const repo of this.gitApi.repositories || []) {
@@ -162,7 +159,7 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
         badge: '!',
         color: new vscode.ThemeColor('gitDecoration.conflictingResourceForeground'),
         tooltip: 'Conflict (Git)',
-        propagate: true
+        propagate
       };
     }
 
@@ -171,7 +168,7 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
         badge: 'M',
         color: new vscode.ThemeColor('gitDecoration.modifiedResourceForeground'),
         tooltip: 'Modified (Git)',
-        propagate: true
+        propagate
       };
     }
 
@@ -180,7 +177,7 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
         badge: 'A',
         color: new vscode.ThemeColor('gitDecoration.addedResourceForeground'),
         tooltip: 'Added (Git)',
-        propagate: true
+        propagate
       };
     }
 
@@ -189,7 +186,7 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
         badge: 'U',
         color: new vscode.ThemeColor('gitDecoration.untrackedResourceForeground'),
         tooltip: 'Untracked (Git)',
-        propagate: true
+        propagate
       };
     }
 
@@ -198,7 +195,7 @@ export class RovueGitDecorationProvider implements vscode.FileDecorationProvider
         badge: 'D',
         color: new vscode.ThemeColor('gitDecoration.deletedResourceForeground'),
         tooltip: 'Deleted (Git)',
-        propagate: true
+        propagate
       };
     }
 

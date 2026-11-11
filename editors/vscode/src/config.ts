@@ -122,8 +122,9 @@ export class WorkspaceConfig {
     // so use a deliberately small parser that never turns the editor into a second config engine.
     if (!this.exists()) return { root: 'src' };
     const content = fs.readFileSync(this.configPath, 'utf8');
-    const sync = parseSyncRules(content);
     const root = parseRoot(content);
+    // A rule without `src` maps the project root itself (default `src`).
+    const sync = parseSyncRules(content, root);
     return {
       root,
       sync: sync.length ? sync : undefined,

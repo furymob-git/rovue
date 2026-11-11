@@ -80,11 +80,11 @@ export class RovueServerManager implements vscode.Disposable {
 
     if (this.isServing) {
       this.statusBarItem.text = '$(radio-tower) Rovue';
-      this.statusBarItem.tooltip = `Rovue server is active on port ${this.port}.\nClick for server & sync actions.`;
+      this.statusBarItem.tooltip = `Rovue server is active on port ${this.port}.\nClick for server actions.`;
       this.statusBarItem.backgroundColor = undefined;
     } else {
       this.statusBarItem.text = '$(circle-slash) Rovue';
-      this.statusBarItem.tooltip = `Rovue server is stopped (port ${this.port}).\nClick for server & sync actions.`;
+      this.statusBarItem.tooltip = `Rovue server is stopped (port ${this.port}).\nClick for server actions.`;
       this.statusBarItem.backgroundColor = undefined;
     }
   }
@@ -149,7 +149,7 @@ export class RovueServerManager implements vscode.Disposable {
     );
 
     const selected = await vscode.window.showQuickPick(items, {
-      title: `Rovue Server & Sync (Status: ${isOnline ? `Serving on port ${this.port}` : 'Stopped'})`,
+      title: `Rovue Server (Status: ${isOnline ? `Serving on port ${this.port}` : 'Stopped'})`,
       placeHolder: 'Select an action'
     });
 
@@ -296,10 +296,10 @@ export class RovueServerManager implements vscode.Disposable {
     if (!isOnline) {
       const answer = await vscode.window.showWarningMessage(
         `Rovue server is not running on port ${this.port}. Would you like to start it now to sync?`,
-        'Start Server & Sync',
+        'Start Server and Sync',
         'Cancel'
       );
-      if (answer === 'Start Server & Sync') {
+      if (answer === 'Start Server and Sync') {
         await this.startServer();
         const ready = await this.probePort(this.port);
         if (!ready) {
@@ -339,10 +339,10 @@ export class RovueServerManager implements vscode.Disposable {
     if (!isOnline) {
       const answer = await vscode.window.showWarningMessage(
         `Rovue server is not running on port ${this.port}. Would you like to start it now to pull?`,
-        'Start Server & Pull',
+        'Start Server and Pull',
         'Cancel'
       );
-      if (answer === 'Start Server & Pull') {
+      if (answer === 'Start Server and Pull') {
         await this.startServer();
         const ready = await this.probePort(this.port);
         if (!ready) {

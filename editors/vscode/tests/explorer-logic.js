@@ -61,6 +61,16 @@ assert.equal(logic.compareExplorerEntries(
 const simpleRules = logic.parseSyncRules(`sync:\n  - src: src/Shared\n    target: game.ReplicatedStorage\n`);
 assert.deepEqual(simpleRules, [{ src: 'src/Shared', target: 'game.ReplicatedStorage' }]);
 
+// `src` is optional: a rule without it maps the project root (default `src`).
+assert.deepEqual(
+  logic.parseSyncRules(`sync:\n  - name: Plugin\n    target: game.Workspace.Nodeal\n`, 'game'),
+  [{ name: 'Plugin', target: 'game.Workspace.Nodeal', src: 'game' }]
+);
+assert.deepEqual(
+  logic.parseSyncRules(`sync:\n  - target: game.Workspace.Nodeal\n`),
+  [{ target: 'game.Workspace.Nodeal', src: 'src' }]
+);
+
 const multiRoot = logic.parseSyncRules(`sync:\n  - name: Shared\n    src: src/Shared\n    target: game.ReplicatedStorage\n  - src: src/Server\n    target: game.ServerScriptService\n`);
 assert.equal(multiRoot.length, 2);
 assert.deepEqual(logic.resolveSyncRoots('/workspace', multiRoot), [
@@ -78,6 +88,20 @@ assert.equal(logic.isOpenableComponent('meta.yaml'), true);
 assert.equal(logic.isOpenableComponent('init.luau'), true);
 assert.equal(logic.isOpenableComponent('../secret.txt'), false);
 assert.equal(logic.isOpenableComponent('package.json'), false);
+
+// Git decorations: the default `tree` mode lights up ancestors like Git;
+// `instance` mode only marks the instance whose own file changed.
+const project = path.resolve('C:/project');
+const instanceMeta = path.join(project, 'Foo', 'meta.yaml');
+const instanceScript = path.join(project, 'Foo', 'init.luau');
+const childScript = path.join(project, 'Foo', 'Child', 'init.luau');
+assert.equal(logic.gitDecorationMatches(instanceMeta, instanceScript, 'instance'), true);
+assert.equal(logic.gitDecorationMatches(instanceMeta, instanceMeta, 'tree'), true);
+assert.equal(logic.gitDecorationMatches(instanceMeta, childScript, 'instance'), false);
+assert.equal(logic.gitDecorationMatches(instanceMeta, childScript, 'tree'), true);
+assert.equal(logic.gitDecorationMatches(project, childScript, 'tree'), true);
+assert.equal(logic.gitDecorationMatches(project, childScript, 'instance'), false);
+assert.equal(logic.gitDecorationMatches(path.join(project, 'Foo'), path.join(project, 'Foo', 'meta.yaml'), 'instance'), true);
 assert.equal(logic.componentFileForDrag(true), 'init.luau');
 assert.equal(logic.componentFileForDrag(false), 'meta.yaml');
 // Class picker data is supplied by `rovue --json classes`; the extension should

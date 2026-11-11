@@ -141,7 +141,7 @@ pub fn config_schema() -> Value {
             "treeRule": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["src", "target"],
+                "required": ["target"],
                 "properties": {
                     "name": {
                         "type": "string",
@@ -149,7 +149,7 @@ pub fn config_schema() -> Value {
                     },
                     "src": {
                         "type": "string",
-                        "description": "Disk directory (or file), relative to the project root."
+                        "description": "Disk directory, relative to the project root. Omit it to map the project root itself (default src)."
                     },
                     "target": {
                         "type": "string",
@@ -254,7 +254,11 @@ mod tests {
                 "missing key {key} in the schema"
             );
         }
-        assert_eq!(schema["definitions"]["treeRule"]["required"][0], "src");
+        assert_eq!(
+            schema["definitions"]["treeRule"]["required"],
+            serde_json::json!(["target"]),
+            "src is optional: omitting it maps the project root"
+        );
         assert_eq!(schema["definitions"]["ownership"]["enum"][0], "shared");
     }
 

@@ -51,9 +51,21 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
         }
       }
     } else {
-      // Multiple projects are grouped under one folder node each, like Git
-      // repositories in a workspace.
+      // Multiple projects usually get a folder node each, like Git repositories
+      // in a workspace. A project whose lone source root is an instance is
+      // shown as that instance directly: `NodealRuntime` is a ModuleScript,
+      // not a folder containing a technical `src` child.
       for (const config of configs) {
+        const roots = config.sourceRoots();
+        const projectRoot = path.resolve(config.root, config.read().root || 'src');
+        if (roots.length === 1 && path.resolve(roots[0]) === projectRoot) {
+          const instanceRoot = this.makeRoot(roots[0], config, true);
+          if (instanceRoot.isInstanceRoot) {
+            instanceRoot.name = config.name;
+            this.roots.push(instanceRoot);
+            continue;
+          }
+        }
         this.roots.push(this.makeProjectRoot(config));
       }
     }
@@ -235,8 +247,9 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
           ? 'rovue.group'
           : 'rovue.instance';
     const showClassNames = vscode.workspace.getConfiguration('rovue').get<boolean>('showClassNames', false);
-    item.description = !node.isRoot && showClassNames ? node.className : undefined;
-    item.iconPath = this.icons.getIcon(node.isRoot ? 'GeneratedFolder' : node.className, node.runContext);
+    const instanceRoot = node.isRoot === true && node.isInstanceRoot === true;
+    item.description = (!node.isRoot || instanceRoot) && showClassNames ? node.className : undefined;
+    item.iconPath = this.icons.getIcon(node.isRoot && !instanceRoot ? 'GeneratedFolder' : node.className, node.runContext);
     item.command = {
       command: 'rovue.selectNode',
       title: shouldOpenScript(node.className, node.hasInitScript === true) ? 'Open Script' : 'Select Instance',
@@ -247,16 +260,26 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
   public async getChildren(node?: RovueNode): Promise<RovueNode[]> {
     if (!node) {
-      const visibleRoots = this.roots.filter((root) => !root.hidden);
-      const hiddenRoots = this.roots.filter((root) => root.hidden);
-      const hiddenChildren = (await Promise.all(hiddenRoots.map((root) => this.loadChildren(root)))).flat();
-      return [...hiddenChildren, ...visibleRoots];
+      return this.promotedChildren(this.roots);
     }
     // Project group nodes own precomputed source roots, not a directory listing.
     if (node.isProjectRoot) {
-      return node.children || [];
+      return this.promotedChildren(node.children || []);
     }
     return this.loadChildren(node);
+  }
+
+  /**
+   * Technical source roots (the project's `src` folder, usually) are hidden:
+   * their children are displayed directly under the project node, the way a
+   * repository's files show under the repository in Git.
+   */
+  private async promotedChildren(children: readonly RovueNode[]): Promise<RovueNode[]> {
+    const visible = children.filter((child) => !child.hidden);
+    const hidden = children.filter((child) => child.hidden);
+    if (hidden.length === 0) return visible;
+    const hiddenChildren = (await Promise.all(hidden.map((child) => this.loadChildren(child)))).flat();
+    return [...hiddenChildren, ...visible];
   }
 
   public getParent(node: RovueNode): RovueNode | undefined {
@@ -673,6 +696,11 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   }
 
   private makeProjectRoot(config: WorkspaceConfig): RovueNode {
+    const roots = config.sourceRoots();
+    const configuredRoot = path.resolve(config.root, config.read().root || 'src');
+    // A lone source root that *is* the project root is a container, not an
+    // instance worth an extra level: its children belong under the project.
+    const hideRoot = roots.length === 1 && path.resolve(roots[0]) === configuredRoot;
     const project: RovueNode = {
       id: vscode.Uri.file(config.root).toString(),
       uri: vscode.Uri.file(config.root).toString(),
@@ -687,7 +715,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       children: [],
       parent: undefined
     };
-    project.children = config.sourceRoots().map((sourceRoot) => this.makeRoot(sourceRoot, config, false));
+    project.children = roots.map((sourceRoot) => this.makeRoot(sourceRoot, config, false, hideRoot));
     for (const child of project.children) child.parent = project;
     project.hasChildren = project.children.length > 0;
     return project;
@@ -701,7 +729,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     }
   }
 
-  private makeRoot(rootPath: string, config: WorkspaceConfig, topLevel = false): RovueNode {
+  private makeRoot(rootPath: string, config: WorkspaceConfig, topLevel = false, forceHidden = false): RovueNode {
     const rule = config.read().sync?.find((item) => path.resolve(config.root, item.src) === rootPath);
     const metadata = this.readMetadataSync(rootPath);
     const hasMetadata = fs.existsSync(path.join(rootPath, META_FILE));
@@ -713,12 +741,13 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       projectName: projectOwned ? config.name : undefined,
       folderName: path.basename(rootPath)
     });
-    const hidden = !shouldShowSyncRoot(hasMetadata);
+    const hidden = forceHidden || !shouldShowSyncRoot(hasMetadata);
     console.info(`[Rovue] Sync root: ${rootPath} (exists=${fs.existsSync(rootPath)}, metadata=${hasMetadata}, hidden=${hidden})`);
     return {
       id: vscode.Uri.file(rootPath).toString(),
       uri: vscode.Uri.file(rootPath).toString(),
       isRoot: true,
+      isInstanceRoot: hasMetadata,
       // A source folder that owns meta.yaml is itself a synced Roblox instance
       // and must be rendered. A plain workspace/source container stays hidden.
       hidden,
@@ -726,7 +755,7 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       className: metadata.className,
       runContext: metadata.runContext,
       hasInitScript: fs.existsSync(path.join(rootPath, SCRIPT_FILE)),
-      hasChildren: true,
+      hasChildren: this.childDirectoryNames(rootPath).length > 0,
       childrenLoaded: false,
       parent: undefined
     };

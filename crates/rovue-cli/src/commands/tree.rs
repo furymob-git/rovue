@@ -16,7 +16,7 @@ fn resolve_target_dir(path: Option<PathBuf>) -> PathBuf {
     }
     // 2. Check if "rovue.yaml" exists and has a configured sync source
     if let Ok(config) = rovue_core::config::RovueConfig::load_from_dir(Path::new(".")) {
-        if let Some(rule) = config.tree.as_deref().and_then(|s| s.first()) {
+        if let Some(rule) = config.effective_tree_rules().first() {
             if rule.src.exists() {
                 return rule.src.clone();
             }

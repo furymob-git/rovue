@@ -36,6 +36,19 @@
           "default": true,
           "description": "Show Git status badges and colors (Modified, Untracked, Added) in the Rovue Explorer."
         },
+        "rovue.gitDecorationsMode": {
+          "type": "string",
+          "enum": [
+            "tree",
+            "instance"
+          ],
+          "enumDescriptions": [
+            "Propagate a change to its ancestor folders, like Git does.",
+            "Only mark the instance whose own meta.yaml or init.luau changed."
+          ],
+          "default": "tree",
+          "description": "How Git changes are shown in the Rovue Explorer."
+        },
         "rovue.executablePath": {
           "type": "string",
           "default": "",
@@ -104,7 +117,7 @@
       },
       {
         "command": "rovue.showServerMenu",
-        "title": "Rovue: Server & Sync Menu"
+        "title": "Rovue: Server Menu"
       },
       {
         "command": "rovue.showServerLogs",
@@ -331,6 +344,80 @@
           "command": "rovue.exportModelXml",
           "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
           "group": "1_format@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "rovue.push",
+          "when": "false"
+        },
+        {
+          "command": "rovue.pull",
+          "when": "false"
+        },
+        {
+          "command": "rovue.createInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.cutInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.copyInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.pasteInto",
+          "when": "false"
+        },
+        {
+          "command": "rovue.duplicateInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.renameInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.moveInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.deleteInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.copyRelativePath",
+          "when": "false"
+        },
+        {
+          "command": "rovue.copyAbsolutePath",
+          "when": "false"
+        },
+        {
+          "command": "rovue.groupAsModel",
+          "when": "false"
+        },
+        {
+          "command": "rovue.groupAsFolder",
+          "when": "false"
+        },
+        {
+          "command": "rovue.ungroupInstance",
+          "when": "false"
+        },
+        {
+          "command": "rovue.exportModel",
+          "when": "false"
+        },
+        {
+          "command": "rovue.exportModelXml",
+          "when": "false"
+        },
+        {
+          "command": "rovue.selectNode",
+          "when": "false"
         }
       ]
     },

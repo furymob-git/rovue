@@ -279,7 +279,9 @@ pub fn normalize_roblox_path(value: &str) -> String {
 pub struct TreeRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(serialize_with = "serialize_path")]
+    /// Source directory. When omitted, the rule maps the project's `root`
+    /// (default `src`) itself.
+    #[serde(default, serialize_with = "serialize_path")]
     pub src: PathBuf,
     pub target: String,
 
@@ -682,7 +684,19 @@ impl RovueConfig {
     /// `tree:` or inherited from the pre-v1 per-service default.
     pub fn effective_tree_rules(&self) -> Vec<TreeRule> {
         match &self.tree {
-            Some(rules) => rules.clone(),
+            // `src` is optional: a rule that omits it maps the project root
+            // itself. Resolving it here keeps every consumer (policy matching,
+            // path mapping, diagnostics, workspace merge) on the same answer.
+            Some(rules) => rules
+                .iter()
+                .cloned()
+                .map(|mut rule| {
+                    if rule.src.as_os_str().is_empty() {
+                        rule.src = self.root.clone();
+                    }
+                    rule
+                })
+                .collect(),
             None => default_service_sync_rules(&self.root),
         }
     }
@@ -1820,6 +1834,53 @@ mod tests {
         let config = RovueConfig::load_from_dir(dir.path()).expect("a well-formed config loads");
         assert_eq!(config.name.as_deref(), Some("Known"));
         assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_tree_rule_without_src_maps_the_project_root() {
+        let config: RovueConfig =
+            serde_yaml::from_str("root: game\ntree:\n  - target: game.Workspace.Nodeal\n")
+                .expect("a tree rule may omit src");
+
+        assert_eq!(config.effective_tree_rules()[0].src, PathBuf::from("game"));
+        assert_eq!(config.policy_for_disk_path("game/UI").scope, Scope::Owned);
+        assert_eq!(
+            config.policy_for_disk_path("docs/README.md").scope,
+            Scope::Unowned,
+            "omitting src maps the root, not every file in the project"
+        );
+
+        let watch = Path::new("/project/game");
+        assert_eq!(
+            crate::sync::SyncEngine::try_map_path_to_roblox(&watch.join("UI"), watch, &config),
+            Some("game/Workspace/Nodeal/UI".to_string()),
+            "a custom root must not be duplicated in the mapped path"
+        );
+    }
+
+    #[test]
+    fn a_tree_rule_without_src_uses_the_default_root() {
+        let config: RovueConfig =
+            serde_yaml::from_str("tree:\n  - target: game.Workspace.Nodeal\n")
+                .expect("the default root is src");
+
+        assert_eq!(config.root, PathBuf::from("src"));
+        assert_eq!(config.effective_tree_rules()[0].src, PathBuf::from("src"));
+    }
+
+    #[test]
+    fn a_workspace_project_without_src_maps_its_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_project(
+            root,
+            "game",
+            "root: content\ntree:\n  - target: game.Workspace.Folder\n",
+        );
+
+        let workspace = load_workspace(root).expect("workspace loads");
+        let rule = &workspace.config.effective_tree_rules()[0];
+        assert_eq!(rule.src, PathBuf::from("game/content"));
     }
 
     #[test]

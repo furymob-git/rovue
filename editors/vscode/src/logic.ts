@@ -13,9 +13,16 @@ export interface DirectoryEntryData {
 }
 
 /** Parse the small sync portion the explorer needs without duplicating YAML semantics everywhere. */
-export function parseSyncRules(text: string): SyncRuleData[] {
+export function parseSyncRules(text: string, defaultSrc = 'src'): SyncRuleData[] {
   const rules: SyncRuleData[] = [];
   let current: Partial<SyncRuleData> | undefined;
+
+  const flush = (): void => {
+    if (current?.target) {
+      rules.push({ ...current, src: current.src || defaultSrc } as SyncRuleData);
+    }
+    current = undefined;
+  };
 
   for (const line of text.split(/\r?\n/)) {
     const item = line.match(/^\s*-\s+(name|src|target):\s*(.*?)\s*$/);
@@ -26,14 +33,14 @@ export function parseSyncRules(text: string): SyncRuleData[] {
     const key = match[1] as keyof SyncRuleData;
     const value = unquote(match[2]);
     if (item) {
-      if (current?.src && current.target) rules.push(current as SyncRuleData);
+      flush();
       current = { [key]: value } as Partial<SyncRuleData>;
     } else if (current) {
       current[key] = value;
     }
   }
 
-  if (current?.src && current.target) rules.push(current as SyncRuleData);
+  flush();
   return rules;
 }
 
@@ -69,6 +76,37 @@ export function resolveSyncRoots(workspaceRoot: string, rules: readonly SyncRule
 /** A sync source with metadata is an actual Roblox instance, not a technical container. */
 export function shouldShowSyncRoot(hasMetadata: boolean): boolean {
   return hasMetadata;
+}
+
+/**
+ * How Git status reaches the tree: only the instance whose own files changed,
+ * or every ancestor folder like the built-in Git explorer decorations.
+ */
+export type GitDecorationMode = 'instance' | 'tree';
+
+/**
+ * Decide whether a changed Git path affects a decorated tree item.
+ *
+ * `targetPath` is the item's resource URI (its `meta.yaml`, `init.luau`, or its
+ * directory when it has neither). In `tree` mode a change below the instance
+ * marks it, which is what makes parent folders light up like Git. In
+ * `instance` mode only the item whose own file changed is marked.
+ */
+export function gitDecorationMatches(
+  targetPath: string,
+  changedPath: string,
+  mode: GitDecorationMode
+): boolean {
+  const target = path.resolve(targetPath);
+  const changed = path.resolve(changedPath);
+  const targetDir = path.extname(target) ? path.dirname(target) : target;
+
+  if (mode === 'instance') {
+    return changed === target || path.dirname(changed) === targetDir;
+  }
+  return changed === target
+    || changed === targetDir
+    || changed.startsWith(`${targetDir}${path.sep}`);
 }
 
 /**

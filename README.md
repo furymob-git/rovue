@@ -185,6 +185,9 @@ sync:
 
 Supported sync modes are `bidirectional`, `toStudio`, `toDisk`, and `manual`.
 Rules are evaluated in order and can route source folders to Roblox dot paths.
+`src` may be omitted: the rule then maps the project `root` itself (default `src`).
+A source root may also be an instance itself: a `meta.yaml`/`init.luau` directly in `root`
+describes the rule target, which is how a single ModuleScript package is synced.
 
 `priority` controls conflict handling when Studio connects: `ask` (the default) opens the
 reconciliation widget, `disk` overwrites Studio with the filesystem, and `studio` overwrites

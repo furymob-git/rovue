@@ -233,19 +233,32 @@ impl SyncEngine {
 
         let rel_clean = rel_clean_str.trim_matches('/');
 
+        // `rule.src` is project-relative, while `rel_clean` is relative to the
+        // watch directory (normally `<project>/<root>`). Strip the project root
+        // first, so a custom `root: game` behaves like the default `src`
+        // instead of falling through to the unqualified `game/...` fallback.
+        let root_clean = config.root.display().to_string().replace('\\', "/");
+        let root_clean = root_clean.trim_matches('/');
+        let root_clean = if root_clean == "." { "" } else { root_clean };
+
         let sync_rules = config.effective_tree_rules();
         for rule in sync_rules {
             let target = rule.target.trim().replace('.', "/");
             let rule_src = rule.src.display().to_string().replace('\\', "/");
             let rule_src_clean = rule_src.trim_matches('/');
-            let rule_src_relative =
-                if rule_src_clean == "." || rule_src_clean.is_empty() || rule_src_clean == "src" {
-                    ""
-                } else {
-                    rule_src_clean
-                        .strip_prefix("src/")
-                        .unwrap_or(rule_src_clean)
-                };
+            let rule_src_relative = if rule_src_clean == "." || rule_src_clean.is_empty() {
+                ""
+            } else if !root_clean.is_empty() && rule_src_clean == root_clean {
+                ""
+            } else if !root_clean.is_empty()
+                && rule_src_clean.starts_with(&format!("{}/", root_clean))
+            {
+                rule_src_clean
+                    .strip_prefix(&format!("{}/", root_clean))
+                    .unwrap_or(rule_src_clean)
+            } else {
+                rule_src_clean
+            };
 
             if rule_src_relative.is_empty() {
                 if rel_clean.is_empty() {
