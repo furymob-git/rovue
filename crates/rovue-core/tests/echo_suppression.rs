@@ -107,6 +107,10 @@ async fn boot_server(config: RovueConfig) -> (u16, tokio::task::JoinHandle<()>) 
 #[tokio::test]
 async fn the_servers_own_disk_write_never_comes_back_to_studio() {
     let project = tempfile::tempdir().expect("temp dir");
+    // Defaults live once per machine: point the store at an empty directory so
+    // a developer's real capture cannot change what this test writes.
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", project.path().join("defaults-store"));
     // The server resolves its watch directory against the working directory.
     std::env::set_current_dir(project.path()).expect("enter the project");
     std::fs::write(project.path().join("rovue.yaml"), "name: Echo\n").expect("rovue.yaml");
@@ -119,7 +123,11 @@ async fn the_servers_own_disk_write_never_comes_back_to_studio() {
     std::fs::create_dir_all(&other_dir).expect("other dir");
     std::fs::create_dir_all(&ghost_dir).expect("ghost dir");
     let meta_path = thing_dir.join("meta.yaml");
-    std::fs::write(&meta_path, "ClassName: Part\nProperties:\n  Anchored: true\n").expect("meta.yaml");
+    std::fs::write(
+        &meta_path,
+        "ClassName: Part\nProperties:\n  Anchored: true\n",
+    )
+    .expect("meta.yaml");
     std::fs::write(
         other_dir.join("meta.yaml"),
         "ClassName: Folder\nProperties: {}\n",
@@ -127,8 +135,11 @@ async fn the_servers_own_disk_write_never_comes_back_to_studio() {
     .expect("other meta.yaml");
     // A disk instance Studio has never heard of. A push has to remove it from
     // the disk -- and must not report that removal back to Studio.
-    std::fs::write(ghost_dir.join("meta.yaml"), "ClassName: Part\nProperties: {}\n")
-        .expect("ghost meta.yaml");
+    std::fs::write(
+        ghost_dir.join("meta.yaml"),
+        "ClassName: Part\nProperties: {}\n",
+    )
+    .expect("ghost meta.yaml");
 
     let config = RovueConfig::default_project(Some("Echo"));
     let (port, handle) = boot_server(config).await;
@@ -143,30 +154,26 @@ async fn the_servers_own_disk_write_never_comes_back_to_studio() {
     let _ = drain(&mut socket, Duration::from_millis(300)).await;
 
     // The studio reports a tree that contradicts the disk...
-    send_studio(
-        &mut socket,
-        SyncAction::StudioSnapshot,
-        json!({
-            "instances": [{
-                "path": INSTANCE,
-                "ClassName": "Part",
-                "Properties": { "Anchored": false },
-                "Attributes": {},
-                "Tags": [],
-                "ScriptContent": null
-            }, {
-                "path": "ReplicatedStorage/Other",
-                "ClassName": "Folder",
-                "Properties": {},
-                "Attributes": {},
-                "Tags": [],
-                "ScriptContent": null
-            }],
-            "chunkIndex": 1,
-            "totalChunks": 1
-        }),
-    )
-    .await;
+    let snapshot = json!({
+        "instances": [{
+            "path": INSTANCE,
+            "ClassName": "Part",
+            "Properties": { "Anchored": false },
+            "Attributes": {},
+            "Tags": [],
+            "ScriptContent": null
+        }, {
+            "path": "ReplicatedStorage/Other",
+            "ClassName": "Folder",
+            "Properties": {},
+            "Attributes": {},
+            "Tags": [],
+            "ScriptContent": null
+        }],
+        "chunkIndex": 1,
+        "totalChunks": 1
+    });
+    send_studio(&mut socket, SyncAction::StudioSnapshot, snapshot.clone()).await;
 
     // ...and asks for the disk to be overwritten with it. That is what the
     // plugin's Push does: Studio wins, so the disk is rewritten.
@@ -176,6 +183,18 @@ async fn the_servers_own_disk_write_never_comes_back_to_studio() {
         json!({ "choice": "KEEP_STUDIO" }),
     )
     .await;
+
+    // The server never reuses a snapshot it received earlier for a pull: it
+    // asks Studio for the tree as it is now, because instances created since
+    // that snapshot would otherwise look deleted.
+    let frames = drain(&mut socket, Duration::from_millis(300)).await;
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.action == SyncAction::RequestSnapshot),
+        "a pull must ask Studio for a fresh snapshot, got: {frames:?}"
+    );
+    send_studio(&mut socket, SyncAction::StudioSnapshot, snapshot).await;
 
     // The disk now holds the studio's content.
     let written = wait_for_content(&meta_path, "Anchored: false").await;

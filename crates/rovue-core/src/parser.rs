@@ -2,24 +2,57 @@ use crate::dom::{RovueDom, RovueNode};
 use crate::yaml::MetaFile;
 use crate::Result;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 pub struct ProjectParser;
 
 impl ProjectParser {
     pub fn parse_directory(root_dir: &Path) -> Result<RovueDom> {
-        let mut dom = RovueDom::new();
+        Self::parse_sources(&[root_dir.to_path_buf()])
+    }
 
+    /// Parse several sync sources into one tree.
+    ///
+    /// A workspace has one disk root per project rule (`packages/plugin/src`,
+    /// `packages/runtime/src`, ...). Everything else below the workspace
+    /// directory — `.git`, docs, generated files — is not part of the project
+    /// and must not become a Roblox instance.
+    pub fn parse_sources(sources: &[PathBuf]) -> Result<RovueDom> {
+        let mut dom = RovueDom::new();
+        for source in sources {
+            Self::parse_source_into(&mut dom, source, false)?;
+        }
+        Ok(dom)
+    }
+
+    /// Parse a workspace's sync sources, keeping each source root itself.
+    ///
+    /// Unlike [`Self::parse_sources`], the root of a rule source is an
+    /// instance: its `meta.yaml` and `init.luau` describe the rule target,
+    /// while its children are the target's descendants. A project like
+    /// `packages/runtime/src` that only holds those two files still syncs.
+    pub fn parse_sync_sources(sources: &[PathBuf]) -> Result<RovueDom> {
+        let mut dom = RovueDom::new();
+        for source in sources {
+            Self::parse_source_into(&mut dom, source, true)?;
+        }
+        Ok(dom)
+    }
+
+    /// Insert the directories of `root_dir` into `dom`. `include_root` decides
+    /// whether the source itself is an instance (`tree:` rule root) or only a
+    /// container (`build`'s source directory).
+    fn parse_source_into(dom: &mut RovueDom, root_dir: &Path, include_root: bool) -> Result<()> {
         if !root_dir.exists() {
-            return Ok(dom);
+            return Ok(());
         }
 
         let mut node_paths = Vec::new();
 
         for entry in WalkDir::new(root_dir).into_iter().filter_map(|e| e.ok()) {
             let path = entry.path();
-            if path.is_dir() && path != root_dir {
+            if path.is_dir() && (path != root_dir || include_root) {
                 node_paths.push(path.to_path_buf());
             }
         }
@@ -61,7 +94,7 @@ impl ProjectParser {
             dom.insert_node(node);
         }
 
-        Ok(dom)
+        Ok(())
     }
 }
 
@@ -75,5 +108,41 @@ mod tests {
         let temp = tempdir().unwrap();
         let dom = ProjectParser::parse_directory(temp.path()).unwrap();
         assert_eq!(dom.nodes.len(), 0);
+    }
+
+    #[test]
+    fn parse_sync_sources_keeps_the_rule_root_as_an_instance() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("packages/runtime/src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("meta.yaml"), "ClassName: Folder\n").unwrap();
+        std::fs::write(source.join("init.luau"), "return 1\n").unwrap();
+
+        let dom = ProjectParser::parse_sync_sources(&[source.clone()]).unwrap();
+        let node = dom.get_node(&source).expect("the source root is a node");
+        assert_eq!(node.name, "src");
+        assert_eq!(node.script_content.as_deref(), Some("return 1\n"));
+    }
+
+    #[test]
+    fn parse_sources_only_walks_the_declared_sources() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("game/src/Parts")).unwrap();
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        std::fs::write(root.join("README.md"), "docs").unwrap();
+
+        let dom = ProjectParser::parse_sources(&[root.join("game/src")]).unwrap();
+        let names: Vec<String> = dom.nodes.values().map(|node| node.name.clone()).collect();
+
+        assert_eq!(names, vec!["Parts"], "only the source subtree is parsed");
+        assert!(
+            dom.nodes
+                .keys()
+                .all(|path| path.starts_with(root.join("game/src"))),
+            "no node outside the sync source: {:?}",
+            dom.nodes.keys().collect::<Vec<_>>()
+        );
     }
 }

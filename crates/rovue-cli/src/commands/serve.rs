@@ -1,6 +1,6 @@
 use anyhow::Result;
 use colored::Colorize;
-use rovue_core::config::{RovueConfig, SyncMode};
+use rovue_core::config::{load_workspace, RovueConfig, SyncMode, WorkspaceProject};
 use rovue_core::server::RovueServer;
 use serde_json::json;
 use std::path::PathBuf;
@@ -16,29 +16,73 @@ pub async fn execute(
     no_reconcile: bool,
     verbose: bool,
     json_mode: bool,
+    single: bool,
 ) -> Result<()> {
     let current_dir = std::env::current_dir()?;
+    let project_arg = project.is_some();
+    let mut project_dir = project
+        .as_ref()
+        .map(|project| current_dir.join(project))
+        .unwrap_or_else(|| current_dir.clone());
 
-    // Resolve the project directory and load its config (if any).
-    let (project_dir, config, config_found) = if let Some(project) = project.as_ref() {
-        let project_dir = current_dir.join(project);
-        let config = RovueConfig::load_from_dir(&project_dir).map_err(|_| {
-            anyhow::anyhow!(
-                "no rovue.yaml or rovue.json found in {}",
-                project_dir.display()
-            )
-        })?;
-        (project_dir, config, true)
+    // Several projects below one directory are served together: one watcher,
+    // one Studio connection, one merged rule set. An explicit `--watch-dir` or
+    // `--single` keeps the one-project behavior. A directory that only holds
+    // one project below it serves that project rather than the default one.
+    let workspace = if single || watch_dir.is_some() {
+        None
     } else {
-        match RovueConfig::load_from_dir(&current_dir) {
-            Ok(config) => (current_dir.clone(), config, true),
-            Err(_) => {
+        Some(load_workspace(&project_dir)?)
+    };
+    let merged_workspace = workspace.as_ref().filter(|workspace| workspace.is_merged());
+    let lone_project: Option<&WorkspaceProject> = match &workspace {
+        Some(workspace) if !workspace.is_merged() && workspace.primary_dir.is_none() => {
+            workspace.projects.first()
+        }
+        _ => None,
+    };
+    if let Some(lone) = lone_project {
+        project_dir = lone.dir.clone();
+    }
+
+    let (mut config, config_found, watch_dir, workspace_root) = if let Some(workspace) =
+        merged_workspace
+    {
+        (
+            workspace.config.clone(),
+            true,
+            workspace.root.clone(),
+            Some(workspace.root.clone()),
+        )
+    } else {
+        let loaded = match lone_project.map(|lone| lone.config.clone()) {
+            Some(config) => Some(config),
+            None => match RovueConfig::load_from_dir(&project_dir) {
+                Ok(config) => Some(config),
+                Err(_) if project_arg => {
+                    anyhow::bail!(
+                        "no rovue.yaml or rovue.json found in {}",
+                        project_dir.display()
+                    );
+                }
+                Err(_) => None,
+            },
+        };
+        match loaded {
+            Some(config) => {
+                let watch_dir = watch_dir.unwrap_or_else(|| project_dir.join(&config.root));
+                // A lone descendant project reloads from its own directory,
+                // not from the parent that holds no `rovue.yaml`.
+                let root = lone_project.map(|lone| lone.dir.clone());
+                (config, true, watch_dir, root)
+            }
+            None => {
                 if !json_mode {
                     eprintln!(
                         "{}",
                         format!(
                             "[serve] warning: no rovue.yaml or rovue.json found in {}",
-                            current_dir.display()
+                            project_dir.display()
                         )
                         .yellow()
                         .bold()
@@ -54,29 +98,29 @@ pub async fn execute(
                             .yellow()
                     );
                 }
-                (
-                    current_dir.clone(),
-                    RovueConfig::default_project(None),
-                    false,
-                )
+                let config = RovueConfig::default_project(None);
+                let watch_dir = watch_dir.unwrap_or_else(|| project_dir.join(&config.root));
+                (config, false, watch_dir, None)
             }
         }
     };
-
-    let mut config = config;
 
     if let Some(mode) = mode_override {
         config.mode = mode;
     }
 
-    // An explicit `--watch-dir` wins; otherwise follow the project's `root`
-    // (resolved against the project directory) so custom layouts sync the right
-    // directory.
-    let watch_dir = watch_dir.unwrap_or_else(|| project_dir.join(&config.root));
-
     let active_mode = config.mode;
 
     if json_mode {
+        let projects: Vec<String> = merged_workspace
+            .map(|workspace| {
+                workspace
+                    .summaries()
+                    .into_iter()
+                    .map(|(dir, _)| if dir.is_empty() { ".".to_string() } else { dir })
+                    .collect()
+            })
+            .unwrap_or_default();
         println!(
             "{}",
             json!({
@@ -85,7 +129,8 @@ pub async fn execute(
                 "port": port,
                 "syncMode": active_mode.to_string(),
                 "watchDir": watch_dir.display().to_string(),
-                "configFound": config_found
+                "configFound": config_found,
+                "projects": projects
             })
         );
     } else {
@@ -97,9 +142,33 @@ pub async fn execute(
             active_mode.to_string().yellow().bold(),
             watch_dir.display()
         );
+        if let Some(workspace) = merged_workspace {
+            println!(
+                "{} Workspace: {} projects merged",
+                "[serve]".cyan().bold(),
+                workspace.projects.len().to_string().bold()
+            );
+            for (dir, project_config) in workspace.summaries() {
+                let label = if dir.is_empty() { ".".to_string() } else { dir };
+                let rules = project_config.effective_tree_rules();
+                if rules.is_empty() {
+                    println!("{}   {} (no rules)", "[serve]".cyan(), label.bold());
+                    continue;
+                }
+                for rule in rules {
+                    println!(
+                        "{}   {}: {} -> {}",
+                        "[serve]".cyan(),
+                        label.bold(),
+                        rule.src.display(),
+                        rule.target
+                    );
+                }
+            }
+        }
     }
 
-    let server = RovueServer::new(
+    let mut server = RovueServer::new(
         config,
         &address,
         port,
@@ -109,6 +178,30 @@ pub async fn execute(
         verbose,
         !no_reconcile,
     );
+    if let Some(root) = workspace_root {
+        server = server.with_workspace_root(root);
+    }
+    if let Some(workspace) = merged_workspace {
+        // Only these directories are project content. Everything else below
+        // the workspace root (`.git`, docs, generated files) is out of scope.
+        let sources: Vec<PathBuf> = workspace
+            .config
+            .effective_tree_rules()
+            .iter()
+            .map(|rule| workspace.root.join(&rule.src))
+            .collect();
+        let config_dirs: Vec<PathBuf> = workspace
+            .projects
+            .iter()
+            .map(|project| project.dir.clone())
+            .collect();
+        server = server
+            .with_sync_sources(sources)
+            .with_config_dirs(config_dirs);
+    } else if let Some(lone) = lone_project {
+        // Watch the lone project's own `rovue.yaml` for live reloads.
+        server = server.with_config_dirs(vec![lone.dir.clone()]);
+    }
 
     server.run().await?;
     Ok(())

@@ -96,7 +96,11 @@ pub enum Commands {
         #[arg(short, long, help = "Directory to watch (default: src)")]
         watch_dir: Option<PathBuf>,
 
-        #[arg(long, value_name = "DIR", help = "Directory holding the project's rovue.yaml")]
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Directory holding the project's rovue.yaml"
+        )]
         project: Option<PathBuf>,
 
         #[arg(
@@ -117,6 +121,12 @@ pub enum Commands {
 
         #[arg(short, long, help = "Enable verbose debug logs")]
         verbose: bool,
+
+        #[arg(
+            long,
+            help = "Serve only this project; ignore rovue.yaml files in subdirectories"
+        )]
+        single: bool,
     },
 
     #[command(about = "Build place file (.rbxl) or model file (.rbxm)")]
@@ -512,7 +522,7 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "FILE",
-            help = "Install a captured defaults.json into this project"
+            help = "Store a captured defaults.json for this machine (all projects)"
         )]
         import: Option<PathBuf>,
     },
@@ -601,6 +611,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             no_sourcemap,
             no_reconcile,
             verbose,
+            single,
         } => {
             let p = port.unwrap_or(7683);
             let addr = address.unwrap_or_else(|| "127.0.0.1".to_string());
@@ -614,6 +625,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 no_reconcile,
                 verbose,
                 json,
+                single,
             )
             .await?;
         }

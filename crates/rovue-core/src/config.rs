@@ -1020,9 +1020,333 @@ impl RovueConfig {
     }
 }
 
+/// Directories a workspace search never descends into: generated output and
+/// version-control metadata never hold a project worth serving.
+const WORKSPACE_SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    "build",
+    "Library",
+];
+
+/// One project found under a workspace root.
+#[derive(Debug, Clone)]
+pub struct WorkspaceProject {
+    pub dir: PathBuf,
+    pub config: RovueConfig,
+}
+
+/// Several projects served by one server.
+///
+/// `config` is the merged view: every project's `tree` sources have been
+/// rewritten relative to `root`, so one watcher and one Studio connection cover
+/// them all. `primary_dir` is the project whose global settings (mode, priority,
+/// port) won, when the root itself holds a `rovue.yaml`.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub root: PathBuf,
+    pub config: RovueConfig,
+    pub projects: Vec<WorkspaceProject>,
+    pub primary_dir: Option<PathBuf>,
+}
+
+impl Workspace {
+    /// True when more than one project was found and their rules were merged.
+    pub fn is_merged(&self) -> bool {
+        self.projects.len() > 1
+    }
+
+    /// `(project directory relative to the workspace root, project config)` in
+    /// discovery order, for the serve summary.
+    pub fn summaries(&self) -> Vec<(String, RovueConfig)> {
+        self.projects
+            .iter()
+            .map(|project| {
+                let relative = project.dir.strip_prefix(&self.root).unwrap_or(&project.dir);
+                let label = normalize_config_path(&relative.display().to_string());
+                (label, project.config.clone())
+            })
+            .collect()
+    }
+}
+
+/// Every directory at or below `root` that holds a `rovue.yaml` (or
+/// `rovue.json`), nearest first.
+///
+/// Generated directories (`target`, `build`, `node_modules`, `Library`) and
+/// hidden directories are not searched: they are outputs, not projects.
+pub fn discover_projects(root: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 || !entry.file_type().is_dir() {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy();
+            !name.starts_with('.') && !WORKSPACE_SKIP_DIRS.contains(&name.as_ref())
+        })
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_dir())
+        .map(walkdir::DirEntry::into_path)
+        .filter(|dir| dir.join("rovue.yaml").is_file() || dir.join("rovue.json").is_file())
+        .collect();
+
+    found.sort();
+    found
+}
+
+/// Load every project under `root` and merge their rules into one config.
+///
+/// The root's own `rovue.yaml`, when present, provides the global settings;
+/// otherwise the defaults are used and only the discovered projects contribute
+/// rules. Nested projects keep their direction as a per-rule override, so a
+/// project declared `mode: toStudio` stays one-way inside a bidirectional
+/// workspace.
+pub fn load_workspace(root: &Path) -> Result<Workspace> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let dirs = discover_projects(&root);
+
+    let mut projects = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let config = RovueConfig::load_from_dir(&dir).map_err(|error| {
+            RovueError::Generic(format!("{}: {error}", dir.join("rovue.yaml").display()))
+        })?;
+        projects.push(WorkspaceProject { dir, config });
+    }
+
+    let primary_dir = projects
+        .iter()
+        .find(|project| project.dir == root)
+        .map(|project| project.dir.clone());
+    let primary = primary_dir
+        .as_ref()
+        .and_then(|dir| projects.iter().find(|project| &project.dir == dir))
+        .map(|project| &project.config);
+
+    let config = merge_projects(&root, &projects, primary)?;
+    Ok(Workspace {
+        root,
+        config,
+        projects,
+        primary_dir,
+    })
+}
+
+/// The merged config only, for reloading after a `rovue.yaml` edit.
+///
+/// Deleting the last project is refused: the server keeps its previous rules
+/// instead of quietly syncing nothing.
+pub fn load_workspace_config(root: &Path) -> Result<RovueConfig> {
+    let workspace = load_workspace(root)?;
+    if workspace.projects.is_empty() {
+        return Err(RovueError::Generic(format!(
+            "no rovue.yaml left under {}; keeping the previous configuration",
+            root.display()
+        )));
+    }
+    Ok(workspace.config)
+}
+
+fn merge_projects(
+    root: &Path,
+    projects: &[WorkspaceProject],
+    primary: Option<&RovueConfig>,
+) -> Result<RovueConfig> {
+    let mut merged = primary.cloned().unwrap_or_else(|| {
+        let name = root.file_name().and_then(|name| name.to_str());
+        RovueConfig::default_project(name)
+    });
+    merged.root = PathBuf::from(".");
+    merged.tree = Some(Vec::new());
+    merged.rules = Vec::new();
+    merged.watch.ignore = Vec::new();
+
+    // An implicit tree maps every service from `root`; two of those cannot
+    // coexist, and merging one with explicit rules silently produced an
+    // ambiguous mapping instead of an error.
+    if projects.len() > 1 {
+        if let Some(project) = projects
+            .iter()
+            .find(|project| project.config.tree.is_none())
+        {
+            return Err(RovueError::Generic(format!(
+                "{} declares no `tree:` rules. When several rovue.yaml files are served together, \
+                 every project needs explicit tree rules so Rovue knows which disk folder maps to \
+                 which Roblox subtree.",
+                project.dir.join("rovue.yaml").display()
+            )));
+        }
+    }
+
+    // target -> (source, project) already claimed, used to refuse two projects
+    // writing the same or a nested Roblox subtree from different folders.
+    let mut claimed: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut merged_rules: Vec<TreeRule> = Vec::new();
+    let mut path_rules: Vec<PathRule> = Vec::new();
+    let mut ignores: Vec<String> = Vec::new();
+    let mut debounce = merged.watch.debounce;
+
+    for project in projects {
+        let relative_dir = project
+            .dir
+            .strip_prefix(root)
+            .map(|dir| normalize_config_path(&dir.display().to_string()))
+            .unwrap_or_default();
+
+        for mut rule in project.config.effective_tree_rules() {
+            let source = normalize_lexically(&if rule.src.is_absolute() {
+                rule.src.clone()
+            } else {
+                project.dir.join(&rule.src)
+            });
+            let source = source.strip_prefix(root).map_err(|_| {
+                RovueError::Generic(format!(
+                    "{}: tree source '{}' is outside the served root {}.",
+                    project.dir.join("rovue.yaml").display(),
+                    rule.src.display(),
+                    root.display()
+                ))
+            })?;
+            let source = normalize_config_path(&source.display().to_string());
+            let source = if source.is_empty() {
+                PathBuf::from(".")
+            } else {
+                PathBuf::from(source)
+            };
+            rule.src = source.clone();
+
+            // A nested project's global direction applies to its own subtree;
+            // an explicit per-rule mode keeps precedence.
+            if rule.mode.is_none() && project.config.mode != merged.mode {
+                rule.mode = Some(project.config.mode);
+            }
+
+            let target = normalize_roblox_path(&rule.target).to_lowercase();
+            let conflict = claimed
+                .iter()
+                .find(|(claimed_target, _, _)| targets_overlap(&target, claimed_target));
+            if let Some((claimed_target, claimed_source, claimed_dir)) = conflict {
+                if claimed_target == &target && claimed_source == &source {
+                    // The same mapping declared twice is harmless.
+                    continue;
+                }
+                return Err(RovueError::Generic(format!(
+                    "{}: tree target '{}' (from '{}') overlaps '{}' already mapped from '{}' by {}. \
+                     Each project served together needs its own Roblox subtree.",
+                    project.dir.join("rovue.yaml").display(),
+                    rule.target,
+                    rule.src.display(),
+                    claimed_target,
+                    claimed_source.display(),
+                    claimed_dir.join("rovue.yaml").display()
+                )));
+            }
+
+            claimed.push((target, source, project.dir.clone()));
+            merged_rules.push(rule);
+        }
+
+        for rule in &project.config.rules {
+            let mut rule = rule.clone();
+            rule.pattern = prefix_glob(&relative_dir, &rule.pattern);
+            path_rules.push(rule);
+        }
+        for pattern in &project.config.watch.ignore {
+            ignores.push(prefix_glob(&relative_dir, pattern));
+        }
+        debounce = Millis(debounce.0.max(project.config.watch.debounce.0));
+    }
+
+    // Studio paths are matched in order, so the most specific subtree has to
+    // come first: `Workspace/Tests` must win over `Workspace`.
+    merged_rules.sort_by_key(|rule| {
+        std::cmp::Reverse(
+            normalize_roblox_path(&rule.target)
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .count(),
+        )
+    });
+
+    merged.tree = Some(merged_rules);
+    merged.rules = path_rules;
+    merged.watch.ignore = ignores;
+    merged.watch.debounce = debounce;
+    Ok(merged)
+}
+
+/// Lexical `.`/`..` normalization: the source may not exist yet, so
+/// `canonicalize` cannot be used.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut components: Vec<std::path::Component> = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(components.last(), Some(std::path::Component::Normal(_))) {
+                    components.pop();
+                }
+            }
+            other => components.push(other),
+        }
+    }
+    let mut normalized = PathBuf::new();
+    for component in components {
+        normalized.push(component.as_os_str());
+    }
+    normalized
+}
+
+/// A workspace prefix for a project-relative glob (`src/**` -> `app/src/**`).
+fn prefix_glob(relative_dir: &str, pattern: &str) -> String {
+    if relative_dir.is_empty() {
+        return pattern.to_string();
+    }
+    let (negated, body) = match pattern.strip_prefix('!') {
+        Some(body) => (true, body),
+        None => (false, pattern),
+    };
+    let body = body.trim_start_matches("./").trim_matches('/');
+    let combined = if body.is_empty() {
+        relative_dir.to_string()
+    } else {
+        format!("{relative_dir}/{body}")
+    };
+    if negated {
+        format!("!{combined}")
+    } else {
+        combined
+    }
+}
+
+/// Two Roblox targets conflict when one is the other or contains it: both
+/// projects would write the same instances from different folders.
+fn targets_overlap(left: &str, right: &str) -> bool {
+    left.is_empty()
+        || right.is_empty()
+        || left == right
+        || left
+            .strip_prefix(right)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || right
+            .strip_prefix(left)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn write_project(root: &Path, dir: &str, yaml: &str) {
+        let project = root.join(dir);
+        fs::create_dir_all(project.join("src")).expect("create project");
+        fs::write(project.join("rovue.yaml"), yaml).expect("write config");
+    }
 
     fn config_with(tree: Vec<TreeRule>) -> RovueConfig {
         RovueConfig {
@@ -1040,6 +1364,152 @@ mod tests {
             ownership: None,
             ignore: IgnoreSpec::default(),
         }
+    }
+
+    #[test]
+    fn workspace_merges_descendant_projects_relative_to_its_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_project(
+            root,
+            "game",
+            "tree:\n  - src: src\n    target: game.Workspace.Folder\n",
+        );
+        write_project(
+            root,
+            "tests",
+            "mode: toStudio\ntree:\n  - src: src\n    target: game.Workspace.Tests\n",
+        );
+
+        let workspace = load_workspace(root).expect("workspace loads");
+        assert!(workspace.is_merged());
+
+        let rules = workspace.config.effective_tree_rules();
+        assert_eq!(rules.len(), 2, "one rule per project: {rules:?}");
+        assert!(rules.iter().any(|rule| {
+            rule.src == PathBuf::from("game/src") && rule.target == "game.Workspace.Folder"
+        }));
+        let tests = rules
+            .iter()
+            .find(|rule| rule.target == "game.Workspace.Tests")
+            .expect("tests rule");
+        assert_eq!(tests.src, PathBuf::from("tests/src"));
+        assert_eq!(
+            tests.mode,
+            Some(SyncMode::ToStudio),
+            "a nested project keeps its direction"
+        );
+    }
+
+    #[test]
+    fn merged_sources_map_to_their_own_roblox_targets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_project(
+            root,
+            "game",
+            "tree:\n  - src: src\n    target: game.Workspace.Folder\n",
+        );
+        write_project(
+            root,
+            "tests",
+            "mode: toStudio\ntree:\n  - src: src\n    target: game.Workspace.Tests\n",
+        );
+
+        let workspace = load_workspace(root).expect("workspace loads");
+        let map = |relative: &str| {
+            crate::sync::SyncEngine::try_map_path_to_roblox(
+                &root.join(relative),
+                root,
+                &workspace.config,
+            )
+        };
+
+        assert_eq!(
+            map("game/src/Parts"),
+            Some("game/Workspace/Folder/Parts".to_string()),
+            "the game project maps below its own target"
+        );
+        assert_eq!(
+            map("tests/src/Specs"),
+            Some("game/Workspace/Tests/Specs".to_string()),
+            "the tests project does not land under the game target"
+        );
+    }
+
+    #[test]
+    fn workspace_orders_specific_targets_before_their_parents() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_project(
+            root,
+            "a",
+            "tree:\n  - src: src\n    target: game.Workspace.Tests\n",
+        );
+        write_project(
+            root,
+            "b",
+            "tree:\n  - src: src\n    target: game.Workspace.Folder.Deep\n",
+        );
+
+        let workspace = load_workspace(root).expect("workspace loads");
+        let first = &workspace.config.effective_tree_rules()[0];
+        assert_eq!(
+            first.target, "game.Workspace.Folder.Deep",
+            "the deepest target must be matched first"
+        );
+    }
+
+    #[test]
+    fn workspace_refuses_overlapping_or_implicit_rules() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_project(
+            root,
+            "game",
+            "tree:\n  - src: src\n    target: game.Workspace.Folder\n",
+        );
+        write_project(
+            root,
+            "other",
+            "tree:\n  - src: src\n    target: game.Workspace\n",
+        );
+        let error = load_workspace(root).expect_err("overlap is refused");
+        assert!(
+            error.to_string().contains("overlaps"),
+            "unexpected error: {error}"
+        );
+
+        write_project(root, "other", "root: src\n");
+        let error = load_workspace(root).expect_err("implicit tree is refused");
+        assert!(
+            error.to_string().contains("declares no `tree:`"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn workspace_skips_generated_directories_and_prefixes_path_rules() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_project(
+            root,
+            "game",
+            "tree:\n  - src: src\n    target: game.Workspace.Folder\nrules:\n  - match: src/vendor/**\n    mode: toDisk\n",
+        );
+        write_project(
+            root,
+            "target/generated",
+            "tree:\n  - src: src\n    target: game.Workspace.Generated\n",
+        );
+
+        let workspace = load_workspace(root).expect("workspace loads");
+        assert_eq!(workspace.projects.len(), 1, "target/ is not searched");
+        assert_eq!(
+            workspace.config.rules[0].pattern, "game/src/vendor/**",
+            "path rules follow the project prefix"
+        );
+        assert_eq!(workspace.config.rules[0].mode, Some(SyncMode::ToDisk));
     }
 
     #[test]

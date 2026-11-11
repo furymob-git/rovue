@@ -363,20 +363,55 @@ end
 
 Serializer.ReflectionProperties = {} :: { [string]: { string } }
 
+--[[
+	The property names to read for an instance.
+
+	Normally the server's handshake map carries an entry per class with the
+	class's own properties plus everything it inherits. A map that has no entry
+	for the class (an older server, or a handshake that has not arrived yet) used
+	to yield an empty property list, which made the class look like it had no
+	properties at all — `Part` captured nothing this way. Falling back to every
+	mapped ancestor (`inst:IsA`) still reads the inherited half instead of
+	silently returning nothing.
+]]
+local function propertiesFor(inst: Instance): { string }
+	local map = Serializer.ReflectionProperties
+	if not map then
+		return {}
+	end
+
+	local propList = map[inst.ClassName]
+	if propList then
+		return propList
+	end
+
+	local seen = {}
+	local union = {}
+	for className, properties in pairs(map) do
+		if inst:IsA(className) then
+			for _, property in ipairs(properties) do
+				if not seen[property] then
+					seen[property] = true
+					table.insert(union, property)
+				end
+			end
+		end
+	end
+	return union
+end
+
 -- Extract all serializable properties from a Roblox Instance dynamically
 -- driven by the reflection database sent by the Rovue server.
 function Serializer.serializeAllProperties(inst: Instance): { [string]: any }
 	local result = {}
-	local propList = Serializer.ReflectionProperties and Serializer.ReflectionProperties[inst.ClassName]
-	if not propList then
-		return result
-	end
 
-	for _, prop in ipairs(propList) do
+	for _, prop in ipairs(propertiesFor(inst)) do
 		local canonicalName, val = PropertyRegistry.readCanonical(inst, prop)
 		if canonicalName and val ~= nil then
-			local serialized = Serializer.serializeValue(val)
-			if serialized ~= nil then
+			-- One unreadable value must not cost the whole class: a capture
+			-- drops a property it cannot serialize, never the instance.
+			local ok, serialized = pcall(Serializer.serializeValue, val)
+			if ok and serialized ~= nil then
 				result[canonicalName] = serialized
 			end
 		end

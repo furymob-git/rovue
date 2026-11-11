@@ -20,7 +20,7 @@ pub fn execute(import: Option<PathBuf>, json_mode: bool) -> Result<()> {
     classes.dedup();
 
     let registry = defaults::active();
-    let report = match registry {
+    let mut report = match registry {
         Some(registry) => defaults::coverage(registry, &classes),
         None => json!({
             "studioVersion": serde_json::Value::Null,
@@ -31,6 +31,9 @@ pub fn execute(import: Option<PathBuf>, json_mode: bool) -> Result<()> {
             "capturedClasses": 0,
         }),
     };
+    report["path"] = defaults::active_path()
+        .map(|path| json!(path.display().to_string()))
+        .unwrap_or(serde_json::Value::Null);
 
     if json_mode {
         println!("{}", json!({ "defaults": report }));
@@ -46,8 +49,10 @@ pub fn execute(import: Option<PathBuf>, json_mode: bool) -> Result<()> {
         println!(
             "  Roblox publishes no property default, so a real engine is the only source. \
              Rovue asks for one automatically: start `rovue serve`, open the Rovue plugin in \
-             Studio once, and the capture is written to {} beside rovue.yaml.",
-            defaults::FILE_NAME
+             Studio once, and the capture is stored once for the whole machine in {}.",
+            defaults::store_dir()
+                .map(|directory| directory.display().to_string())
+                .unwrap_or_else(|| "$ROVUE_DEFAULTS_DIR".to_string())
         );
         println!(
             "  From then on every run - including runs with Studio closed - uses real defaults \
@@ -68,6 +73,10 @@ pub fn execute(import: Option<PathBuf>, json_mode: bool) -> Result<()> {
     println!(
         "  Engine: {}",
         report["studioVersion"].as_str().unwrap_or("unknown")
+    );
+    println!(
+        "  Location: {}",
+        report["path"].as_str().unwrap_or("unknown")
     );
     println!("  Properties: {}", report["properties"].to_string().bold());
     let captured = report["capturedClasses"].as_u64().unwrap_or(0);
@@ -98,11 +107,14 @@ fn install(source: &Path, json_mode: bool) -> Result<()> {
         ));
     }
 
-    let start = std::env::current_dir()?;
-    // Install where the project lives, not where the shell happens to be: a
-    // capture dropped in a nested directory would exist and change nothing.
-    let target_dir = defaults::find_project_root(&start).unwrap_or(start);
-    let target = defaults::project_capture_path(&target_dir);
+    // Install into the machine store: the same engine answers the same way for
+    // every project, so a capture is not a project artifact. One file, replaced
+    // by the newest capture.
+    let Some(target) = defaults::capture_path() else {
+        return Err(anyhow!(
+            "no cache directory is available to store the capture; set ROVUE_DEFAULTS to a file path"
+        ));
+    };
     registry.save(&target)?;
 
     if json_mode {

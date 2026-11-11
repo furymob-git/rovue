@@ -123,10 +123,9 @@ fn a_property_only_difference_is_reported_as_modified() {
     let config = rovue_config();
 
     let mut disk_part = node("src/Part", "Part", None);
-    disk_part.properties.insert(
-        "Anchored".to_string(),
-        serde_yaml::Value::Bool(true),
-    );
+    disk_part
+        .properties
+        .insert("Anchored".to_string(), serde_yaml::Value::Bool(true));
 
     let mut dom = RovueDom::new();
     dom.nodes.insert(PathBuf::from("src/Part"), disk_part);

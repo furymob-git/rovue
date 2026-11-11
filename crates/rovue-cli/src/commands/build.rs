@@ -384,12 +384,17 @@ mod tests {
         let src = temp.path().join("src");
         std::fs::create_dir_all(&src).expect("src dir");
 
-        let yaml = "name: Parent\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Rovue\n";
+        let yaml =
+            "name: Parent\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Rovue\n";
         std::fs::write(temp.path().join("rovue.yaml"), yaml).expect("config written");
 
         let (config_opt, dir) = resolve_config(&src);
         assert!(config_opt.is_some(), "expected config from parent");
-        assert_eq!(dir, temp.path().to_path_buf(), "returned dir should be parent");
+        assert_eq!(
+            dir,
+            temp.path().to_path_buf(),
+            "returned dir should be parent"
+        );
         let _ = temp.close();
     }
 
@@ -399,8 +404,10 @@ mod tests {
         let src = temp.path().join("src");
         std::fs::create_dir_all(&src).expect("src dir");
 
-        let parent_yaml = "name: Parent\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Parent\n";
-        let src_yaml = "name: Child\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Child\n";
+        let parent_yaml =
+            "name: Parent\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Parent\n";
+        let src_yaml =
+            "name: Child\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.Child\n";
         std::fs::write(temp.path().join("rovue.yaml"), parent_yaml).expect("parent config");
         std::fs::write(src.join("rovue.yaml"), src_yaml).expect("src config");
 

@@ -151,6 +151,10 @@ async fn boot_server(
 #[tokio::test]
 async fn fake_studio_full_wire_roundtrip() {
     let project = tempfile::tempdir().expect("temp dir");
+    // Defaults live once per machine: point the store at an empty directory so
+    // a developer's real capture cannot change what this test writes.
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", project.path().join("defaults-store"));
     // The CLI runs from the project root and rule `src` is relative to it.
     std::env::set_current_dir(project.path()).expect("enter the project");
     std::fs::write(project.path().join("rovue.yaml"), "name: FakeStudio\n").expect("rovue.yaml");

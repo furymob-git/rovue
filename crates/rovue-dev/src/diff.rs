@@ -261,15 +261,15 @@ pub fn run(options: &DiffOptions) -> anyhow::Result<DiffReport> {
     Ok(report)
 }
 
-/// The explicitly requested capture, else a `defaults.json` found above
-/// `capture_search_start`. An empty capture behaves like no capture, matching
-/// `rovue_core::defaults`.
+/// The explicitly requested capture, else whatever `rovue_core::defaults`
+/// resolves: the machine store first, then a legacy `defaults.json` found above
+/// `capture_search_start`. An empty capture behaves like no capture.
 fn load_capture(
     options: &DiffOptions,
 ) -> anyhow::Result<(Option<DefaultRegistry>, Option<PathBuf>)> {
     let path = match &options.capture {
         Some(path) => Some(path.clone()),
-        None => defaults::find_project_registry(&options.capture_search_start),
+        None => defaults::find_capture(&options.capture_search_start),
     };
     let Some(path) = path else {
         return Ok((None, None));
@@ -357,7 +357,8 @@ fn render_markdown(report: &DiffReport) -> String {
     if report.capture_missing {
         out.push_str(
             "> No capture was found. Divergences need a capture to compare against; \
-             pass `--capture <defaults.json>` or place one beside the project file.\n\n",
+             pass `--capture <defaults.json>` or connect Studio once so the capture is stored \
+             for this machine.\n\n",
         );
     }
 

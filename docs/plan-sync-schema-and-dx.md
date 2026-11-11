@@ -234,10 +234,11 @@ default fails a test instead of silently changing what users sync.
 * *Done —* the capture itself (Rule 2), which is what makes the offline path real: `DEFAULTS_REQUEST`
   / `DEFAULTS_CAPTURE` on the wire, `plugin/src/DefaultsProbe` probing each class with `Instance.new`
   through the sync serializer and yielding between chunks of 8, the server accumulating the chunks
-  and writing `defaults.json` beside `rovue.yaml` only when a complete, non-empty capture arrives,
-  and `rovue defaults` reporting or importing one. The CLI resolves a capture from
-  `ROVUE_DEFAULTS`, else the nearest `defaults.json` at or above the working directory, so a
-  project committed with one is right for everyone who clones it — with Studio closed.
+  and writing the machine's single `defaults.json` (in `<cache>/rovue/`, overwritten by
+  the newest capture) only when a complete, non-empty capture arrives, and `rovue defaults`
+  reporting or importing one. The CLI resolves a capture from `ROVUE_DEFAULTS`, else that machine
+  file, else a legacy `defaults.json` at or above the working directory, so a project that still
+  commits one stays right for everyone who clones it — with Studio closed.
   Naming the class chain matters here: a capture is keyed by the class Studio instantiated
   (`Part`) while the database declares a property on the class that introduced it (`BasePart`),
   and `captured_pairs` in `reflection.rs` lines the two up so the report moves when a capture is

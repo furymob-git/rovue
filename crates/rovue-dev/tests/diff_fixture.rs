@@ -85,6 +85,10 @@ fn detects_divergences_and_counts_uncomparable_values() {
 #[test]
 fn a_missing_capture_reports_cleanly_instead_of_failing() {
     let work = temp_dir("diff-missing-capture");
+    // Point the machine store at this empty directory: the real cache of
+    // whoever runs the tests must not turn "missing" into "found".
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", &work);
     let options = DiffOptions {
         saved: fixture("saved-place.rbxlx"),
         capture: None,

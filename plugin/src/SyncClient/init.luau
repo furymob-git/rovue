@@ -63,6 +63,10 @@ SyncClient.Buffer = {} :: { [string]: any }
 -- Paths that already failed to materialize, so a replayed payload does not
 -- print the same explanation again.
 SyncClient.ReportedCreateFailures = {} :: { [string]: boolean }
+-- Names that cannot be carried by the dot/slash path protocol, reported once.
+SyncClient.ReportedUnrepresentableNames = {} :: { [string]: boolean }
+-- Paths that two sibling instances share, reported once per capture.
+SyncClient.ReportedDuplicatePaths = {} :: { [string]: boolean }
 SyncClient.DebounceTime = 0.05
 SyncClient.Network = nil :: any
 SyncClient._mainTrove = Trove.new()
@@ -853,6 +857,21 @@ end
 
 function SyncClient.isInstanceIgnored(inst: Instance?): boolean
 	if not inst then return false end
+	-- A dot, slash or backslash in a name is indistinguishable from a path
+	-- separator once the instance travels as a path string: `A/B` became a
+	-- nested folder on disk and a Folder-plus-Part pair in Studio. Refusing the
+	-- name (and saying why once) is the honest answer until the protocol can
+	-- carry structured names.
+	if string.find(inst.Name, "[./\\]") then
+		if not SyncClient.ReportedUnrepresentableNames[inst.Name] then
+			SyncClient.ReportedUnrepresentableNames[inst.Name] = true
+			warn(string.format(
+				"[Rovue SyncClient] Skipping '%s': an instance name cannot contain '.', '/' or '\\' because paths are dot-separated.",
+				inst.Name
+			))
+		end
+		return true
+	end
 	if inst:IsA("Player") or inst:FindFirstAncestorWhichIsA("Player") then
 		return true
 	end
@@ -1032,6 +1051,20 @@ function SyncClient.queueInstanceChange(inst: Instance, detail: string?)
 		}
 		for k, v in pairs(meaningful) do
 			item.properties[k] = v
+		end
+		-- Attributes and tags set before `Parent` never fire `AttributeChanged`
+		-- while the instance is in scope, so this first payload is the only
+		-- chance to describe them. Without it, a part created with `Score` and
+		-- `Label` already set reached disk with neither.
+		local attributes = inst:GetAttributes()
+		for name, value in pairs(attributes) do
+			pcall(function()
+				item.attributes[name] = Serializer.serializeAttribute(value)
+			end)
+		end
+		local tags = CollectionService:GetTags(inst)
+		if #tags > 0 then
+			item.tags = tags
 		end
 		-- An addition is the first time the project sees this instance, so the
 		-- whole instance travels: its class and properties, and for a script its
@@ -1536,6 +1569,7 @@ function SyncClient.stop()
 	table.clear(SyncClient.PendingReferences)
 	table.clear(SyncClient.ObjectValues)
 	table.clear(SyncClient.ReportedCreateFailures)
+	table.clear(SyncClient.ReportedUnrepresentableNames)
 	SyncClient.log("[Rovue SyncClient] Tracking stopped and listeners cleaned.")
 end
 
@@ -1741,12 +1775,27 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): (
 		end
 	end
 
+	local seenPaths: { [string]: boolean } = {}
 	local function processInstance(inst: Instance)
 		if inst.Archivable == false or SyncClient.isInstanceIgnored(inst) then
 			return
 		end
 
 		local pathStr = SyncClient.instanceKey(inst)
+		-- Roblox allows two siblings with one name; a folder on disk does not.
+		-- Both would claim the same path and whichever arrived last would win
+		-- silently, so the duplicate is reported instead of overwriting.
+		if seenPaths[pathStr] then
+			if not SyncClient.ReportedDuplicatePaths[pathStr] then
+				SyncClient.ReportedDuplicatePaths[pathStr] = true
+				warn(string.format(
+					"[Rovue SyncClient] Skipping a second instance at '%s': disk can hold only one instance per path.",
+					pathStr
+				))
+			end
+			return
+		end
+		seenPaths[pathStr] = true
 		local className = inst.ClassName
 		local scriptContent = nil
 		if inst:IsA("LuaSourceContainer") then

@@ -657,6 +657,47 @@ impl ReflectionEngine {
         result
     }
 
+    /// Whether the engine accepts a value for this property at all.
+    ///
+    /// A snapshot serializes what an instance holds, computed members
+    /// included: `Mass`, `AssemblyMass` and `CurrentPhysicalProperties` are
+    /// derived from the part and its assembly, and writing them back is at
+    /// best ignored and at worst a value that disagrees with the one the
+    /// engine recomputes. Read-only and hidden properties are dropped before
+    /// the value ever reaches a `meta.yaml`. `NotScriptable` properties are
+    /// kept: Studio owns them (`Model.Scale`, for one) and a project may
+    /// legitimately hold the value even though a script cannot set it.
+    pub fn is_writable_property(class_name: &str, property_name: &str) -> bool {
+        let Ok(db) = get_database() else {
+            return true;
+        };
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let Some(descriptor) = db.classes.get(name) else {
+                break;
+            };
+            if let Some(property) = descriptor.properties.get(property_name) {
+                return !property.tags.contains(&PropertyTag::ReadOnly)
+                    && !property.tags.contains(&PropertyTag::Hidden);
+            }
+            current = descriptor.superclass;
+        }
+        true
+    }
+
+    /// Properties the engine reports beside its canonical form but that are
+    /// not the source of truth: `BasePart.Rotation` is a derived Euler view of
+    /// `CFrame`, and the shadowed colour aliases duplicate `Color`.
+    ///
+    /// They are dropped on the way to disk so a round-trip cannot write both a
+    /// matrix and a lossy decomposition of it (or both colour spellings).
+    pub fn is_derived_alias_property(class_name: &str, property_name: &str) -> bool {
+        if Self::is_shadowed_property(class_name, property_name) {
+            return true;
+        }
+        Self::is_basepart_subclass(class_name) && property_name.eq_ignore_ascii_case("Rotation")
+    }
+
     pub fn is_shadowed_property(class_name: &str, prop_name: &str) -> bool {
         if Self::is_basepart_subclass(class_name) {
             let p = prop_name.to_ascii_lowercase();
@@ -2237,6 +2278,31 @@ mod tests {
         // And with no capture at all nothing is claimed to be known, so the
         // report stays honest when Studio has never answered.
         assert!(ReflectionEngine::captured_pairs(db, None).is_empty());
+    }
+
+    #[test]
+    fn derived_and_read_only_properties_are_not_written_from_a_snapshot() {
+        // Derived from the assembly, never a value the project owns.
+        assert!(!ReflectionEngine::is_writable_property("Part", "Mass"));
+        // Hidden decomposition of `CFrame`.
+        assert!(!ReflectionEngine::is_writable_property("Part", "Position"));
+        // The canonical form stays.
+        assert!(ReflectionEngine::is_writable_property("Part", "CFrame"));
+        // NotScriptable is Studio's to set, but a project may hold the value.
+        assert!(ReflectionEngine::is_writable_property("Model", "Scale"));
+
+        // `BasePart.Rotation` duplicates the CFrame matrix...
+        assert!(ReflectionEngine::is_derived_alias_property(
+            "Part", "Rotation"
+        ));
+        assert!(ReflectionEngine::is_derived_alias_property(
+            "Part",
+            "Color3uint8"
+        ));
+        // ...while a decal's Rotation is a real, independent value.
+        assert!(!ReflectionEngine::is_derived_alias_property(
+            "Decal", "Rotation"
+        ));
     }
 
     #[test]

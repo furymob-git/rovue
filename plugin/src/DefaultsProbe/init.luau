@@ -39,6 +39,9 @@ local CLASSES_PER_CHUNK = 8
 ]]
 DefaultsProbe.Cache = {} :: { [string]: { [string]: any } }
 DefaultsProbe.Probed = {} :: { [string]: boolean }
+-- Why a class could not be captured, so the log names the reason instead of
+-- only counting the classes.
+DefaultsProbe.Failures = {} :: { [string]: string }
 
 --[[
 	Two overlapping runs would stream interleaved chunks that the server cannot
@@ -93,6 +96,8 @@ function DefaultsProbe.probe(className: string): { [string]: any }?
 		return Instance.new(className)
 	end)
 	if not created or instance == nil then
+		DefaultsProbe.Failures[className] = "Instance.new: " .. tostring(instance)
+		DefaultsProbe.Probed[className] = nil
 		return nil
 	end
 
@@ -108,8 +113,20 @@ function DefaultsProbe.probe(className: string): { [string]: any }?
 
 	if read and captured and next(captured) ~= nil then
 		DefaultsProbe.Cache[className] = captured
+		DefaultsProbe.Failures[className] = nil
 		return captured
 	end
+
+	DefaultsProbe.Failures[className] = if not read
+		then "read failed: " .. tostring(captured)
+		else "no serializable property"
+
+	-- Do not remember this attempt as the final answer. A probe that ran before
+	-- the handshake delivered the reflection map (or before a class appeared in
+	-- it) captured nothing through no fault of the class, and the session cache
+	-- then made that emptiness permanent: `Part` stayed unknown for the whole
+	-- Studio session. The next request asks again.
+	DefaultsProbe.Probed[className] = nil
 	return nil
 end
 
@@ -190,6 +207,7 @@ function DefaultsProbe.run(
 	local capturedClasses = 0
 	local capturedProperties = 0
 	local unprobedClasses = 0
+	local unprobedNames: { string } = {}
 
 	local finished, failure = pcall(function()
 		for index = 1, totalChunks do
@@ -208,6 +226,12 @@ function DefaultsProbe.run(
 					end
 				else
 					unprobedClasses += 1
+					if #unprobedNames < 12 then
+						table.insert(
+							unprobedNames,
+							className .. " (" .. (DefaultsProbe.Failures[className] or "no capture") .. ")"
+						)
+					end
 				end
 			end
 
@@ -250,8 +274,10 @@ function DefaultsProbe.run(
 			log,
 			"warning",
 			string.format(
-				"%d class(es) could not be created by the engine, so their defaults stay unknown (services and abstract classes are expected here)",
-				unprobedClasses
+				"%d class(es) could not be captured, so their defaults stay unknown: %s",
+				unprobedClasses,
+				table.concat(unprobedNames, ", ")
+					.. (if unprobedClasses > #unprobedNames then "…" else "")
 			)
 		)
 	end

@@ -3,13 +3,18 @@
 //! `.rbxm`/`.rbxl` files and the public API dump both omit property defaults,
 //! so a real engine is the only authority for them. That makes this wire path
 //! load-bearing rather than incidental: it is what turns "Studio saw it once"
-//! into `defaults.json`, and therefore what lets every later run — with Studio
-//! closed — answer with real defaults instead of `unknown`.
+//! into the machine's capture file, and therefore what lets every later run —
+//! with Studio closed, in any project — answer with real defaults instead of
+//! `unknown`.
 //!
 //! These tests speak the protocol by hand, which is exactly what the Studio
 //! plugin does, so they cover the contract itself: when the server asks, what
-//! it does with the answer, and that it does not ask again once the project has
+//! it does with the answer, and that it does not ask again once the machine has
 //! a capture.
+//!
+//! The store is per-user, so each test points `ROVUE_DEFAULTS_DIR` at its own
+//! temporary directory. Both tests share that process-wide variable, hence the
+//! lock: they run one after the other instead of overwriting each other's store.
 
 use futures_util::{SinkExt, StreamExt};
 use rovue_core::config::RovueConfig;
@@ -26,6 +31,25 @@ use tokio_tungstenite::tungstenite::Message;
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// Serialises the two tests because `ROVUE_DEFAULTS_DIR` is process-wide.
+static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A private machine store for one test, so the real user cache is never read
+/// or written. The guard must live for the whole test.
+fn isolated_store(label: &str) -> std::sync::MutexGuard<'static, ()> {
+    let guard = STORE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let directory = std::env::temp_dir().join(format!(
+        "rovue-defaults-store-{}-{label}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", &directory);
+    guard
+}
 
 /// What the plugin reports as the origin of a capture. Deliberately not a
 /// Roblox-looking version string: an invented value is exactly what this file
@@ -154,7 +178,8 @@ async fn serve(root: &Path, watch_dir: &Path, port: u16) {
 }
 
 #[tokio::test]
-async fn a_chunked_capture_lands_in_the_project_as_a_usable_file() {
+async fn a_chunked_capture_lands_in_the_machine_store_as_a_usable_file() {
+    let _store = isolated_store("chunked");
     let (root, watch_dir) = project("Capture");
     let port = free_port();
     serve(root.path(), &watch_dir, port).await;
@@ -188,10 +213,14 @@ async fn a_chunked_capture_lands_in_the_project_as_a_usable_file() {
     )
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let capture_path = root.path().join(defaults::FILE_NAME);
+    let capture_path = defaults::capture_path().expect("a machine store");
     assert!(
         !capture_path.exists(),
         "the first chunk must not be written out on its own"
+    );
+    assert!(
+        !root.path().join(defaults::FILE_NAME).exists(),
+        "the capture must not be written into the project workspace"
     );
 
     send_capture_chunk(
@@ -222,13 +251,14 @@ async fn a_chunked_capture_lands_in_the_project_as_a_usable_file() {
 }
 
 #[tokio::test]
-async fn a_project_that_already_has_a_capture_is_not_asked_again() {
+async fn a_machine_that_already_has_a_capture_is_not_asked_again() {
+    let _store = isolated_store("seeded");
     let (root, watch_dir) = project("AlreadyCaptured");
     let mut seeded =
         DefaultRegistry::with_origin(Some(ENGINE.to_string()), Some("rovue-plugin".to_string()));
     seeded.insert("Script", "Enabled", json!(true));
     seeded
-        .save(&defaults::project_capture_path(root.path()))
+        .save(&defaults::capture_path().expect("a machine store"))
         .expect("seed the capture");
 
     let port = free_port();
@@ -248,7 +278,7 @@ async fn a_project_that_already_has_a_capture_is_not_asked_again() {
         let payload = next_payload(&mut socket).await;
         match payload.action {
             SyncAction::DefaultsRequest => {
-                panic!("the server asked for a capture the project already has")
+                panic!("the server asked for a capture this machine already has")
             }
             SyncAction::ClientHello => saw_hello_echo = true,
             _ => {}

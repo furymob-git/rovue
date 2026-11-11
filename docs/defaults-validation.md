@@ -46,9 +46,10 @@ save, and close a place.
    cargo run -p rovue-dev -- diff --saved <the-resaved.rbxlx>
    ```
 
-   Without `--capture`, a `defaults.json` is looked up beside the nearest
-   project file above the working directory. Pass `--capture <path>` to point
-   at an explicit capture. The reports land in `target/defaults-harness/` as
+   Without `--capture`, the machine store capture is used, then a legacy
+   `defaults.json` beside the nearest project file above the working directory.
+   Pass `--capture <path>` to point at an explicit capture. The reports land in
+   `target/defaults-harness/` as
    `diff-report.md` and `diff-report.json` (override with `--out-dir`).
 
 5. Read the report:

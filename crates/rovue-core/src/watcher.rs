@@ -1,6 +1,6 @@
 use crate::config::{normalize_config_path, WatchConfig};
 use crate::{Result, RovueError};
-use notify::event::RemoveKind;
+use notify::event::{ModifyKind, RemoveKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -16,6 +16,11 @@ pub enum FileChangeEvent {
     Modified(PathBuf),
     Created(PathBuf),
     Removed(PathBuf),
+    /// A path that changed name or parent, with the side the platform reported
+    /// alongside it. Forwarding the pair as a rename keeps the Studio instance
+    /// (and everything that references it) alive; reporting it as a removal
+    /// followed by additions destroyed the instance and duplicated its subtree.
+    Renamed(PathBuf, PathBuf),
 }
 
 impl FileChangeEvent {
@@ -24,6 +29,7 @@ impl FileChangeEvent {
             FileChangeEvent::Modified(path)
             | FileChangeEvent::Created(path)
             | FileChangeEvent::Removed(path) => path,
+            FileChangeEvent::Renamed(from, _) => from,
         }
     }
 }
@@ -74,11 +80,34 @@ fn coalesce_into(coalesced: &mut Vec<FileChangeEvent>, event: FileChangeEvent) {
 
 /// Collapses a burst of events so the last state of each path wins, keeping the
 /// order in which paths were first touched.
+///
+/// A removed directory also removes everything below it, and the platform
+/// reports both: deleting an instance yields a remove for its folder and one
+/// for each file inside it, all mapping to the same Studio path. Keeping the
+/// descendants sent the same `REMOVE_INSTANCE` twice, and the second one could
+/// not resolve a path that was already gone. The directory is the whole answer,
+/// so the removals it covers are dropped.
 fn collapse(events: Vec<FileChangeEvent>) -> Vec<FileChangeEvent> {
     let mut collapsed: Vec<FileChangeEvent> = Vec::with_capacity(events.len());
     for event in events {
         coalesce_into(&mut collapsed, event);
     }
+
+    let removed_dirs: Vec<PathBuf> = collapsed
+        .iter()
+        .filter_map(|event| match event {
+            FileChangeEvent::Removed(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    collapsed.retain(|event| {
+        let FileChangeEvent::Removed(path) = event else {
+            return true;
+        };
+        !removed_dirs
+            .iter()
+            .any(|directory| directory != path && path.starts_with(directory))
+    });
     collapsed
 }
 
@@ -203,6 +232,33 @@ impl CoreWatcher {
 
                 match received {
                     Ok(Ok(event)) => {
+                        // One rename is reported once, with both sides. Feeding
+                        // the pair through the per-path classification below
+                        // would turn a move into a removal (the old path is
+                        // gone) and, because a directory's new side is not a
+                        // relevant file, into nothing at all.
+                        if matches!(
+                            event.kind,
+                            EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+                        ) && event.paths.len() == 2
+                        {
+                            let from = event.paths[0].clone();
+                            let to = event.paths[1].clone();
+                            if !path_is_ignored(&from, &project_root, &ignore)
+                                && !path_is_ignored(&to, &project_root, &ignore)
+                            {
+                                let change_event = FileChangeEvent::Renamed(from, to);
+                                if debounce.is_zero() {
+                                    offer_event(change_event, &mut overflow, &sender);
+                                } else {
+                                    pending.push(change_event);
+                                }
+                            }
+                            if debounce.is_zero() {
+                                continue;
+                            }
+                        }
+
                         for path in event.paths {
                             let filename = path
                                 .file_name()
@@ -235,6 +291,12 @@ impl CoreWatcher {
                             // unknown Remove (RemoveKind::Any fallback).
                             let path_is_dir = path.is_dir();
 
+                            // A rename reported with both sides is one move, not
+                            // a delete plus an addition. Keeping the pair lets the
+                            // server forward a rename and preserve the instance.
+                            let is_name_change =
+                                matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
+
                             let change_event = if is_remove {
                                 if is_relevant_remove(
                                     remove_kind,
@@ -246,7 +308,9 @@ impl CoreWatcher {
                                 } else {
                                     None
                                 }
-                            } else if matches!(event.kind, EventKind::Create(_)) {
+                            } else if matches!(event.kind, EventKind::Create(_))
+                                || (is_name_change && path.is_dir())
+                            {
                                 if is_relevant_file || path.is_dir() {
                                     Some(FileChangeEvent::Created(path.clone()))
                                 } else {
@@ -294,6 +358,22 @@ impl CoreWatcher {
     }
 }
 
+/// Whether a notification about `path` is one the sync must not see.
+fn path_is_ignored(path: &Path, project_root: &Path, ignore: &[String]) -> bool {
+    let filename = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if filename.starts_with('.') {
+        return true;
+    }
+    if let Ok(relative) = path.strip_prefix(project_root) {
+        let relative = normalize_config_path(&relative.display().to_string());
+        return glob_match_any(ignore, &relative);
+    }
+    false
+}
+
 fn glob_match_any(patterns: &[String], relative: &str) -> bool {
     !patterns.is_empty() && crate::glob::matches_with_negation(patterns, relative)
 }
@@ -301,6 +381,26 @@ fn glob_match_any(patterns: &[String], relative: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_directory_supersedes_the_removals_of_its_children() {
+        // Deleting an instance reports its folder and the files inside it; both
+        // map to the same Studio path, and sending the removal twice made the
+        // second payload fail to resolve an instance that was already gone.
+        let collapsed = collapse(vec![
+            FileChangeEvent::Removed(PathBuf::from("src/Workspace/Part/meta.yaml")),
+            FileChangeEvent::Removed(PathBuf::from("src/Workspace/Part")),
+            FileChangeEvent::Removed(PathBuf::from("src/Workspace/Other/meta.yaml")),
+        ]);
+
+        assert_eq!(
+            collapsed,
+            vec![
+                FileChangeEvent::Removed(PathBuf::from("src/Workspace/Part")),
+                FileChangeEvent::Removed(PathBuf::from("src/Workspace/Other/meta.yaml")),
+            ]
+        );
+    }
 
     #[test]
     fn collapse_keeps_the_last_state_of_each_path_in_first_seen_order() {

@@ -144,6 +144,10 @@ async fn serve(root: &Path, watch_dir: &Path, port: u16) {
 async fn a_stale_capture_is_untrusted_and_replaced_by_a_matching_one() {
     let root = tempfile::tempdir().expect("temp dir");
     std::env::set_current_dir(root.path()).expect("enter the project");
+    // Never touch the real per-user cache: this test writes and replaces the
+    // machine capture, and Studio's absence means nothing would clean it up.
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", root.path().join("store"));
     std::fs::create_dir(root.path().join("src")).expect("src");
     std::fs::write(root.path().join("rovue.yaml"), "name: Coherence\n").expect("rovue.yaml");
     let watch_dir = root.path().join("src");
@@ -156,7 +160,7 @@ async fn a_stale_capture_is_untrusted_and_replaced_by_a_matching_one() {
     );
     stale.insert("Part", "Color", json!("#111111"));
     stale
-        .save(&defaults::project_capture_path(root.path()))
+        .save(&defaults::capture_path().expect("a machine store"))
         .expect("seed the stale capture");
 
     let port = free_port();
@@ -225,10 +229,8 @@ async fn a_stale_capture_is_untrusted_and_replaced_by_a_matching_one() {
         }),
     )
     .await;
-    let saved = wait_for_file(&defaults::project_capture_path(root.path()), |content| {
-        content.contains(LIVE_ENGINE)
-    })
-    .await;
+    let capture_path = defaults::capture_path().expect("a machine store");
+    let saved = wait_for_file(&capture_path, |content| content.contains(LIVE_ENGINE)).await;
     assert!(
         saved.contains(LIVE_ENGINE),
         "fresh capture not written:\n{saved}"

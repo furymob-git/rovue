@@ -148,13 +148,25 @@ async fn wait_for_file(path: &Path, predicate: impl Fn(&str) -> bool) -> String 
 #[tokio::test]
 async fn the_two_directions_are_opposites() {
     let project = tempfile::tempdir().expect("temp dir");
+    // Defaults live once per machine: point the store at an empty directory so
+    // a developer's real capture cannot change what this test writes.
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", project.path().join("defaults-store"));
     std::env::set_current_dir(project.path()).expect("enter the project");
     std::fs::write(project.path().join("rovue.yaml"), "name: Directions\n").expect("rovue.yaml");
 
-    let thing_dir = project.path().join("src").join("ReplicatedStorage").join("Thing");
+    let thing_dir = project
+        .path()
+        .join("src")
+        .join("ReplicatedStorage")
+        .join("Thing");
     std::fs::create_dir_all(&thing_dir).expect("thing dir");
     let meta_path = thing_dir.join("meta.yaml");
-    std::fs::write(&meta_path, "ClassName: Part\nProperties:\n  Anchored: true\n").expect("meta.yaml");
+    std::fs::write(
+        &meta_path,
+        "ClassName: Part\nProperties:\n  Anchored: true\n",
+    )
+    .expect("meta.yaml");
 
     let config = RovueConfig::default_project(Some("Directions"));
     let (port, handle) = boot_server(config).await;
@@ -173,7 +185,45 @@ async fn the_two_directions_are_opposites() {
         )
         .await;
 
+        // A push mirrors the disk, so the server asks what Studio holds now to
+        // know what the project no longer contains.
+        let request = next_payload(&mut socket).await;
+        assert_eq!(
+            request.action,
+            SyncAction::RequestSnapshot,
+            "a forced push must ask for the current Studio tree: {request:?}"
+        );
+        // Studio holds an instance the disk no longer has: the mirror must
+        // remove it before writing the disk's tree.
+        send_studio(
+            &mut socket,
+            SyncAction::StudioSnapshot,
+            json!({
+                "instances": [{
+                    "path": "ReplicatedStorage/Ghost",
+                    "ClassName": "Part",
+                    "Properties": {},
+                    "Attributes": {},
+                    "Tags": [],
+                    "ScriptContent": null
+                }],
+                "chunkIndex": 1,
+                "totalChunks": 1
+            }),
+        )
+        .await;
+
         let frames = drain(&mut socket, Duration::from_millis(600)).await;
+        let removed: Vec<&str> = frames
+            .iter()
+            .filter(|frame| frame.action == SyncAction::RemoveInstance)
+            .filter_map(|frame| frame.data.get("path").and_then(|value| value.as_str()))
+            .collect();
+        assert_eq!(
+            removed,
+            vec!["ReplicatedStorage/Ghost"],
+            "a forced push must delete instances the disk does not have: {frames:#?}"
+        );
         let created: Vec<&str> = frames
             .iter()
             .filter(|frame| frame.action == SyncAction::CreateInstance)
@@ -236,9 +286,14 @@ async fn the_two_directions_are_opposites() {
     // ---- Robustness scenarios (same project / cwd, run sequentially) ----
 
     // Reset disk for scenario 2/3.
-    std::fs::write(&meta_path, "ClassName: Part\nProperties:\n  Anchored: true\n").expect("reset meta.yaml");
+    std::fs::write(
+        &meta_path,
+        "ClassName: Part\nProperties:\n  Anchored: true\n",
+    )
+    .expect("reset meta.yaml");
 
-    // Scenario 2: stored snapshot is used without asking again.
+    // Scenario 2: an earlier snapshot is never replayed for a later pull.
+    // Instances created since it was taken would otherwise look deleted.
     {
         let mut socket = connect(port).await;
         say_hello(&mut socket).await;
@@ -270,15 +325,33 @@ async fn the_two_directions_are_opposites() {
         )
         .await;
 
-        // Collect whatever arrives; there must be no REQUEST_SNAPSHOT.
-        let frames = drain(&mut socket, Duration::from_millis(600)).await;
-        let asked = frames
-            .iter()
-            .any(|f| f.action == SyncAction::RequestSnapshot);
-        assert!(
-            !asked,
-            "server must not ask for a snapshot when one is stored: {frames:#?}"
+        // The pull must not apply the snapshot sent above: it asks for a new
+        // one, and only that answer reaches the disk.
+        let request = next_payload(&mut socket).await;
+        assert_eq!(
+            request.action,
+            SyncAction::RequestSnapshot,
+            "a pull must ask for a fresh snapshot even when one was received earlier: {request:?}"
         );
+        send_studio(
+            &mut socket,
+            SyncAction::StudioSnapshot,
+            json!({
+                "instances": [{
+                    "path": DISK_INSTANCE,
+                    "ClassName": "Part",
+                    "Properties": { "Anchored": true },
+                    "Attributes": {},
+                    "Tags": [],
+                    "ScriptContent": null
+                }],
+                "chunkIndex": 1,
+                "totalChunks": 1
+            }),
+        )
+        .await;
+
+        let frames = drain(&mut socket, Duration::from_millis(600)).await;
         let acked = frames.iter().any(|f| {
             f.action == SyncAction::Ack
                 && f.data.get("status").and_then(|v| v.as_str()) == Some("success")
@@ -286,14 +359,21 @@ async fn the_two_directions_are_opposites() {
         });
         assert!(acked, "client must receive an ACK, got: {frames:#?}");
 
-        let meta = wait_for_file(&meta_path, |content| content.contains("Anchored: false")).await;
-        assert!(meta.contains("Anchored: false"), "disk must hold snapshot content, got: {meta}");
+        let meta = std::fs::read_to_string(&meta_path).expect("read meta");
+        assert!(
+            meta.contains("Anchored: true"),
+            "disk must hold the fresh answer, not the earlier snapshot, got: {meta}"
+        );
     }
 
     // Reset disk for scenario 3.
-    std::fs::write(&meta_path, "ClassName: Part\nProperties:\n  Anchored: true\n").expect("reset meta.yaml");
+    std::fs::write(
+        &meta_path,
+        "ClassName: Part\nProperties:\n  Anchored: true\n",
+    )
+    .expect("reset meta.yaml");
 
-    // Scenario 3: an empty stored snapshot does not wipe the disk.
+    // Scenario 3: an empty answer to the fresh request does not wipe the disk.
     {
         let mut socket = connect(port).await;
         say_hello(&mut socket).await;
@@ -317,12 +397,20 @@ async fn the_two_directions_are_opposites() {
             json!({ "choice": "KEEP_STUDIO" }),
         )
         .await;
+        let request = next_payload(&mut socket).await;
+        assert_eq!(request.action, SyncAction::RequestSnapshot);
+        send_studio(
+            &mut socket,
+            SyncAction::StudioSnapshot,
+            json!({ "instances": [], "chunkIndex": 1, "totalChunks": 1 }),
+        )
+        .await;
         let _ = drain(&mut socket, Duration::from_millis(600)).await;
 
         let meta = std::fs::read_to_string(&meta_path).expect("read meta");
         assert!(
             meta.contains("Anchored: true"),
-            "disk must keep original content, got: {meta}"
+            "an empty snapshot must not wipe the disk, got: {meta}"
         );
     }
 

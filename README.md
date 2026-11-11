@@ -97,13 +97,19 @@ rovue serve --verbose
 Then enable the Rovue plugin in Studio and click **Toggle Sync**.
 
 On the first connection the plugin captures what a brand-new instance of each class actually holds
-and the server writes it to `defaults.json` beside `rovue.yaml`. Roblox publishes no property
-default (the API dump carries `Default` only on function parameters), so the engine is the only
-source for one; capturing it once is what lets `rovue schema`, `rovue get --schema` and the VS Code
-extension be right afterwards — including with Studio closed. `rovue defaults` reports the capture
-in use, `rovue defaults --import <file>` installs one without Studio (a teammate's capture, or a
-committed file), and a project with no capture is honest instead: a default it cannot vouch for is
-reported as `defaultKnown: false` with no value rather than a guess.
+and the server stores it once for the whole machine, outside every workspace: `defaults.json` in
+`<cache>/rovue/` (`%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS,
+`$XDG_CACHE_HOME` or `~/.cache` elsewhere). One file, overwritten by the newest capture, so a
+stale engine version never piles up. `ROVUE_DEFAULTS_DIR` relocates that directory and
+`ROVUE_DEFAULTS` names one explicit file. Roblox publishes no property default (the API dump
+carries `Default` only on function parameters), so the engine is the only source for one;
+capturing it once is what lets `rovue schema`, `rovue get --schema` and the VS Code extension be
+right afterwards — including with Studio closed, and for every project on the machine.
+`rovue defaults` reports the capture in use, `rovue defaults --import <file>` installs one without
+Studio (a teammate's capture, or a committed file), and a project with no capture is honest
+instead: a default it cannot vouch for is reported as `defaultKnown: false` with no value rather
+than a guess. A legacy `defaults.json` beside `rovue.yaml` is still read when the machine store
+has none.
 
 The default server configuration is:
 
@@ -358,8 +364,9 @@ A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset a
 - YAML metadata parsing and atomic writes.
 - Binary and XML place/model building.
 - Studio plugin with reconnect handling, buffering, serialization, UI, and cleanup.
-- Engine-captured property defaults (`defaults.json`), so the schema, the editor and the audit stay
-  truthful without Studio running. Services and `NotCreatable` classes stay unknown by design.
+- Engine-captured property defaults, stored once per machine (`defaults.json` in the Rovue cache)
+  so the schema, the editor and the audit stay truthful without Studio running, and every project
+  reuses the same capture. Services and `NotCreatable` classes stay unknown by design.
 - VS Code extension with an explorer, property editor, git-style project discovery (nested
   `rovue.yaml` folders are grouped as projects), and server lifecycle management.
 

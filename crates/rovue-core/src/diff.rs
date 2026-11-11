@@ -186,6 +186,30 @@ impl DiffEngine {
             None
         };
 
+        // Two Studio instances can share a name (Roblox allows it), and a disk
+        // directory cannot: both would land in the same folder and the last one
+        // written would silently win. Refuse the whole snapshot instead of
+        // dropping one of them without telling anyone.
+        let mut claimed_dirs: std::collections::BTreeMap<std::path::PathBuf, String> =
+            std::collections::BTreeMap::new();
+        for item in studio_snapshot {
+            if !path_is_in_sync_scope(&item.path, config)
+                || !allows_studio_to_disk(&item.path, config)
+            {
+                continue;
+            }
+            let disk_dir = SyncEngine::map_roblox_to_disk(&item.path, watch_dir, config);
+            if let Some(existing) = claimed_dirs.insert(disk_dir.clone(), item.path.clone()) {
+                if existing != item.path {
+                    return Err(RovueError::Generic(format!(
+                        "Studio has two instances named {:?} and {:?} under the same parent; \
+                         disk cannot hold both in {:?}. Rename one of them and pull again.",
+                        existing, item.path, disk_dir
+                    )));
+                }
+            }
+        }
+
         // A Studio snapshot describes the whole DataModel, but a project only
         // owns the subtrees its sync rules target. Writing anything else lands
         // next to the project files and the next push then tries to recreate
@@ -242,6 +266,19 @@ impl DiffEngine {
             if let Some(ref props) = item.properties {
                 let mut mapped_props = serde_json::Map::new();
                 for (k, v) in props {
+                    // A derived member is not a value the project owns: `Mass`
+                    // changes with the assembly, `BasePart.Rotation` is a
+                    // decomposition of `CFrame`. Writing them would restate the
+                    // engine and contradict the canonical property beside them.
+                    if !crate::reflection::ReflectionEngine::is_writable_property(
+                        &item.class_name,
+                        k,
+                    ) || crate::reflection::ReflectionEngine::is_derived_alias_property(
+                        &item.class_name,
+                        k,
+                    ) {
+                        continue;
+                    }
                     // A protected property is excluded from the default rule
                     // entirely: a capture (or a stale database) that happens to
                     // agree with a divergent default must never be what makes it
@@ -289,6 +326,13 @@ impl DiffEngine {
             if let Some(ref attrs) = item.attributes {
                 let mut attr_map = BTreeMap::new();
                 for (k, v) in attrs {
+                    // Studio stamps its own bookkeeping onto services (load
+                    // migration flags and friends). They describe the place
+                    // Studio opened, not the project, so they never belong in
+                    // its files.
+                    if k.to_ascii_lowercase().starts_with("rbx_") {
+                        continue;
+                    }
                     if let Ok(yaml_val) = serde_yaml::to_value(v) {
                         attr_map.insert(k.clone(), yaml_val);
                     }

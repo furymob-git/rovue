@@ -103,6 +103,10 @@ async fn wait_for_absent(path: &Path) -> bool {
 #[tokio::test]
 async fn a_move_carries_the_whole_instance_to_its_new_path() {
     let project = tempfile::tempdir().expect("temp dir");
+    // Defaults live once per machine: point the store at an empty directory so
+    // a developer's real capture cannot change what this test writes.
+    std::env::remove_var("ROVUE_DEFAULTS");
+    std::env::set_var("ROVUE_DEFAULTS_DIR", project.path().join("defaults-store"));
     // The CLI runs from the project root and a rule's `src` is relative to it,
     // so the process stands in the project for the paths to resolve the way a
     // real session does.

@@ -144,6 +144,48 @@ impl ClientRegistry {
     }
 }
 
+/// Fan a payload out to every client, waiting for room in a full queue.
+///
+/// A bulk push (an initial tree, a mirror of a whole project) is hundreds of
+/// instances in a row. The plugin applies each one in Studio, so its queue is
+/// legitimately full for a moment; `broadcast` treats that as a dead client and
+/// evicts Studio in the middle of the push, after which nothing syncs at all.
+/// Waiting here is backpressure, not a stall: only a connection whose forward
+/// task is gone, or one that stops draining for 30 seconds, is dropped.
+async fn broadcast_paced(clients: &Arc<ClientRegistry>, payload: &SyncPayload) {
+    let Ok(json_str) = serde_json::to_string(payload) else {
+        return;
+    };
+    let recipients: Vec<(ClientId, Tx)> = {
+        let entries = clients.lock();
+        entries
+            .iter()
+            .map(|(id, entry)| (*id, entry.tx.clone()))
+            .collect()
+    };
+    for (id, tx) in recipients {
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            tx.send(Message::Text(json_str.clone())),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                warn!(
+                    "Dropping disconnected client {} ({}); it will resync on reconnect",
+                    id.0, error
+                );
+                clients.remove(id);
+            }
+            Err(_) => {
+                warn!("Dropping client {} that did not consume its queue", id.0);
+                clients.remove(id);
+            }
+        }
+    }
+}
+
 /// Best-effort reply to a single client.
 ///
 /// `try_send` keeps the receive loop from parking on a client that stopped
@@ -404,6 +446,14 @@ pub struct RovueServer {
     /// set by forced CLI syncs (`push`/`pull`) so Studio does not open the
     /// diff modal while a manual operation is running.
     pub reconcile: bool,
+    /// Root of a multi-project workspace. When set, `rovue.yaml` edits reload
+    /// the merged rule set from this directory instead of the working dir.
+    pub workspace_root: Option<PathBuf>,
+    /// Absolute directories a merged workspace syncs (one per project rule).
+    /// When empty, the server syncs `watch_dir` as a single project.
+    pub sync_sources: Vec<PathBuf>,
+    /// Project directories whose `rovue.yaml` must be watched for reloads.
+    pub config_dirs: Vec<PathBuf>,
 }
 
 impl RovueServer {
@@ -430,7 +480,30 @@ impl RovueServer {
             enable_sourcemap,
             verbose,
             reconcile,
+            workspace_root: None,
+            sync_sources: Vec::new(),
+            config_dirs: Vec::new(),
         }
+    }
+
+    /// Serve the merged rule set discovered under `root` (several projects).
+    pub fn with_workspace_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.workspace_root = Some(root.into());
+        self
+    }
+
+    /// Restrict disk sync to these absolute source directories instead of the
+    /// whole watch directory.
+    pub fn with_sync_sources(mut self, sources: Vec<PathBuf>) -> Self {
+        self.sync_sources = sources;
+        self
+    }
+
+    /// Watch these project directories (not recursively) for `rovue.yaml`
+    /// edits in a workspace.
+    pub fn with_config_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.config_dirs = dirs;
+        self
     }
 
     pub async fn run(self) -> Result<()> {
@@ -452,9 +525,13 @@ impl RovueServer {
         let clients: Arc<ClientRegistry> = Arc::new(ClientRegistry::new());
         let test_clients: Arc<ClientRegistry> = Arc::new(ClientRegistry::new());
         let studio_hello: Arc<Mutex<Option<SyncPayload>>> = Arc::new(Mutex::new(None));
-        let latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>> =
-            Arc::new(Mutex::new(None));
         let pending_disk_sync: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
+        // A forced push needs the current Studio tree to know what to remove,
+        // exactly as a forced pull needs it to know what to write. Waiters are
+        // answered when the snapshot Studio was asked for arrives, never from a
+        // snapshot taken earlier: serving a stale one deleted the instances the
+        // project had created since.
+        let pending_studio_sync: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
         let config_state = Arc::new(Mutex::new(self.config.clone()));
         let sync_engine = SyncEngine::new();
 
@@ -474,7 +551,13 @@ impl RovueServer {
         // root, watch the root only non-recursively so `rovue.yaml` edits are
         // seen without the backend emitting duplicate events for every synced
         // file (which previously produced double Disk -> Studio updates).
-        let watch_targets: Vec<(PathBuf, RecursiveMode)> = if watch_absolute == current_dir {
+        let watch_targets: Vec<(PathBuf, RecursiveMode)> = if !self.sync_sources.is_empty() {
+            workspace_watch_targets(
+                &self.sync_sources,
+                self.workspace_root.as_deref().unwrap_or(&current_dir),
+                &self.config_dirs,
+            )
+        } else if watch_absolute == current_dir {
             vec![(current_dir.clone(), RecursiveMode::Recursive)]
         } else if watch_absolute.starts_with(&current_dir) {
             vec![
@@ -490,12 +573,13 @@ impl RovueServer {
         let _watcher =
             CoreWatcher::start_watching(&watch_targets, &self.config.watch, &current_dir, file_tx)?;
 
-        // The capture is a project artifact, so it belongs beside `rovue.yaml`
-        // and not in whatever directory the process was started from: `rovue
-        // serve` run from a subdirectory would otherwise write a `defaults.json`
-        // the CLI never reads. The sync root is always inside the project, which
-        // makes it the honest place to start looking.
-        let project_dir = crate::defaults::find_project_root(&watch_absolute)
+        // The project root names the project in the handshake (`rovue.yaml` may
+        // omit `name:`), so resolve it once for the whole server. Captures are
+        // not project artifacts: they live in the machine store instead.
+        let project_dir = self
+            .workspace_root
+            .clone()
+            .or_else(|| crate::defaults::find_project_root(&watch_absolute))
             .unwrap_or_else(|| current_dir.clone());
 
         let clients_clone = Arc::clone(&clients);
@@ -504,6 +588,7 @@ impl RovueServer {
         let sync_engine_clone = sync_engine.clone();
         let watch_dir_clone = self.watch_dir.clone();
         let base_dir_clone = current_dir.clone();
+        let workspace_root = self.workspace_root.clone();
         let verbose_mode = self.verbose;
         // Last change broadcast for each file plus the content fingerprint it
         // was built from, used to collapse the duplicate notifications the
@@ -514,12 +599,25 @@ impl RovueServer {
 
         tokio::spawn(async move {
             while let Some(event) = file_rx.recv().await {
-                let (path, is_removed) = match event {
-                    FileChangeEvent::Created(ref p) | FileChangeEvent::Modified(ref p) => {
-                        (p, false)
-                    }
-                    FileChangeEvent::Removed(ref p) => (p, true),
+                let (path, is_removed) = match &event {
+                    FileChangeEvent::Created(p) | FileChangeEvent::Modified(p) => (p, false),
+                    FileChangeEvent::Removed(p) => (p, true),
+                    FileChangeEvent::Renamed(from, _) => (from, false),
                 };
+
+                if let FileChangeEvent::Renamed(from, to) = &event {
+                    forward_disk_rename(
+                        from,
+                        to,
+                        &sync_engine_clone,
+                        &watch_dir_clone,
+                        &config_state_clone.lock().await.clone(),
+                        &clients_clone,
+                        verbose_mode,
+                    )
+                    .await;
+                    continue;
+                }
 
                 let filename = path
                     .file_name()
@@ -536,7 +634,16 @@ impl RovueServer {
                 }
 
                 if filename == "rovue.yaml" {
-                    if let Ok(mut new_config) = RovueConfig::load_from_dir(&base_dir_clone) {
+                    // A workspace reloads every descendant project and merges
+                    // again, so adding or editing one of them applies live.
+                    let reloaded = match &workspace_root {
+                        Some(root) => crate::config::load_workspace_config(root),
+                        None => RovueConfig::load_from_dir(&base_dir_clone),
+                    };
+                    if let Err(error) = &reloaded {
+                        warn!("Keeping the previous configuration: {error}");
+                    }
+                    if let Ok(mut new_config) = reloaded {
                         if let Some(mode) = self.mode_override {
                             new_config.mode = mode;
                         }
@@ -550,7 +657,8 @@ impl RovueServer {
                             SyncAction::SyncHandshake,
                             json!({
                                 "protocolVersion": CURRENT_PROTOCOL_VERSION,
-                                "name": new_config.project_name(&base_dir_clone),
+                                "name": new_config
+                                    .project_name(workspace_root.as_deref().unwrap_or(&base_dir_clone)),
                                 "version": new_config.version,
                                 "placeId": new_config.place_id,
                                 "syncMode": new_config.mode,
@@ -564,19 +672,16 @@ impl RovueServer {
                             }),
                         );
 
-                        if let Ok(json_str) = serde_json::to_string(&handshake_payload) {
-                            // Saving the file with an editor fires several
-                            // notifications in a row; only one handshake is
-                            // useful, so the activity log does not fill up with
-                            // identical "Connected" lines.
-                            if should_forward_change(
-                                &mut last_payloads,
-                                path,
-                                change_key(&handshake_payload),
-                            ) {
-                                let msg = Message::Text(json_str);
-                                clients_clone.broadcast(msg);
-                            }
+                        // Saving the file with an editor fires several
+                        // notifications in a row; only one handshake is
+                        // useful, so the activity log does not fill up with
+                        // identical "Connected" lines.
+                        if should_forward_change(
+                            &mut last_payloads,
+                            path,
+                            change_key(&handshake_payload),
+                        ) {
+                            broadcast_paced(&clients_clone, &handshake_payload).await;
                         }
                     }
                     continue;
@@ -602,6 +707,23 @@ impl RovueServer {
                             path.display().to_string().dimmed()
                         );
                     }
+                    continue;
+                }
+
+                // A brand-new directory is a whole instance subtree: a folder
+                // moved in from outside the project, or a rename whose pair the
+                // platform did not report. Its files are pushed parent-first, so
+                // a child never arrives before the parent that holds it.
+                if !is_removed && path.is_dir() {
+                    broadcast_directory_to_studio(
+                        path,
+                        &sync_engine_clone,
+                        &watch_dir_clone,
+                        &current_config,
+                        &clients_clone,
+                        verbose_mode,
+                    )
+                    .await;
                     continue;
                 }
 
@@ -643,11 +765,6 @@ impl RovueServer {
                         continue;
                     }
 
-                    let json_str = match serde_json::to_string(&payload) {
-                        Ok(json_str) => json_str,
-                        Err(_) => continue,
-                    };
-
                     let path_desc = payload
                         .data
                         .get("path")
@@ -662,8 +779,7 @@ impl RovueServer {
                         );
                     }
 
-                    let msg = Message::Text(json_str);
-                    clients_clone.broadcast(msg);
+                    broadcast_paced(&clients_clone, &payload).await;
 
                     broadcast_test_trace(&test_clients_clone, "DISK_TO_STUDIO", &payload).await;
                 }
@@ -687,12 +803,13 @@ impl RovueServer {
             let clients_ref = Arc::clone(&clients);
             let test_clients_ref = Arc::clone(&test_clients);
             let studio_hello_ref = Arc::clone(&studio_hello);
-            let latest_studio_snapshot_ref = Arc::clone(&latest_studio_snapshot);
             let pending_disk_sync_ref = Arc::clone(&pending_disk_sync);
+            let pending_studio_sync_ref = Arc::clone(&pending_studio_sync);
             let sync_ref = sync_engine.clone();
             let config_state_ref = Arc::clone(&config_state);
             let watch_dir_ref = self.watch_dir.clone();
             let project_dir_ref = project_dir.clone();
+            let sync_sources_ref = self.sync_sources.clone();
             let verbose = self.verbose;
             let reconcile = self.reconcile;
 
@@ -702,12 +819,13 @@ impl RovueServer {
                     clients_ref,
                     test_clients_ref,
                     studio_hello_ref,
-                    latest_studio_snapshot_ref,
                     pending_disk_sync_ref,
+                    pending_studio_sync_ref,
                     sync_ref,
                     config_state_ref,
                     watch_dir_ref,
                     project_dir_ref,
+                    sync_sources_ref,
                     verbose,
                     reconcile,
                 )
@@ -754,6 +872,59 @@ fn unpushed_note(disk_path: &Path, roblox_path: &str) -> String {
     }
 }
 
+/// Parse the disk side of the sync: the declared sources of a merged
+/// workspace, or the single watch directory of a normal project.
+fn parse_disk_tree(watch_dir: &Path, sync_sources: &[PathBuf]) -> Result<crate::dom::RovueDom> {
+    if sync_sources.is_empty() {
+        ProjectParser::parse_directory(watch_dir)
+    } else {
+        ProjectParser::parse_sync_sources(sync_sources)
+    }
+}
+
+/// Watch what is actually synced in a workspace: each source tree, plus the
+/// project directories that hold a `rovue.yaml` (so edits reload the merge).
+///
+/// The workspace root itself is not watched recursively: `.git`, docs and
+/// generated files exist there but are not part of any project.
+fn workspace_watch_targets(
+    sources: &[PathBuf],
+    workspace_root: &Path,
+    config_dirs: &[PathBuf],
+) -> Vec<(PathBuf, RecursiveMode)> {
+    let mut targets: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+    let mut nested: Vec<PathBuf> = Vec::new();
+
+    // Outer sources first: a source that already sits inside a watched one
+    // would otherwise deliver every event twice.
+    let mut sorted_sources = sources.to_vec();
+    sorted_sources.sort_by_key(|path| path.components().count());
+    for source in sorted_sources {
+        if nested.iter().any(|watched| source.starts_with(watched)) {
+            continue;
+        }
+        targets.push((source.clone(), RecursiveMode::Recursive));
+        nested.push(source);
+    }
+
+    if !targets
+        .iter()
+        .any(|(path, _)| path.as_path() == workspace_root)
+    {
+        targets.push((workspace_root.to_path_buf(), RecursiveMode::NonRecursive));
+    }
+    for dir in config_dirs {
+        if nested.iter().any(|watched| dir.starts_with(watched)) {
+            continue;
+        }
+        if !targets.iter().any(|(path, _)| path == dir) {
+            targets.push((dir.clone(), RecursiveMode::NonRecursive));
+        }
+    }
+
+    targets
+}
+
 fn sort_node_paths_parent_first(paths: &mut [PathBuf]) {
     paths.sort_by(|left, right| {
         left.components()
@@ -769,12 +940,13 @@ async fn handle_connection(
     clients: Arc<ClientRegistry>,
     test_clients: Arc<ClientRegistry>,
     studio_hello: Arc<Mutex<Option<SyncPayload>>>,
-    latest_studio_snapshot: Arc<Mutex<Option<Vec<crate::diff::StudioInstanceSnapshot>>>>,
     pending_disk_sync: Arc<Mutex<Vec<Tx>>>,
+    pending_studio_sync: Arc<Mutex<Vec<Tx>>>,
     sync_engine: SyncEngine,
     config_state: Arc<Mutex<RovueConfig>>,
     watch_dir: PathBuf,
     project_dir: PathBuf,
+    sync_sources: Vec<PathBuf>,
     verbose: bool,
     reconcile: bool,
 ) -> Result<()> {
@@ -822,7 +994,7 @@ async fn handle_connection(
     // before its parent. The plugin would then create the missing parent as a
     // Folder and keep that class forever (for example, a Part fixture would
     // become an unusable Folder). Keep the initial tree deterministic.
-    if let Ok(parsed_dom) = ProjectParser::parse_directory(&watch_dir) {
+    if let Ok(parsed_dom) = parse_disk_tree(&watch_dir, &sync_sources) {
         let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
         sort_node_paths_parent_first(&mut node_paths);
 
@@ -1078,7 +1250,7 @@ async fn handle_connection(
                         continue;
                     };
                     if registry.is_empty() {
-                        // Never write an empty capture: `defaults.json` existing
+                        // Never write an empty capture: a capture file existing
                         // and knowing nothing is worse than it not existing.
                         println!(
                             "{} Studio captured no default at all; nothing was written.",
@@ -1087,7 +1259,14 @@ async fn handle_connection(
                         continue;
                     }
 
-                    let path = crate::defaults::project_capture_path(&project_dir);
+                    let Some(path) = crate::defaults::capture_path() else {
+                        eprintln!(
+                            "{} Could not store the capture: no cache directory is available; \
+                             set ROVUE_DEFAULTS to a file path.",
+                            "✗".red().bold()
+                        );
+                        continue;
+                    };
                     match registry.save(&path) {
                         Ok(()) => {
                             println!(
@@ -1100,10 +1279,10 @@ async fn handle_connection(
                             );
                             // The answer came from the Studio that is connected
                             // right now, so it is this engine's word even if the
-                            // project held nothing (or a stale capture) before:
+                            // machine held nothing (or something stale) before:
                             // hot-swap it in and trust it immediately rather than
                             // waiting for a restart.
-                            crate::defaults::install(registry);
+                            crate::defaults::install(registry, Some(path));
                         }
                         Err(error) => eprintln!(
                             "{} Could not write {}: {}",
@@ -1178,12 +1357,6 @@ async fn handle_connection(
                     };
                     snapshot_assembly = None;
 
-                    // Store the freshly completed snapshot so a later disk-overwrite
-                    // request can be served without asking Studio for another one.
-                    // Stored before the pending-queue check so a client that asks
-                    // right after the snapshot arrives sees it.
-                    *latest_studio_snapshot.lock().await = Some(complete_instances.clone());
-
                     // A snapshot arrived: apply it to disk ONCE and answer EVERY
                     // client that has been waiting for a disk overwrite. The queue
                     // is shared across connections (the CLI asks, Studio answers),
@@ -1212,6 +1385,46 @@ async fn handle_connection(
                         continue;
                     }
 
+                    // A forced push was waiting for the tree it must mirror.
+                    // The snapshot just arrived, so extras can be removed and
+                    // every disk node written in one pass.
+                    let studio_waiters = {
+                        let mut guard = pending_studio_sync.lock().await;
+                        std::mem::take(&mut *guard)
+                    };
+                    if !studio_waiters.is_empty() {
+                        println!(
+                            "{} Applying disk project to Roblox Studio (mirror of {} Studio instance(s))...",
+                            "[sync:studio]".blue().bold(),
+                            complete_instances.len()
+                        );
+                        let ack = match overwrite_studio_from_disk(
+                            &clients,
+                            &watch_dir_clone,
+                            &config_clone,
+                            Some(&complete_instances),
+                            &sync_sources,
+                        )
+                        .await
+                        {
+                            Ok(ack) => ack,
+                            Err(error) => SyncPayload::new(
+                                SyncAction::Ack,
+                                json!({
+                                    "status": "error",
+                                    "action": "FORCE_OVERWRITE_STUDIO",
+                                    "error": error.to_string()
+                                }),
+                            ),
+                        };
+                        if let Ok(json_str) = serde_json::to_string(&ack) {
+                            for requester_tx in &studio_waiters {
+                                reply(requester_tx, Message::Text(json_str.clone()));
+                            }
+                        }
+                        continue;
+                    }
+
                     // Forced CLI syncs and an automatic conflict policy must
                     // not open Studio's reconciliation modal. Resolve here.
                     if !reconcile_enabled(&config_clone, reconcile) {
@@ -1221,6 +1434,8 @@ async fn handle_connection(
                                     &clients,
                                     &watch_dir_clone,
                                     &config_clone,
+                                    Some(&complete_instances),
+                                    &sync_sources,
                                 )
                                 .await
                                 {
@@ -1256,7 +1471,7 @@ async fn handle_connection(
                     }
 
                     let parsed_dom =
-                        ProjectParser::parse_directory(&watch_dir_clone).unwrap_or_default();
+                        parse_disk_tree(&watch_dir_clone, &sync_sources).unwrap_or_default();
                     let diffs = crate::diff::DiffEngine::compute_diff(
                         &parsed_dom,
                         &complete_instances,
@@ -1313,30 +1528,24 @@ async fn handle_connection(
                             "{} Reconciling: Overwriting disk with Roblox Studio instances...",
                             "[reconcile:disk]".cyan().bold()
                         );
-                        let instances = if let Some(instances_val) = payload.data.get("instances") {
-                            serde_json::from_value::<Vec<crate::diff::StudioInstanceSnapshot>>(
-                                instances_val.clone(),
-                            )
-                            .ok()
-                        } else {
-                            None
-                        };
-                        let instances = match instances {
-                            Some(list) => Some(list),
-                            None => {
-                                // Use the stored snapshot only when it is present
-                                // and non-empty: an empty scope must never wipe
-                                // the project. Otherwise fall back to asking
-                                // Studio for a fresh snapshot.
-                                let stored = latest_studio_snapshot.lock().await.clone();
-                                match stored {
-                                    Some(list) if !list.is_empty() => Some(list),
-                                    _ => None,
-                                }
-                            }
-                        };
+                        // Only a snapshot the caller sent with the request is
+                        // used as is (the reconciliation widget carries the one
+                        // the user was looking at). Everything else — `rovue
+                        // pull`, `rovue sync --direction to-disk` — asks Studio
+                        // for the tree as it is now. Replaying an earlier one is
+                        // what deleted every instance created since it was taken.
+                        let provided = payload
+                            .data
+                            .get("instances")
+                            .and_then(|instances_val| {
+                                serde_json::from_value::<Vec<crate::diff::StudioInstanceSnapshot>>(
+                                    instances_val.clone(),
+                                )
+                                .ok()
+                            })
+                            .filter(|list| !list.is_empty());
 
-                        if let Some(ref inst_list) = instances {
+                        if let Some(ref inst_list) = provided {
                             let ack = overwrite_disk_from_studio(
                                 inst_list,
                                 &watch_dir_clone,
@@ -1347,7 +1556,7 @@ async fn handle_connection(
                                 reply(&tx, Message::Text(json_str));
                             }
                         } else {
-                            // Request fresh snapshot from Studio clients
+                            // Request a snapshot of Studio as it is now.
                             pending_disk_sync.lock().await.push(tx.clone());
                             let req = SyncPayload::new(
                                 SyncAction::RequestSnapshot,
@@ -1359,33 +1568,20 @@ async fn handle_connection(
                             broadcast_payload(&clients, &req).await;
                         }
                     } else if choice == "KEEP_DISK" {
-                        match overwrite_studio_from_disk(&clients, &watch_dir_clone, &config_clone)
-                            .await
-                        {
-                            Ok(ack) => {
-                                if let Ok(json_str) = serde_json::to_string(&ack) {
-                                    reply(&tx, Message::Text(json_str));
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                    "{} Failed to update Roblox Studio: {}",
-                                    "✗".red().bold(),
-                                    e
-                                );
-                                let ack = SyncPayload::new(
-                                    SyncAction::Ack,
-                                    json!({
-                                        "status": "error",
-                                        "action": "FORCE_OVERWRITE_STUDIO",
-                                        "error": e.to_string()
-                                    }),
-                                );
-                                if let Ok(json_str) = serde_json::to_string(&ack) {
-                                    reply(&tx, Message::Text(json_str));
-                                }
-                            }
-                        }
+                        // A mirror needs Studio's current tree to know what the
+                        // project no longer contains. Apply the disk first so
+                        // the answer is not delayed by the round-trip, then ask
+                        // for the tree and delete what is left over.
+                        pending_studio_sync.lock().await.push(tx.clone());
+                        let req = SyncPayload::new(
+                            SyncAction::RequestSnapshot,
+                            json!({
+                                "sync": config_clone.effective_tree_rules(),
+                                "syncRoots": config_clone.sync_roots,
+                                "reason": "forced-push"
+                            }),
+                        );
+                        broadcast_payload(&clients, &req).await;
                     }
                     continue;
                 }
@@ -1447,10 +1643,10 @@ async fn handle_connection(
                         // engine. The handshake left on connect, which means the
                         // plugin holds its reflection property map before it reads
                         // this request. A version mismatch asks again once per
-                        // session, because the answer the project holds is not
-                        // this engine's.
+                        // session, because the answer on disk is not this
+                        // engine's.
                         let missing_capture = defaults_capture.is_none()
-                            && !crate::defaults::project_capture_exists(&project_dir);
+                            && !crate::defaults::session_has_capture(&project_dir);
                         let re_request = version_mismatch && !capture_re_requested;
                         if missing_capture || re_request {
                             let request = SyncPayload::new(
@@ -1555,14 +1751,85 @@ async fn broadcast_payload(clients: &ClientRegistry, payload: &SyncPayload) {
 
 /// Push the entire disk project into Studio, creating or updating every
 /// instance. Used by `push`, forced reconcile, and `priority: disk`.
+///
+/// When `studio_snapshot` carries the tree Studio held before the push, the
+/// push is a mirror: instance paths the project does not contain are removed
+/// first, so a force push leaves Studio describing the disk and nothing else.
+/// Without a snapshot (a reconcile choice that has no tree at hand) only
+/// creates and updates are sent.
 async fn overwrite_studio_from_disk(
     clients: &Arc<ClientRegistry>,
     watch_dir: &Path,
     config: &RovueConfig,
+    studio_snapshot: Option<&[crate::diff::StudioInstanceSnapshot]>,
+    sync_sources: &[PathBuf],
 ) -> Result<SyncPayload> {
-    let parsed_dom = ProjectParser::parse_directory(watch_dir)?;
+    let parsed_dom = parse_disk_tree(watch_dir, sync_sources)?;
     let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
     sort_node_paths_parent_first(&mut node_paths);
+
+    let mut disk_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for node in parsed_dom.nodes.values() {
+        let path = SyncEngine::map_path_to_roblox(&node.path, watch_dir, config);
+        if !path.is_empty() {
+            disk_paths.insert(crate::diff::normalize_roblox_path(&path));
+        }
+    }
+
+    // A rule target is a container the project mirrors, not an instance the
+    // project owns: `Workspace` is never "missing from the disk".
+    let rule_roots: Vec<String> = config
+        .effective_tree_rules()
+        .iter()
+        .map(|rule| crate::diff::normalize_roblox_path(&rule.target))
+        .filter(|target| !target.is_empty() && target != "game" && target != "datamodel")
+        .collect();
+
+    if let Some(snapshot) = studio_snapshot {
+        let mut removals: Vec<String> = snapshot
+            .iter()
+            .map(|item| crate::diff::normalize_roblox_path(&item.path))
+            .filter(|path| {
+                !path.is_empty()
+                    && !crate::diff::is_ignored_roblox_path(path)
+                    && crate::diff::path_is_in_sync_scope(path, config)
+                    && crate::diff::allows_disk_to_studio(path, config)
+                    && !disk_paths.contains(path)
+                    && !rule_roots.iter().any(|root| root == path)
+            })
+            .collect();
+
+        // Removing a parent removes its subtree, so a child is redundant when
+        // an ancestor is already going. Shallowest first decides that, then the
+        // deepest is sent first so a parent never disappears while a payload
+        // still names something under it.
+        removals.sort_by_key(|path| path.matches('/').count());
+        let mut roots: Vec<String> = Vec::new();
+        for path in removals {
+            if !roots
+                .iter()
+                .any(|root| path.starts_with(&format!("{root}/")))
+            {
+                roots.push(path);
+            }
+        }
+        roots.sort_by_key(|path| std::cmp::Reverse(path.matches('/').count()));
+
+        for path in &roots {
+            let payload = SyncPayload::new(
+                SyncAction::RemoveInstance,
+                json!({ "path": path, "force": true }),
+            );
+            broadcast_paced(clients, &payload).await;
+        }
+        if !roots.is_empty() {
+            println!(
+                "{} Removed {} instance(s) that no longer exist on disk.",
+                "[sync:studio]".blue().bold(),
+                roots.len()
+            );
+        }
+    }
 
     let total = node_paths.len() as u64;
     let pb = if total > 0 {
@@ -1621,9 +1888,7 @@ async fn overwrite_studio_from_disk(
                     "force": true
                 }),
             );
-            if let Ok(json_str) = serde_json::to_string(&create_payload) {
-                clients.broadcast(Message::Text(json_str));
-            }
+            broadcast_paced(clients, &create_payload).await;
             if let Some(ref script_code) = node.script_content {
                 let script_payload = SyncPayload::new(
                     SyncAction::UpdateScript,
@@ -1633,9 +1898,7 @@ async fn overwrite_studio_from_disk(
                         "force": true
                     }),
                 );
-                if let Ok(json_str) = serde_json::to_string(&script_payload) {
-                    clients.broadcast(Message::Text(json_str));
-                }
+                broadcast_paced(clients, &script_payload).await;
             }
         }
         if let Some(ref pb) = pb {
@@ -1707,6 +1970,186 @@ fn overwrite_disk_from_studio(
             )
         }
     }
+}
+
+/// Whether a disk→Studio payload names a path the project owns.
+fn payload_is_in_sync_scope(payload: &SyncPayload, config: &RovueConfig) -> bool {
+    let Some(target) = payload.data.get("path").and_then(|value| value.as_str()) else {
+        return false;
+    };
+    crate::diff::path_is_in_sync_scope(target, config)
+        && crate::diff::allows_disk_to_studio(target, config)
+}
+
+/// Push every instance below `directory` into Studio, parent directories first.
+///
+/// Used when a whole tree appears at once: a folder moved in from outside the
+/// project, or a rename the platform reported one side at a time. Each
+/// `meta.yaml` becomes one `CREATE_INSTANCE` and each `init.luau` its script
+/// content; sending a child before its parent would have Studio drop it.
+async fn broadcast_directory_to_studio(
+    directory: &Path,
+    sync_engine: &SyncEngine,
+    watch_dir: &Path,
+    config: &RovueConfig,
+    clients: &Arc<ClientRegistry>,
+    verbose: bool,
+) {
+    let mut files: Vec<PathBuf> = WalkDir::new(directory)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.into_path())
+        .filter(|path| {
+            matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("meta.yaml") | Some("init.luau")
+            )
+        })
+        .collect();
+    files.sort_by_key(|path| path.components().count());
+
+    for file in files {
+        let Ok(Some(payload)) =
+            sync_engine.process_file_change_with_config(&file, watch_dir, config)
+        else {
+            continue;
+        };
+        if !payload_is_in_sync_scope(&payload, config) {
+            continue;
+        }
+        if verbose {
+            println!(
+                "{} [Disk -> Studio] {:?}: {}",
+                "[sync:out]".cyan().bold(),
+                payload.action,
+                payload
+                    .data
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .bold()
+            );
+        }
+        broadcast_paced(clients, &payload).await;
+    }
+}
+
+/// Forward a filesystem rename as a rename, not as a removal plus creations.
+///
+/// The Studio instance keeps its identity (and every reference to it) when the
+/// plugin renames it; destroying it and recreating the tree would leave the
+/// project disconnected from anything that pointed at it.
+async fn forward_disk_rename(
+    from: &Path,
+    to: &Path,
+    sync_engine: &SyncEngine,
+    watch_dir: &Path,
+    config: &RovueConfig,
+    clients: &Arc<ClientRegistry>,
+    verbose: bool,
+) {
+    let instance_dir = |path: &Path| -> PathBuf {
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some("meta.yaml") | Some("init.luau") => path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+            _ => path.to_path_buf(),
+        }
+    };
+    let from_dir = instance_dir(from);
+    let to_dir = instance_dir(to);
+
+    // The server's own rename (a Studio-originated move written to disk) comes
+    // back through the watcher. Forwarding it would leave Studio renaming the
+    // instance to the name it already has.
+    if sync_engine.is_locked(from)
+        || sync_engine.is_locked(to)
+        || sync_engine.is_locked(&from_dir)
+        || sync_engine.is_locked(&to_dir)
+    {
+        return;
+    }
+
+    let old_path = SyncEngine::try_map_path_to_roblox(&from_dir, watch_dir, config)
+        .filter(|path| path_is_writable_path(path, config));
+    let new_path = SyncEngine::try_map_path_to_roblox(&to_dir, watch_dir, config)
+        .filter(|path| path_is_writable_path(path, config));
+
+    match (old_path, new_path) {
+        (Some(old), Some(new)) if old != new => {
+            let payload = SyncPayload::new(
+                SyncAction::RenameInstance,
+                json!({ "oldPath": old, "newPath": new }),
+            );
+            // The files moved; the references other instances hold were written
+            // against the old path. Updating them here keeps the project whole
+            // and means the next push resolves them.
+            if let Err(error) = rewrite_instance_references(
+                sync_engine,
+                watch_dir,
+                config,
+                &old,
+                Some(&new),
+                &payload.transaction_id,
+            ) {
+                warn!(
+                    "Failed to repair references after renaming {}: {}",
+                    old, error
+                );
+            }
+            if verbose {
+                println!(
+                    "{} [Disk -> Studio] RenameInstance: {} -> {}",
+                    "[sync:out]".cyan().bold(),
+                    old.bold(),
+                    new.bold()
+                );
+            }
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                clients.broadcast(Message::Text(json_str));
+            }
+        }
+        (None, Some(_)) => {
+            // Moved in from outside the project: Studio has nothing to rename.
+            broadcast_directory_to_studio(
+                &to_dir,
+                sync_engine,
+                watch_dir,
+                config,
+                clients,
+                verbose,
+            )
+            .await;
+        }
+        (Some(old), None) => {
+            let payload = SyncPayload::new(SyncAction::RemoveInstance, json!({ "path": old }));
+            if let Err(error) = rewrite_instance_references(
+                sync_engine,
+                watch_dir,
+                config,
+                &old,
+                None,
+                &payload.transaction_id,
+            ) {
+                warn!(
+                    "Failed to repair references after moving {} away: {}",
+                    old, error
+                );
+            }
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                clients.broadcast(Message::Text(json_str));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A path the project may write to Studio: inside a rule and not ignored.
+fn path_is_writable_path(path: &str, config: &RovueConfig) -> bool {
+    crate::diff::path_is_in_sync_scope(path, config)
+        && crate::diff::allows_disk_to_studio(path, config)
 }
 
 fn rewrite_instance_references(
@@ -2161,13 +2604,52 @@ mod tests {
 
     #[test]
     fn an_unfinished_handshake_is_a_health_probe_and_not_an_error() {
-        let probe = RovueError::Generic(
-            "WebSocket protocol error: Handshake not finished".to_string(),
-        );
+        let probe =
+            RovueError::Generic("WebSocket protocol error: Handshake not finished".to_string());
         assert!(is_health_probe(&probe));
 
         let real = RovueError::Generic("WebSocket protocol error: Invalid message".to_string());
         assert!(!is_health_probe(&real));
+    }
+
+    #[test]
+    fn a_workspace_diff_ignores_everything_outside_its_sources() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("packages/plugin/src/Handlers")).unwrap();
+        fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        fs::write(root.join("README.md"), "docs").unwrap();
+        fs::write(
+            root.join("packages/plugin/rovue.yaml"),
+            "root: src\ntree:\n  - src: src\n    target: game.Workspace.Nodeal\n",
+        )
+        .unwrap();
+
+        let workspace = crate::config::load_workspace(root).expect("workspace loads");
+        let source = root.join("packages/plugin/src");
+        let dom = parse_disk_tree(root, std::slice::from_ref(&source)).expect("disk tree");
+        let diffs = crate::diff::DiffEngine::compute_diff(&dom, &[], root, &workspace.config);
+        let paths: Vec<&str> = diffs.iter().map(|diff| diff.path.as_str()).collect();
+
+        assert_eq!(
+            paths,
+            vec!["Workspace/Nodeal", "Workspace/Nodeal/Handlers"],
+            ".git, README and the workspace root itself are not project content"
+        );
+
+        let config_dir = root.join("packages/plugin");
+        let targets = workspace_watch_targets(&[source.clone()], root, &[config_dir.clone()]);
+        assert!(targets
+            .iter()
+            .any(|(path, mode)| path == &source && matches!(mode, RecursiveMode::Recursive)));
+        assert!(targets
+            .iter()
+            .any(|(path, mode)| { path == root && matches!(mode, RecursiveMode::NonRecursive) }));
+        assert!(targets.iter().any(|(path, _)| path == &config_dir));
+        assert!(
+            !targets.iter().any(|(path, _)| path == &root.join(".git")),
+            "the workspace root must never be watched recursively"
+        );
     }
 
     #[test]
@@ -2272,6 +2754,35 @@ mod tests {
     /// proves the task was actually stopped.
     fn pending_task() -> tokio::task::JoinHandle<()> {
         tokio::spawn(std::future::pending::<()>())
+    }
+
+    #[tokio::test]
+    async fn paced_broadcast_waits_instead_of_evicting_a_busy_client() {
+        let registry = Arc::new(ClientRegistry::new());
+        let (tx, mut rx) = mpsc::channel::<Message>(1);
+        let consumer = tokio::spawn(async move {
+            while rx.recv().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+
+        let id = ClientId::next();
+        registry.insert(id, tx, consumer.abort_handle());
+
+        for index in 0..5 {
+            broadcast_paced(
+                &registry,
+                &SyncPayload::new(SyncAction::Ack, json!({ "index": index })),
+            )
+            .await;
+        }
+
+        assert_eq!(
+            registry.lock().len(),
+            1,
+            "a client that is merely busy processing a large tree must stay connected"
+        );
+        consumer.abort();
     }
 
     #[tokio::test]
