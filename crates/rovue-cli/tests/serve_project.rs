@@ -1,7 +1,25 @@
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
+
+/// macOS resolves `/var/...` to `/private/var/...`: the temp directory keeps
+/// its short spelling while the CLI reports the canonical one, so a raw string
+/// comparison fails only on that platform.
+fn canonical(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(_) => match (
+            path.parent()
+                .and_then(|parent| std::fs::canonicalize(parent).ok()),
+            path.file_name(),
+        ) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => path.to_path_buf(),
+        },
+    }
+}
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_rovue")
@@ -33,8 +51,8 @@ fn project_flag_resolves_watch_dir_to_project_root() {
     let v = read_first_json_line(&mut child);
     assert_eq!(v["configFound"], true);
     assert_eq!(
-        v["watchDir"].as_str().unwrap(),
-        project.join("src/custom").display().to_string()
+        canonical(Path::new(v["watchDir"].as_str().unwrap())),
+        canonical(&project.join("src/custom"))
     );
 
     let _ = child.kill();
@@ -76,8 +94,8 @@ fn default_fallback_watch_dir_is_src() {
     let v = read_first_json_line(&mut child);
     assert_eq!(v["configFound"], false);
     assert_eq!(
-        v["watchDir"].as_str().unwrap(),
-        tmp.path().join("src").display().to_string()
+        canonical(Path::new(v["watchDir"].as_str().unwrap())),
+        canonical(&tmp.path().join("src"))
     );
 
     let _ = child.kill();
