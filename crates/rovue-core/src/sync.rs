@@ -325,6 +325,12 @@ impl SyncEngine {
     /// non-ASCII text, a colon that is not a drive prefix) still syncs.
     pub fn is_valid_roblox_path(roblox_path: &str) -> bool {
         let trimmed = roblox_path.trim();
+        // A Roblox path is always relative to the DataModel. A leading separator
+        // means a filesystem path leaked through, on POSIX (`/tmp/...`) as much
+        // as on Windows (`C:\...`).
+        if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+            return false;
+        }
         let body = trimmed
             .strip_prefix("game/")
             .or_else(|| trimmed.strip_prefix("DataModel/"))
@@ -1025,6 +1031,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn echo_guard_suppresses_duplicate_windows_watcher_events() {
         let engine = SyncEngine::new();
