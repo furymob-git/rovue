@@ -96,6 +96,23 @@ export function resolveRootLabel(input: {
   return 'Rovue';
 }
 
+/** Roblox groups are the only classes that can be ungrouped. */
+export function isGroupClass(className: string): boolean {
+  return className === 'Model' || className === 'Folder';
+}
+
+/**
+ * A sibling directory name that does not collide with the names on disk.
+ * Windows paths are case-insensitive, so compare case-insensitively there.
+ */
+export function uniqueInstanceName(existing: readonly string[], desired: string): string {
+  const taken = new Set(existing.map((name) => name.toLowerCase()));
+  if (!taken.has(desired.toLowerCase())) return desired;
+  let index = 2;
+  while (taken.has(`${desired} ${index}`.toLowerCase())) index++;
+  return `${desired} ${index}`;
+}
+
 /** Only Roblox script instances have an init.luau source file to open. */
 export function shouldOpenScript(className: string, hasInitScript: boolean): boolean {
   return hasInitScript && (className === 'Script' || className === 'LocalScript' || className === 'ModuleScript');

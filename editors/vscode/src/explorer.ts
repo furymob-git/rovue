@@ -1,11 +1,14 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { RovueCli } from './cli';
 import { WorkspaceConfig } from './config';
 import { RovueNode } from './model';
 import { RobloxIconManager } from './iconManager';
-import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, isProjectOwnedRoot, resolveRootLabel, shouldOpenScript, shouldShowSyncRoot, visibleDirectoryNames } from './logic';
+import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, isGroupClass, isProjectOwnedRoot, resolveRootLabel, shouldOpenScript, shouldShowSyncRoot, uniqueInstanceName, visibleDirectoryNames } from './logic';
+
+type ClipboardMode = 'cut' | 'copy';
 
 const META_FILE = 'meta.yaml';
 const SCRIPT_FILE = 'init.luau';
@@ -18,6 +21,8 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   public readonly dropMimeTypes = ['text/uri-list'];
   private readonly roots: RovueNode[] = [];
   private selected?: RovueNode;
+  private treeView?: vscode.TreeView<RovueNode>;
+  private clipboard?: { mode: ClipboardMode; paths: string[] };
   private parentPickTarget?: RovueNode;
   private readonly explorerOrders: ReadonlyMap<string, number>;
   private readonly creatableClasses: readonly string[];
@@ -56,6 +61,12 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
 
   public dispose(): void {
     this.changeEmitter.dispose();
+    void vscode.commands.executeCommand('setContext', 'rovue.clipboard', false);
+  }
+
+  /** Multi-select commands read the tree's current selection through this view. */
+  public attachTreeView(treeView: vscode.TreeView<RovueNode>): void {
+    this.treeView = treeView;
   }
 
   public refresh(node?: RovueNode): void {
@@ -216,7 +227,13 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       representativeUri = vscode.Uri.file(fsPath);
     }
     item.resourceUri = representativeUri;
-    item.contextValue = node.isProjectRoot ? 'rovue.project' : node.isRoot ? 'rovue.root' : 'rovue.instance';
+    item.contextValue = node.isProjectRoot
+      ? 'rovue.project'
+      : node.isRoot
+        ? 'rovue.root'
+        : isGroupClass(node.className)
+          ? 'rovue.group'
+          : 'rovue.instance';
     const showClassNames = vscode.workspace.getConfiguration('rovue').get<boolean>('showClassNames', false);
     item.description = !node.isRoot && showClassNames ? node.className : undefined;
     item.iconPath = this.icons.getIcon(node.isRoot ? 'GeneratedFolder' : node.className, node.runContext);
@@ -254,6 +271,17 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     }
     if (parent?.isProjectRoot || (!parent && root.isProjectRoot)) {
       void vscode.window.showInformationMessage('Rovue: Expand a project and select a folder before creating an instance.');
+      return;
+    }
+
+    // The tree's last selection outlives the node it pointed at: after a
+    // delete, the title-bar "+" would otherwise recreate the removed folder
+    // and put the new instance inside it. A parent that is no longer on disk
+    // must never become a creation target.
+    if (parent && !parent.isRoot && !fs.existsSync(this.fsPath(parent))) {
+      this.selected = undefined;
+      this.refresh();
+      void vscode.window.showWarningMessage('Rovue: The selected instance no longer exists. Select a live parent first.');
       return;
     }
 
@@ -298,6 +326,9 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
+    if (this.selected && this.isSameOrDescendant(this.selected, node)) {
+      this.selected = undefined;
+    }
     this.refresh(node.parent);
   }
 
@@ -310,38 +341,303 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
+    if (this.selected && this.isSameOrDescendant(this.selected, node)) {
+      this.selected = undefined;
+    }
     this.refresh(node.parent);
     this.refresh();
   }
 
   public async deleteInstance(node: RovueNode): Promise<void> {
-    const answer = await vscode.window.showWarningMessage(`Delete ${node.name}?`, { modal: true }, 'Delete');
+    const paths = this.selectedInstancePaths(node);
+    if (paths.length === 0) return;
+    const names = paths.map((target) => path.basename(target));
+    const answer = await vscode.window.showWarningMessage(
+      paths.length === 1 ? `Delete ${names[0]}?` : `Delete ${paths.length} instances?`,
+      { modal: true, detail: names.slice(0, 10).join(', ') + (names.length > 10 ? '…' : '') },
+      'Delete'
+    );
     if (answer !== 'Delete') return;
+
+    for (const target of paths) {
+      try {
+        await this.cliForPath(target).runJson(['rm', target, '--force']);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+    }
+    // Deleted nodes cannot stay selected: commands that use the selection
+    // (create, the title-bar "+") would target their now-missing paths.
+    const selected = this.selected;
+    if (selected && paths.some((target) => this.isSameOrDescendantPath(this.fsPath(selected), target))) {
+      this.selected = undefined;
+    }
+    this.refresh();
+  }
+
+  public cutInstance(node: RovueNode): void {
+    const paths = this.selectedInstancePaths(node);
+    if (paths.length === 0) return;
+    this.setClipboard({ mode: 'cut', paths });
+    void vscode.window.showInformationMessage(`Cut ${paths.length} instance${paths.length === 1 ? '' : 's'}.`);
+  }
+
+  public copyInstance(node: RovueNode): void {
+    const paths = this.selectedInstancePaths(node);
+    if (paths.length === 0) return;
+    this.setClipboard({ mode: 'copy', paths });
+    void vscode.window.showInformationMessage(`Copied ${paths.length} instance${paths.length === 1 ? '' : 's'}.`);
+  }
+
+  public async pasteInto(target: RovueNode): Promise<void> {
+    const clipboard = this.clipboard;
+    if (!clipboard) return;
+    const targetPath = this.fsPath(target);
+    if (!fs.existsSync(targetPath)) {
+      void vscode.window.showWarningMessage('Rovue: The destination folder no longer exists.');
+      return;
+    }
+
+    const cli = this.cliForNode(target);
+    let failed = false;
+    for (const sourcePath of clipboard.paths) {
+      if (!fs.existsSync(sourcePath)) {
+        void vscode.window.showErrorMessage(`Rovue: ${path.basename(sourcePath)} no longer exists.`);
+        failed = true;
+        continue;
+      }
+      try {
+        if (clipboard.mode === 'cut') {
+          // Pasting into the current parent is a no-op, not an invalid move.
+          if (path.resolve(path.dirname(sourcePath)) === path.resolve(targetPath)) continue;
+          if (!canMoveToParent(sourcePath, targetPath)) {
+            void vscode.window.showErrorMessage('Rovue: An instance cannot be moved into itself or one of its descendants.');
+            failed = true;
+            continue;
+          }
+          await cli.runJson(['mv', sourcePath, path.join(targetPath, path.basename(sourcePath))]);
+        } else {
+          if (this.isSameOrDescendantPath(targetPath, sourcePath)) {
+            void vscode.window.showErrorMessage('Rovue: A copy cannot be pasted into the copied instance itself.');
+            failed = true;
+            continue;
+          }
+          const name = uniqueInstanceName(this.childDirectoryNames(targetPath), path.basename(sourcePath));
+          await cli.runJson(['cp', sourcePath, path.join(targetPath, name)]);
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+        failed = true;
+      }
+    }
+
+    if (clipboard.mode === 'cut' && !failed) this.setClipboard(undefined);
+    if (clipboard.mode === 'cut') this.selected = undefined;
+    this.refresh();
+  }
+
+  public async duplicateInstance(node: RovueNode): Promise<void> {
+    const paths = this.selectedInstancePaths(node);
+    if (paths.length === 0) return;
+
+    for (const sourcePath of paths) {
+      const parent = path.dirname(sourcePath);
+      const name = uniqueInstanceName(this.childDirectoryNames(parent), `${path.basename(sourcePath)} Copy`);
+      try {
+        await this.cliForPath(sourcePath).runJson(['cp', sourcePath, path.join(parent, name)]);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+    }
+    this.refresh();
+  }
+
+  public copyPath(node: RovueNode, absolute: boolean): void {
+    const paths = this.selectedInstancePaths(node);
+    if (paths.length === 0) return;
+    const values = paths.map((target) => absolute ? path.resolve(target) : this.relativeDisplayPath(target));
+    void vscode.env.clipboard.writeText(values.join('\n'));
+    void vscode.window.showInformationMessage(`Copied ${values.length} path${values.length === 1 ? '' : 's'}.`);
+  }
+
+  public async groupSelection(node: RovueNode, className: 'Model' | 'Folder'): Promise<void> {
+    const paths = this.selectedInstancePaths(node);
+    if (paths.length === 0) return;
+    const parentPath = path.dirname(paths[0]);
+    if (paths.some((sourcePath) => path.dirname(sourcePath) !== parentPath)) {
+      void vscode.window.showWarningMessage('Rovue: Select instances that share the same parent before grouping.');
+      return;
+    }
+
+    const name = await vscode.window.showInputBox({
+      prompt: `${className} name`,
+      value: className,
+      validateInput: (value) => /[\\/:*?"<>|]/.test(value) ? 'A name cannot contain path separators or reserved characters.' : undefined
+    });
+    if (!name?.trim()) return;
+    const groupPath = path.join(parentPath, name.trim());
+    if (fs.existsSync(groupPath)) {
+      void vscode.window.showWarningMessage(`Rovue: ${path.basename(groupPath)} already exists.`);
+      return;
+    }
+
+    const cli = this.cliForPath(parentPath);
     try {
-      await this.cliForNode(node).runJson(['rm', this.fsPath(node), '--force']);
+      await cli.runJson(['mk', className, parentPath, '--Name', name.trim()]);
     } catch (error) {
       void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    if (node.parent) {
-      node.parent.hasChildren = await this.countDirectories(vscode.Uri.parse(node.parent.uri)) > 0;
+
+    for (const sourcePath of paths) {
+      try {
+        await cli.runJson(['mv', sourcePath, path.join(groupPath, path.basename(sourcePath))]);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+        break;
+      }
     }
-    this.refresh(node.parent);
+    this.selected = undefined;
+    this.refresh();
+  }
+
+  public async ungroupInstance(node: RovueNode): Promise<void> {
+    if (node.isRoot || !node.parent || node.parent.hidden) {
+      void vscode.window.showWarningMessage('Rovue: A sync root cannot be ungrouped.');
+      return;
+    }
+    if (!isGroupClass(node.className)) {
+      void vscode.window.showWarningMessage('Rovue: Only Folder and Model instances can be ungrouped.');
+      return;
+    }
+
+    const directory = this.fsPath(node);
+    const parentPath = path.dirname(directory);
+    const children = this.childDirectoryNames(directory);
+    if (children.length === 0) {
+      void vscode.window.showWarningMessage(`Rovue: ${node.name} has nothing to ungroup.`);
+      return;
+    }
+
+    const collisions = children.filter((name) => fs.existsSync(path.join(parentPath, name)));
+    if (collisions.length > 0) {
+      void vscode.window.showErrorMessage(`Rovue: Cannot ungroup because ${collisions.join(', ')} already exist in the parent folder.`);
+      return;
+    }
+
+    const cli = this.cliForPath(directory);
+    try {
+      for (const name of children) {
+        await cli.runJson(['mv', path.join(directory, name), path.join(parentPath, name)]);
+      }
+      await cli.runJson(['rm', directory, '--force']);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    this.selected = undefined;
+    this.refresh();
+  }
+
+  /**
+   * `rovue build` exports the children of a source folder, so an instance is
+   * exported from a temporary one-child project to keep its own class and name.
+   */
+  public async exportInstance(node: RovueNode, xml: boolean): Promise<void> {
+    const extension = xml ? 'rbxmx' : 'rbxm';
+    const target = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(path.join(this.configFor(node).root, `${node.name}.${extension}`)),
+      filters: { 'Roblox Model': [extension] },
+      saveLabel: 'Export'
+    });
+    if (!target) return;
+
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'rovue-export-'));
+    try {
+      const wrapper = path.join(temporary, 'src');
+      fs.mkdirSync(wrapper, { recursive: true });
+      fs.cpSync(this.fsPath(node), path.join(wrapper, node.name), { recursive: true });
+      await this.cliForNode(node).runJson([
+        'build', '-p', wrapper, '-t', 'model', '-o', target.fsPath, ...(xml ? ['--xml'] : [])
+      ]);
+      void vscode.window.showInformationMessage(`Exported ${node.name} to ${target.fsPath}.`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
   }
 
   public fsPath(node: RovueNode): string {
     return vscode.Uri.parse(node.uri).fsPath;
   }
 
+  private isSameOrDescendant(node: RovueNode, ancestor: RovueNode): boolean {
+    return this.isSameOrDescendantPath(this.fsPath(node), this.fsPath(ancestor));
+  }
+
+  private isSameOrDescendantPath(target: string, ancestor: string): boolean {
+    const targetPath = path.resolve(target);
+    const ancestorPath = path.resolve(ancestor);
+    return targetPath === ancestorPath || targetPath.startsWith(`${ancestorPath}${path.sep}`);
+  }
+
+  private selectedInstancePaths(fallback?: RovueNode): string[] {
+    const selected = this.treeView?.selection ?? [];
+    // Only trust a multi-selection that actually contains the item the menu was
+    // opened on; a stale selection must never retarget a command.
+    const nodes = !fallback
+      ? selected
+      : selected.some((node) => node.uri === fallback.uri)
+        ? selected
+        : [fallback];
+    const paths: string[] = [];
+    for (const node of nodes) {
+      if (node.isRoot || node.isProjectRoot) continue;
+      const fsPath = this.fsPath(node);
+      if (fs.existsSync(fsPath) && !paths.includes(fsPath)) paths.push(fsPath);
+    }
+    // Selecting a parent and its child must not process the child twice: after
+    // moving/copying the parent its old path no longer exists.
+    return paths.filter((candidate) =>
+      !paths.some((other) => other !== candidate && this.isSameOrDescendantPath(candidate, other))
+    );
+  }
+
+  private childDirectoryNames(directory: string): string[] {
+    try {
+      return fs.readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !IGNORED.has(entry.name))
+        .map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+  }
+
+  private setClipboard(clipboard: { mode: ClipboardMode; paths: string[] } | undefined): void {
+    this.clipboard = clipboard;
+    void vscode.commands.executeCommand('setContext', 'rovue.clipboard', clipboard !== undefined);
+  }
+
   public workspaceRelativePath(node: RovueNode): string {
-    const config = this.configFor(node);
-    const relative = path.relative(path.resolve(config.root), path.resolve(this.fsPath(node)));
+    return this.relativeDisplayPath(this.fsPath(node));
+  }
+
+  private relativeDisplayPath(target: string): string {
+    const config = this.configForPath(target);
+    const relative = path.relative(path.resolve(config.root), path.resolve(target));
     return (relative || '.').split(path.sep).join('/');
   }
 
   /** The project that owns a node, so CLI operations run in the right cwd. */
   private configFor(node: RovueNode): WorkspaceConfig {
-    const target = path.resolve(this.fsPath(node));
+    return this.configForPath(this.fsPath(node));
+  }
+
+  private configForPath(targetPath: string): WorkspaceConfig {
+    const target = path.resolve(targetPath);
     for (const config of this.configs) {
       const projectRoot = path.resolve(config.root);
       if (target === projectRoot || target.startsWith(`${projectRoot}${path.sep}`)) {
@@ -349,6 +645,10 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
       }
     }
     return this.configs[0];
+  }
+
+  private cliForPath(targetPath: string): RovueCli {
+    return this.cliFor(this.configForPath(targetPath).root);
   }
 
   private cliForNode(node: RovueNode): RovueCli {

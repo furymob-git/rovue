@@ -92,6 +92,9 @@ function registerStandaloneCommands(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage(`Rovue executable set to ${selected[0].fsPath}`);
     }),
     vscode.commands.registerCommand('rovue.refresh', () => activeExplorer?.refresh()),
+    vscode.commands.registerCommand('rovue.help', () =>
+      vscode.env.openExternal(vscode.Uri.parse('https://github.com/furymob-git/rovue#readme'))
+    ),
     vscode.commands.registerCommand('rovue.selectNode', async (node: RovueNode) => {
       if (activePropertyEditor?.isPickingInstance()) {
         const applied = await activePropertyEditor.applyPickedInstance(node);
@@ -155,6 +158,12 @@ async function initializeRovueProject(
     context.extensionUri
   );
   const serverManager = new RovueServerManager(config, cli, () => explorer.refresh());
+  const treeView = vscode.window.createTreeView('rovueExplorer', {
+    treeDataProvider: explorer,
+    dragAndDropController: explorer,
+    canSelectMany: true
+  });
+  explorer.attachTreeView(treeView);
   activeExplorer = explorer;
   activePropertyEditor = propertyEditor;
   activeServerManager = serverManager;
@@ -171,11 +180,7 @@ async function initializeRovueProject(
     serverManager,
     explorer,
     languageFeatures,
-    vscode.window.createTreeView('rovueExplorer', {
-      treeDataProvider: explorer,
-      dragAndDropController: explorer,
-      canSelectMany: true
-    }),
+    treeView,
     vscode.window.registerWebviewViewProvider('rovuePropertyEditor', propertyEditor, {
       webviewOptions: { retainContextWhenHidden: true }
     }),
@@ -192,6 +197,17 @@ async function initializeRovueProject(
     vscode.commands.registerCommand('rovue.renameInstance', (node?: RovueNode) => node && explorer.renameInstance(node)),
     vscode.commands.registerCommand('rovue.moveInstance', (node?: RovueNode) => node && explorer.moveInstance(node)),
     vscode.commands.registerCommand('rovue.deleteInstance', (node?: RovueNode) => node && explorer.deleteInstance(node)),
+    vscode.commands.registerCommand('rovue.cutInstance', (node?: RovueNode) => node && explorer.cutInstance(node)),
+    vscode.commands.registerCommand('rovue.copyInstance', (node?: RovueNode) => node && explorer.copyInstance(node)),
+    vscode.commands.registerCommand('rovue.pasteInto', (node?: RovueNode) => node && explorer.pasteInto(node)),
+    vscode.commands.registerCommand('rovue.duplicateInstance', (node?: RovueNode) => node && explorer.duplicateInstance(node)),
+    vscode.commands.registerCommand('rovue.copyRelativePath', (node?: RovueNode) => node && explorer.copyPath(node, false)),
+    vscode.commands.registerCommand('rovue.copyAbsolutePath', (node?: RovueNode) => node && explorer.copyPath(node, true)),
+    vscode.commands.registerCommand('rovue.groupAsModel', (node?: RovueNode) => node && explorer.groupSelection(node, 'Model')),
+    vscode.commands.registerCommand('rovue.groupAsFolder', (node?: RovueNode) => node && explorer.groupSelection(node, 'Folder')),
+    vscode.commands.registerCommand('rovue.ungroupInstance', (node?: RovueNode) => node && explorer.ungroupInstance(node)),
+    vscode.commands.registerCommand('rovue.exportModel', (node?: RovueNode) => node && explorer.exportInstance(node, false)),
+    vscode.commands.registerCommand('rovue.exportModelXml', (node?: RovueNode) => node && explorer.exportInstance(node, true)),
     explorer.onDidChangeTreeData(() => propertyEditor.refresh()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('rovue.showClassNames')) explorer.refresh();

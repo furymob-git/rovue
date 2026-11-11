@@ -125,4 +125,17 @@ assert.equal(logic.resolveRootLabel({ ruleName: undefined, metadataName: undefin
 // An empty folder name still falls back to the literal Rovue.
 assert.equal(logic.resolveRootLabel({ folderName: '' }), 'Rovue');
 
+// Grouping only makes sense for Roblox groups.
+assert.equal(logic.isGroupClass('Folder'), true);
+assert.equal(logic.isGroupClass('Model'), true);
+assert.equal(logic.isGroupClass('Part'), false);
+assert.equal(logic.isGroupClass('Script'), false);
+
+// Duplicate/paste must pick a free sibling name instead of overwriting.
+assert.equal(logic.uniqueInstanceName([], 'Decal'), 'Decal');
+assert.equal(logic.uniqueInstanceName(['Decal'], 'Decal'), 'Decal 2');
+assert.equal(logic.uniqueInstanceName(['Decal', 'Decal 2'], 'Decal'), 'Decal 3');
+assert.equal(logic.uniqueInstanceName(['decal'], 'Decal'), 'Decal 2');
+assert.equal(logic.uniqueInstanceName(['Decal Copy'], 'Decal Copy'), 'Decal Copy 2');
+
 console.log('explorer logic tests passed');

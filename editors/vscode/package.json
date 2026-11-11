@@ -113,21 +113,69 @@
       },
       {
         "command": "rovue.createInstance",
-        "title": "Rovue: Create Instance",
+        "title": "Insert…",
         "icon": "$(add)"
       },
       {
+        "command": "rovue.cutInstance",
+        "title": "Cut"
+      },
+      {
+        "command": "rovue.copyInstance",
+        "title": "Copy"
+      },
+      {
+        "command": "rovue.pasteInto",
+        "title": "Paste Into"
+      },
+      {
+        "command": "rovue.duplicateInstance",
+        "title": "Duplicate"
+      },
+      {
         "command": "rovue.renameInstance",
-        "title": "Rovue: Rename Instance"
+        "title": "Rename"
       },
       {
         "command": "rovue.moveInstance",
-        "title": "Rovue: Move Instance"
+        "title": "Move to…"
       },
       {
         "command": "rovue.deleteInstance",
-        "title": "Rovue: Delete Instance",
+        "title": "Delete",
         "icon": "$(trash)"
+      },
+      {
+        "command": "rovue.copyRelativePath",
+        "title": "Relative Path"
+      },
+      {
+        "command": "rovue.copyAbsolutePath",
+        "title": "Absolute Path"
+      },
+      {
+        "command": "rovue.groupAsModel",
+        "title": "Group as Model"
+      },
+      {
+        "command": "rovue.groupAsFolder",
+        "title": "Group as Folder"
+      },
+      {
+        "command": "rovue.ungroupInstance",
+        "title": "Ungroup"
+      },
+      {
+        "command": "rovue.exportModel",
+        "title": "Roblox Model (.rbxm)"
+      },
+      {
+        "command": "rovue.exportModelXml",
+        "title": "XML Model (.rbxmx)"
+      },
+      {
+        "command": "rovue.help",
+        "title": "Help"
       },
       {
         "command": "rovue.selectNode",
@@ -187,26 +235,115 @@
       "view/item/context": [
         {
           "command": "rovue.createInstance",
-          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.root)",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root) && !listMultiSelection",
           "group": "inline"
         },
         {
-          "command": "rovue.renameInstance",
-          "when": "view == rovueExplorer && viewItem == rovue.instance",
-          "group": "1_instance"
+          "command": "rovue.cutInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_clipboard@1"
         },
         {
-          "command": "rovue.moveInstance",
-          "when": "view == rovueExplorer && viewItem == rovue.instance",
-          "group": "1_instance"
+          "command": "rovue.copyInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_clipboard@2"
+        },
+        {
+          "submenu": "rovue.copyAs",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_clipboard@3"
+        },
+        {
+          "command": "rovue.pasteInto",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root) && rovue.clipboard && !listMultiSelection",
+          "group": "1_clipboard@4"
+        },
+        {
+          "command": "rovue.duplicateInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "2_modify@1"
         },
         {
           "command": "rovue.deleteInstance",
-          "when": "view == rovueExplorer && viewItem == rovue.instance",
-          "group": "2_instance"
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "2_modify@2"
+        },
+        {
+          "command": "rovue.renameInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group) && !listMultiSelection",
+          "group": "2_modify@3"
+        },
+        {
+          "command": "rovue.moveInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group) && !listMultiSelection",
+          "group": "2_modify@4"
+        },
+        {
+          "command": "rovue.groupAsModel",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "3_group@1"
+        },
+        {
+          "command": "rovue.groupAsFolder",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "3_group@2"
+        },
+        {
+          "command": "rovue.ungroupInstance",
+          "when": "view == rovueExplorer && viewItem == rovue.group && !listMultiSelection",
+          "group": "3_group@3"
+        },
+        {
+          "command": "rovue.createInstance",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root) && !listMultiSelection",
+          "group": "4_insert@1"
+        },
+        {
+          "submenu": "rovue.export",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group) && !listMultiSelection",
+          "group": "5_export@1"
+        },
+        {
+          "command": "rovue.help",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root)",
+          "group": "9_help@1"
+        }
+      ],
+      "rovue.copyAs": [
+        {
+          "command": "rovue.copyRelativePath",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_path@1"
+        },
+        {
+          "command": "rovue.copyAbsolutePath",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_path@2"
+        }
+      ],
+      "rovue.export": [
+        {
+          "command": "rovue.exportModel",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_format@1"
+        },
+        {
+          "command": "rovue.exportModelXml",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
+          "group": "1_format@2"
         }
       ]
-    }
+    },
+    "submenus": [
+      {
+        "id": "rovue.copyAs",
+        "label": "Copy As"
+      },
+      {
+        "id": "rovue.export",
+        "label": "Save / Export"
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",
