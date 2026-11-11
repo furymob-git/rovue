@@ -75,10 +75,12 @@ impl ProjectParser {
                 None
             };
 
-            let name = dir_path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Root".to_string());
+            let name = meta.name.clone().unwrap_or_else(|| {
+                dir_path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Root".to_string())
+            });
 
             let node = RovueNode {
                 name,
@@ -119,7 +121,7 @@ mod tests {
         std::fs::write(source.join("meta.yaml"), "ClassName: Folder\n").unwrap();
         std::fs::write(source.join("init.luau"), "return 1\n").unwrap();
 
-        let dom = ProjectParser::parse_sync_sources(&[source.clone()]).unwrap();
+        let dom = ProjectParser::parse_sync_sources(std::slice::from_ref(&source)).unwrap();
         let node = dom.get_node(&source).expect("the source root is a node");
         assert_eq!(node.name, "src");
         assert_eq!(node.script_content.as_deref(), Some("return 1\n"));

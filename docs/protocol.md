@@ -46,6 +46,9 @@ Every sync message uses the following JSON envelope:
 - `ACK`
 - `FORCE_OVERWRITE_DISK`
 - `FORCE_OVERWRITE_STUDIO`
+- `STUDIO_SUPERSEDED` (sent by the server when another Rovue plugin already owns the
+  session; the receiver stops syncing. `CLIENT_HELLO` carries `pluginVersion` for this
+  arbitration, and the newest version wins; equal versions keep the first connection.)
 
 Unknown actions must be rejected or reported instead of being silently interpreted as a different action.
 

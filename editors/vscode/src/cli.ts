@@ -13,6 +13,8 @@ export interface CliErrorPayload {
 export interface CliOptions {
   cwd: string;
   executable?: string;
+  /** The copy downloaded by the extension; never preferred over a dev build. */
+  managedExecutable?: string;
 }
 
 /** One problem the CLI found, in the shape `rovue check --json` emits. */
@@ -130,11 +132,13 @@ export class RovueCli {
     const executableName = process.platform === 'win32' ? 'rovue.exe' : 'rovue';
     const home = os.homedir();
     const workspace = this.options.cwd;
+    const managed = this.options.managedExecutable;
     return [
       path.join(workspace, 'bin', executableName),
       path.join(workspace, 'target', 'release', executableName),
       path.join(workspace, 'target', 'debug', executableName),
-      path.join(home, '.cargo', 'bin', executableName)
+      path.join(home, '.cargo', 'bin', executableName),
+      ...(managed ? [managed] : [])
     ];
   }
 

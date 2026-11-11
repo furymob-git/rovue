@@ -87,6 +87,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       .catch(() => undefined)
       .then(async () => {
         await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), '-a', name, value]);
+        this.explorer.refresh(node.parent || node);
         if (this.node === node) await this.render();
       })
       .catch((error) => {
@@ -100,6 +101,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       .catch(() => undefined)
       .then(async () => {
         await this.cliForNode(node).runJson(['reset', this.explorer.fsPath(node), '-a', name]);
+        this.explorer.refresh(node.parent || node);
         if (this.node === node) await this.render();
       })
       .catch((error) => {
@@ -146,6 +148,9 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       .catch(() => undefined)
       .then(async () => {
         await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), `--${key}`, value]);
+        // A `Name` edit can renumber duplicate sibling folders, so the parent
+        // list — not only this item — is what has to be re-read from disk.
+        this.explorer.refresh(node.parent || node);
         if (this.node === node) await this.render();
       })
       .catch((error) => {

@@ -1,5 +1,6 @@
 use anyhow::Result;
 use colored::Colorize;
+use rovue_core::naming::normalize_siblings;
 use serde_json::json;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -87,10 +88,21 @@ pub fn execute(path: PathBuf, force: bool, dry_run: bool, json_mode: bool) -> Re
         }
     }
 
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+
     if path.is_dir() {
         fs::remove_dir_all(&path)?;
     } else {
         fs::remove_file(&path)?;
+    }
+
+    // Removing one of two `Foo` siblings leaves the other alone: its number and
+    // `Name` override disappear, so it becomes `Foo` again.
+    if let Some(parent) = parent {
+        normalize_siblings(&parent)?;
     }
 
     if json_mode {

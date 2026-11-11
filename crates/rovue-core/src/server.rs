@@ -105,6 +105,13 @@ impl ClientRegistry {
         self.lock().insert(id, ClientEntry { tx, abort });
     }
 
+    /// Queue one message for a single client, if it is still registered.
+    fn send_to(&self, id: ClientId, message: Message) {
+        if let Some(entry) = self.lock().get(&id) {
+            let _ = entry.tx.try_send(message);
+        }
+    }
+
     /// Drop a client and stop its forward task. Idempotent: removing an
     /// already-evicted id is a no-op, so the RAII guard can always remove both
     /// registries safely.
@@ -207,6 +214,7 @@ struct ClientGuard {
     id: ClientId,
     clients: Arc<ClientRegistry>,
     test_clients: Arc<ClientRegistry>,
+    active_studio: Arc<StdMutex<Option<ActiveStudio>>>,
 }
 
 impl Drop for ClientGuard {
@@ -215,6 +223,126 @@ impl Drop for ClientGuard {
         // The same session may also be registered as a test client; the id is
         // shared, so the same entry can never be left behind.
         self.test_clients.remove(self.id);
+        // Release the Studio lease so the next plugin that connects is not
+        // mistaken for a second, unwanted session.
+        let mut lease = self
+            .active_studio
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if lease
+            .as_ref()
+            .is_some_and(|active| active.client_id == self.id)
+        {
+            *lease = None;
+        }
+    }
+}
+
+/// The one Studio connection allowed to sync. Two plugins (a Creator Store
+/// copy and a local build) would otherwise both apply every change, doubling
+/// each edit in the place. The newest plugin wins; between equal versions the
+/// first connection keeps the slot, so a second copy never steals a running
+/// session on connect.
+#[derive(Clone, Debug)]
+struct ActiveStudio {
+    client_id: ClientId,
+    plugin_version: String,
+}
+
+/// Compare dotted numeric versions (`0.1.6`, `v0.1.6`, `0.1.6-dev`). A version
+/// that cannot be parsed never displaces a parseable one.
+fn plugin_version_is_newer(candidate: &str, current: &str) -> bool {
+    fn parse(version: &str) -> Option<Vec<u64>> {
+        let core = version
+            .trim()
+            .trim_start_matches('v')
+            .split(['-', '+'])
+            .next()?;
+        let parts = core
+            .split('.')
+            .map(str::parse::<u64>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .ok()?;
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts)
+        }
+    }
+
+    let (Some(candidate), Some(current)) = (parse(candidate), parse(current)) else {
+        return false;
+    };
+    let length = candidate.len().max(current.len());
+    for index in 0..length {
+        let left = candidate.get(index).copied().unwrap_or(0);
+        let right = current.get(index).copied().unwrap_or(0);
+        if left != right {
+            return left > right;
+        }
+    }
+    false
+}
+
+/// The outcome of asking for the single Studio slot.
+struct StudioClaim {
+    /// Whether this connection now owns the slot.
+    won: bool,
+    /// The version of the session the slot held on the other side of the
+    /// decision: the displaced owner when this connection won, the current
+    /// owner when it lost.
+    active_version: Option<String>,
+    /// The session this connection displaced, if any. It is removed by the
+    /// caller after the notice has had a chance to reach it.
+    previous_client_id: Option<ClientId>,
+}
+
+fn claim_studio_session(
+    active: &StdMutex<Option<ActiveStudio>>,
+    client_id: ClientId,
+    plugin_version: &str,
+) -> StudioClaim {
+    let mut lease = active
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match lease.clone() {
+        None => {
+            *lease = Some(ActiveStudio {
+                client_id,
+                plugin_version: plugin_version.to_string(),
+            });
+            StudioClaim {
+                won: true,
+                active_version: None,
+                previous_client_id: None,
+            }
+        }
+        Some(current) if current.client_id == client_id => {
+            if let Some(slot) = lease.as_mut() {
+                slot.plugin_version = plugin_version.to_string();
+            }
+            StudioClaim {
+                won: true,
+                active_version: None,
+                previous_client_id: None,
+            }
+        }
+        Some(current) if plugin_version_is_newer(plugin_version, &current.plugin_version) => {
+            *lease = Some(ActiveStudio {
+                client_id,
+                plugin_version: plugin_version.to_string(),
+            });
+            StudioClaim {
+                won: true,
+                active_version: Some(current.plugin_version),
+                previous_client_id: Some(current.client_id),
+            }
+        }
+        Some(current) => StudioClaim {
+            won: false,
+            active_version: Some(current.plugin_version),
+            previous_client_id: None,
+        },
     }
 }
 
@@ -524,6 +652,7 @@ impl RovueServer {
 
         let clients: Arc<ClientRegistry> = Arc::new(ClientRegistry::new());
         let test_clients: Arc<ClientRegistry> = Arc::new(ClientRegistry::new());
+        let active_studio: Arc<StdMutex<Option<ActiveStudio>>> = Arc::new(StdMutex::new(None));
         let studio_hello: Arc<Mutex<Option<SyncPayload>>> = Arc::new(Mutex::new(None));
         let pending_disk_sync: Arc<Mutex<Vec<Tx>>> = Arc::new(Mutex::new(Vec::new()));
         // A forced push needs the current Studio tree to know what to remove,
@@ -802,6 +931,7 @@ impl RovueServer {
             };
             let clients_ref = Arc::clone(&clients);
             let test_clients_ref = Arc::clone(&test_clients);
+            let active_studio_ref = Arc::clone(&active_studio);
             let studio_hello_ref = Arc::clone(&studio_hello);
             let pending_disk_sync_ref = Arc::clone(&pending_disk_sync);
             let pending_studio_sync_ref = Arc::clone(&pending_studio_sync);
@@ -818,6 +948,7 @@ impl RovueServer {
                     stream,
                     clients_ref,
                     test_clients_ref,
+                    active_studio_ref,
                     studio_hello_ref,
                     pending_disk_sync_ref,
                     pending_studio_sync_ref,
@@ -939,6 +1070,7 @@ async fn handle_connection(
     stream: TcpStream,
     clients: Arc<ClientRegistry>,
     test_clients: Arc<ClientRegistry>,
+    active_studio: Arc<StdMutex<Option<ActiveStudio>>>,
     studio_hello: Arc<Mutex<Option<SyncPayload>>>,
     pending_disk_sync: Arc<Mutex<Vec<Tx>>>,
     pending_studio_sync: Arc<Mutex<Vec<Tx>>>,
@@ -1117,6 +1249,7 @@ async fn handle_connection(
         id: client_id,
         clients: Arc::clone(&clients),
         test_clients: Arc::clone(&test_clients),
+        active_studio: Arc::clone(&active_studio),
     };
 
     let watch_dir_clone = watch_dir.clone();
@@ -1594,6 +1727,48 @@ async fn handle_connection(
                     SyncAction::ClientHello | SyncAction::RunTests | SyncAction::TestResult
                 ) {
                     if payload.action == SyncAction::ClientHello && payload.source == "STUDIO" {
+                        // A plugin that names its version enters the single-Studio
+                        // arbitration. Older plugins omit it and keep the legacy
+                        // behaviour, so an upgrade never evicts a session that
+                        // cannot understand the notice.
+                        if let Some(plugin_version) =
+                            payload.data.get("pluginVersion").and_then(Value::as_str)
+                        {
+                            let claim =
+                                claim_studio_session(&active_studio, client_id, plugin_version);
+                            if let Some(active_version) = claim.active_version {
+                                let notice = SyncPayload::new(
+                                    SyncAction::StudioSuperseded,
+                                    json!({
+                                        "reason": "another Rovue plugin owns this server",
+                                        "pluginVersion": plugin_version,
+                                        "activeVersion": active_version,
+                                        "won": claim.won,
+                                    }),
+                                );
+                                let text = serde_json::to_string(&notice).ok();
+                                if claim.won {
+                                    // The displaced session is about to be closed; let
+                                    // it read the notice before its forward task stops.
+                                    if let (Some(previous), Some(text)) =
+                                        (claim.previous_client_id, text)
+                                    {
+                                        clients.send_to(previous, Message::Text(text));
+                                        tokio::time::sleep(Duration::from_millis(150)).await;
+                                        clients.remove(previous);
+                                    }
+                                } else {
+                                    if let Some(text) = text {
+                                        let _ = tx.send(Message::Text(text)).await;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(150)).await;
+                                    // This connection must not read or write sync state:
+                                    // the registered plugin is the only authority.
+                                    return Ok(());
+                                }
+                            }
+                        }
+
                         studio_transaction_id = Some(payload.transaction_id.clone());
                         studio_engine_version = payload
                             .data
@@ -2612,6 +2787,45 @@ mod tests {
         assert!(!is_health_probe(&real));
     }
 
+    #[tokio::test]
+    async fn the_newest_plugin_claims_the_studio_slot() {
+        let active = StdMutex::new(None);
+        let first = ClientId::next();
+        let claim = claim_studio_session(&active, first, "0.1.6");
+        assert!(claim.won);
+        assert!(claim.active_version.is_none());
+
+        // A second copy at the same version must not steal a running session.
+        let second = ClientId::next();
+        let claim = claim_studio_session(&active, second, "0.1.6");
+        assert!(!claim.won);
+        assert_eq!(claim.active_version.as_deref(), Some("0.1.6"));
+
+        // A newer copy displaces it and names the session to close.
+        let claim = claim_studio_session(&active, second, "0.1.7");
+        assert!(claim.won);
+        assert_eq!(claim.previous_client_id, Some(first));
+
+        // A repeated hello from the owner keeps the slot without a notice.
+        let claim = claim_studio_session(&active, second, "0.1.7");
+        assert!(claim.won);
+        assert!(claim.active_version.is_none());
+    }
+
+    #[test]
+    fn only_a_newer_plugin_version_displaces_the_active_session() {
+        assert!(plugin_version_is_newer("0.1.6", "0.1.5"));
+        assert!(plugin_version_is_newer("v0.1.10", "0.1.9"));
+        assert!(plugin_version_is_newer("1.0.0", "0.99.99"));
+        assert!(plugin_version_is_newer("0.1.6-dev", "0.1.5"));
+        assert!(!plugin_version_is_newer("0.1.5", "0.1.6"));
+        // Equal versions keep the first session: a duplicate copy must not
+        // steal a running connection.
+        assert!(!plugin_version_is_newer("0.1.6", "0.1.6"));
+        assert!(!plugin_version_is_newer("garbage", "0.1.6"));
+        assert!(!plugin_version_is_newer("0.1.6", "garbage"));
+    }
+
     #[test]
     fn a_workspace_diff_ignores_everything_outside_its_sources() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2638,7 +2852,11 @@ mod tests {
         );
 
         let config_dir = root.join("packages/plugin");
-        let targets = workspace_watch_targets(&[source.clone()], root, &[config_dir.clone()]);
+        let targets = workspace_watch_targets(
+            std::slice::from_ref(&source),
+            root,
+            std::slice::from_ref(&config_dir),
+        );
         assert!(targets
             .iter()
             .any(|(path, mode)| path == &source && matches!(mode, RecursiveMode::Recursive)));
@@ -2844,6 +3062,7 @@ mod tests {
                 id,
                 clients: Arc::clone(&clients),
                 test_clients: Arc::clone(&test_clients),
+                active_studio: Arc::new(StdMutex::new(None)),
             };
         }
 

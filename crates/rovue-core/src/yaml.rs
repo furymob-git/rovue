@@ -10,6 +10,17 @@ pub struct MetaFile {
     #[serde(rename = "ClassName")]
     pub class_name: String,
 
+    /// The Roblox name when it differs from the directory name.
+    ///
+    /// Roblox allows two siblings with the same name and names containing
+    /// characters a filesystem cannot hold. The directory is therefore a
+    /// storage key, not the source of truth: duplicates become `Foo (1)` and
+    /// `Foo (2)` on disk and both keep `Name: Foo` here. An absent value means
+    /// the directory name is the instance name, which keeps every existing
+    /// project unchanged.
+    #[serde(rename = "Name", default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
     #[serde(
         rename = "Properties",
         default,
@@ -32,6 +43,7 @@ impl MetaFile {
     pub fn new(class_name: impl Into<String>) -> Self {
         Self {
             class_name: class_name.into(),
+            name: None,
             properties: BTreeMap::new(),
             attributes: None,
             tags: None,
@@ -53,6 +65,7 @@ impl MetaFile {
 
         let raw_val: serde_yaml::Value = serde_yaml::from_str(content)?;
         let mut class_name = String::from("Folder");
+        let mut name = None;
         let mut properties = BTreeMap::new();
         let mut attributes = None;
         let mut tags = None;
@@ -64,6 +77,13 @@ impl MetaFile {
                     "ClassName" => {
                         if let Some(s) = v.as_str() {
                             class_name = s.to_string();
+                        }
+                    }
+                    "Name" => {
+                        if let Some(s) = v.as_str() {
+                            if !s.is_empty() {
+                                name = Some(s.to_string());
+                            }
                         }
                     }
                     "Properties" => {
@@ -96,12 +116,12 @@ impl MetaFile {
                         }
                     }
                     other => {
-                        // A top-level key that is not one of the four is a
-                        // typo (`Propertes:`), and folding it into `properties`
+                        // A top-level key that is not one of the known keys is
+                        // a typo (`Propertes:`), and folding it into `properties`
                         // would silently turn it into a real property. Refuse
                         // it instead so the mistake surfaces.
                         return Err(RovueError::Generic(format!(
-                            "Unknown top-level key '{other}' in meta.yaml. Expected ClassName, Properties, Attributes or Tags."
+                            "Unknown top-level key '{other}' in meta.yaml. Expected ClassName, Name, Properties, Attributes or Tags."
                         )));
                     }
                 }
@@ -122,6 +142,7 @@ impl MetaFile {
 
         Ok(Self {
             class_name,
+            name,
             properties: canonical_properties,
             attributes,
             tags,
@@ -134,6 +155,10 @@ impl MetaFile {
             "ClassName: {}\n",
             quote_yaml_scalar(&self.class_name)
         ));
+
+        if let Some(ref name) = self.name {
+            out.push_str(&format!("Name: {}\n", quote_yaml_scalar(name)));
+        }
 
         if let Some(ref tags) = self.tags {
             if !tags.is_empty() {
@@ -342,6 +367,15 @@ mod tests {
         let yaml = meta.to_string().expect("serialize");
         let parsed = MetaFile::parse(&yaml).expect("reparse");
         assert_eq!(parsed, meta, "round trip lost a name:\n{yaml}");
+    }
+
+    #[test]
+    fn a_name_that_differs_from_the_folder_round_trips() {
+        let mut meta = MetaFile::new("Part");
+        meta.name = Some("Street (2)".to_string());
+        let yaml = meta.to_string().unwrap();
+        assert!(yaml.contains("Name: Street (2)"), "{yaml}");
+        assert_eq!(MetaFile::parse(&yaml).unwrap(), meta);
     }
 
     #[test]

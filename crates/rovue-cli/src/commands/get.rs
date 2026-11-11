@@ -34,6 +34,7 @@ pub fn execute(
             &meta.properties,
             all,
             Some(&dir_path),
+            meta.name.as_deref(),
         );
         println!("{}", serde_json::to_string_pretty(&full_schema)?);
         return Ok(());
@@ -41,10 +42,12 @@ pub fn execute(
 
     let query = crate::args::ParsedTargetArgs::parse(extra_args);
 
-    let auto_name = dir_path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "Root".to_string());
+    let auto_name = meta.name.clone().unwrap_or_else(|| {
+        dir_path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Root".to_string())
+    });
 
     let auto_parent = dir_path
         .parent()
@@ -53,7 +56,7 @@ pub fn execute(
 
     if !query.has_any_query() {
         let mut display_meta = meta.clone();
-        if !display_meta.properties.contains_key("Name") {
+        if display_meta.name.is_none() && !display_meta.properties.contains_key("Name") {
             display_meta
                 .properties
                 .insert("Name".to_string(), serde_yaml::Value::String(auto_name));
@@ -84,9 +87,13 @@ pub fn execute(
             }
             if prop_name.eq_ignore_ascii_case("Name") {
                 let name_val = meta
-                    .properties
-                    .get("Name")
-                    .and_then(|v| v.as_str().map(String::from))
+                    .name
+                    .clone()
+                    .or_else(|| {
+                        meta.properties
+                            .get("Name")
+                            .and_then(|value| value.as_str().map(String::from))
+                    })
                     .unwrap_or(auto_name);
                 if json_mode {
                     println!("{}", json!({ "Name": name_val }));

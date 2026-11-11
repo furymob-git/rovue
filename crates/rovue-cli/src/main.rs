@@ -11,7 +11,7 @@ mod commands;
 #[command(
     name = "rovue",
     author = "furymob-git",
-    version = "0.1.0",
+    version = env!("CARGO_PKG_VERSION"),
     disable_version_flag = true,
     about = "Rovue - High-Performance Two-Way Roblox Engine CLI",
     long_about = "Rovue synchronizes, inspects, and manages Roblox engine files with strict reflection validation."
@@ -64,6 +64,26 @@ pub enum ImportFormat {
             help = "Continue when files cannot be represented by the initial Rovue subset"
         )]
         allow_lossy: bool,
+    },
+
+    #[command(about = "Insert a .rbxm or .rbxmx model into a Rovue instance directory")]
+    Model {
+        #[arg(value_name = "FILE", help = "Roblox model file (.rbxm or .rbxmx)")]
+        file: PathBuf,
+
+        #[arg(
+            short,
+            long,
+            default_value = "src",
+            help = "Existing instance directory that receives the model"
+        )]
+        output: PathBuf,
+
+        #[arg(
+            long,
+            help = "Project directory used to write Instance property references"
+        )]
+        project_root: Option<PathBuf>,
     },
 }
 
@@ -193,6 +213,9 @@ pub enum Commands {
 
     #[command(about = "Get reflection information for editor integrations")]
     Info {
+        #[arg(long, help = "Report the CLI version (machine-readable with --json)")]
+        version: bool,
+
         #[arg(long, help = "Include creatable Roblox classes")]
         classes: bool,
 
@@ -658,6 +681,11 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 allow_lossy,
                 json,
             )?,
+            ImportFormat::Model {
+                file,
+                output,
+                project_root,
+            } => commands::import::execute_model(file, output, project_root, json)?,
         },
 
         Commands::Sourcemap {
@@ -675,17 +703,24 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
         }
 
         Commands::Info {
+            version,
             classes,
             explorer_orders,
             value_compatibility,
         } => {
-            if !classes && !explorer_orders && !value_compatibility {
+            if !version && !classes && !explorer_orders && !value_compatibility {
                 return Err(anyhow::anyhow!(
-                    "info requires at least one flag: --classes, --explorer-orders, or --value-compatibility"
+                    "info requires at least one flag: --version, --classes, --explorer-orders, or --value-compatibility"
                 ));
             }
 
             let mut response = serde_json::Map::new();
+            if version {
+                response.insert(
+                    "version".to_string(),
+                    serde_json::Value::String(env!("CARGO_PKG_VERSION").to_string()),
+                );
+            }
             if value_compatibility {
                 response.insert(
                     "valueCompatibility".to_string(),
@@ -712,9 +747,16 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             if json {
                 println!("{}", serde_json::Value::Object(response));
             } else {
+                let only_version = version && !classes && !explorer_orders && !value_compatibility;
                 let only_classes = classes && !explorer_orders && !value_compatibility;
                 let only_explorer_orders = explorer_orders && !classes && !value_compatibility;
 
+                if only_version {
+                    println!("rovue {}", env!("CARGO_PKG_VERSION"));
+                }
+                if version && !only_version {
+                    println!("Version: {}", env!("CARGO_PKG_VERSION"));
+                }
                 if classes && !only_classes {
                     if let Some(items) = response["classes"].as_array() {
                         println!("Creatable classes: {}", items.len());

@@ -318,7 +318,7 @@ export interface MetaSchema {
 /**
  * Completion for one `meta.yaml` context.
  *
- * An empty `contextKeys` offers the four top-level keys; `ClassName` offers the
+ * An empty `contextKeys` offers the top-level keys; `ClassName` offers the
  * creatable classes the CLI reported; `Properties` offers only the valid
  * properties that are not written yet, so the list shrinks as the file fills
  * up. Attributes are free-form and tags come from the project, not the schema.
@@ -342,6 +342,7 @@ export function metaCompletions(
   if (!context) {
     return [
       { label: 'ClassName', kind: 'key', insertText: 'ClassName: ', documentation: 'Roblox ClassName of this instance. Defaults to Folder.' },
+      { label: 'Name', kind: 'key', insertText: 'Name: ', documentation: 'Roblox name when it differs from the folder name (duplicate siblings or unsafe characters).' },
       { label: 'Properties', kind: 'key', insertText: 'Properties:', documentation: 'Reflected properties, written alphabetically.' },
       { label: 'Attributes', kind: 'key', insertText: 'Attributes:', documentation: 'Free-form Roblox attributes.' },
       { label: 'Tags', kind: 'key', insertText: 'Tags:', documentation: 'CollectionService tags.' }

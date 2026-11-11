@@ -7,6 +7,8 @@ pub mod dom;
 pub mod glob;
 pub mod import;
 pub mod meta_check;
+pub mod model_import;
+pub mod naming;
 pub mod parser;
 pub mod protocol;
 pub mod reflection;

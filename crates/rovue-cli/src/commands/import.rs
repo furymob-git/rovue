@@ -1,6 +1,7 @@
 use anyhow::Result;
 use colored::Colorize;
 use rovue_core::import::{import_rojo, RojoImportOptions};
+use rovue_core::model_import::{import_model, ModelImportOptions};
 use std::path::PathBuf;
 
 pub fn execute_rojo(
@@ -77,6 +78,43 @@ pub fn execute_rojo(
             println!(
                 "  Report: {}",
                 report.output.join(".rovue-import-report.json").display()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+pub fn execute_model(
+    file: PathBuf,
+    output: PathBuf,
+    project_root: Option<PathBuf>,
+    json_mode: bool,
+) -> Result<()> {
+    let project_root = project_root.unwrap_or(std::env::current_dir()?);
+    let report = import_model(&ModelImportOptions {
+        source: file,
+        output_dir: output,
+        project_root,
+    })?;
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "{} Inserted {} instance(s) and {} script(s) from {}",
+            "✓".green().bold(),
+            report.imported_instances,
+            report.imported_scripts,
+            report.source.display()
+        );
+        println!("  Into: {}", report.output.display());
+        for warning in &report.warnings {
+            println!(
+                "  {} {}: {}",
+                "warning".yellow().bold(),
+                warning.path.display(),
+                warning.reason
             );
         }
     }

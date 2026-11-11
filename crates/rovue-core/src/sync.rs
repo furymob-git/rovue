@@ -246,9 +246,10 @@ impl SyncEngine {
             let target = rule.target.trim().replace('.', "/");
             let rule_src = rule.src.display().to_string().replace('\\', "/");
             let rule_src_clean = rule_src.trim_matches('/');
-            let rule_src_relative = if rule_src_clean == "." || rule_src_clean.is_empty() {
-                ""
-            } else if !root_clean.is_empty() && rule_src_clean == root_clean {
+            let rule_src_relative = if rule_src_clean == "."
+                || rule_src_clean.is_empty()
+                || (!root_clean.is_empty() && rule_src_clean == root_clean)
+            {
                 ""
             } else if !root_clean.is_empty()
                 && rule_src_clean.starts_with(&format!("{}/", root_clean))

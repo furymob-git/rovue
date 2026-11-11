@@ -2,7 +2,7 @@
   "name": "rovue-vscode",
   "displayName": "Rovue",
   "description": "A Rust-powered Roblox project workflow for VS Code.",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "publisher": "furymob-git",
   "repository": {
     "type": "git",
@@ -81,6 +81,22 @@
         "title": "Rovue: Select Executable"
       },
       {
+        "command": "rovue.installCli",
+        "title": "Rovue: Install CLI"
+      },
+      {
+        "command": "rovue.updateCli",
+        "title": "Rovue: Update CLI"
+      },
+      {
+        "command": "rovue.uninstallCli",
+        "title": "Rovue: Uninstall CLI"
+      },
+      {
+        "command": "rovue.installPlugin",
+        "title": "Rovue: Install Roblox Studio Plugin"
+      },
+      {
         "command": "rovue.startServer",
         "title": "Rovue: Start Server",
         "icon": "$(play)"
@@ -126,8 +142,12 @@
       },
       {
         "command": "rovue.createInstance",
-        "title": "Insert…",
+        "title": "Insert Instance",
         "icon": "$(add)"
+      },
+      {
+        "command": "rovue.insertModel",
+        "title": "Insert Model…"
       },
       {
         "command": "rovue.cutInstance",
@@ -140,6 +160,10 @@
       {
         "command": "rovue.pasteInto",
         "title": "Paste Into"
+      },
+      {
+        "command": "rovue.pasteIntoPick",
+        "title": "Paste Into…"
       },
       {
         "command": "rovue.duplicateInstance",
@@ -193,6 +217,30 @@
       {
         "command": "rovue.selectNode",
         "title": "Rovue: Select Instance"
+      },
+      {
+        "command": "rovue.revealInExplorer",
+        "title": "Reveal in VS Code Explorer"
+      },
+      {
+        "command": "rovue.revealInOSExplorer",
+        "title": "Reveal in File Explorer"
+      },
+      {
+        "command": "rovue.selectParent",
+        "title": "Select Parent(s)"
+      },
+      {
+        "command": "rovue.selectChildren",
+        "title": "Select Children"
+      },
+      {
+        "command": "rovue.expandAll",
+        "title": "Expand All"
+      },
+      {
+        "command": "rovue.collapseAll",
+        "title": "Collapse All"
       }
     ],
     "viewsContainers": {
@@ -219,6 +267,12 @@
           "icon": "resources/rovue.svg",
           "type": "webview",
           "when": "rovue.active"
+        },
+        {
+          "id": "rovueSetup",
+          "name": "Setup",
+          "icon": "resources/rovue.svg",
+          "when": "rovue.setupVisible"
         }
       ]
     },
@@ -272,6 +326,11 @@
           "group": "1_clipboard@4"
         },
         {
+          "command": "rovue.pasteIntoPick",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root) && rovue.clipboard && !listMultiSelection",
+          "group": "1_clipboard@5"
+        },
+        {
           "command": "rovue.duplicateInstance",
           "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group)",
           "group": "2_modify@1"
@@ -307,9 +366,24 @@
           "group": "3_group@3"
         },
         {
-          "command": "rovue.createInstance",
-          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root) && !listMultiSelection",
-          "group": "4_insert@1"
+          "submenu": "rovue.insert",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project) && !listMultiSelection",
+          "group": "3_group@4"
+        },
+        {
+          "submenu": "rovue.hierarchy",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "3_group@5"
+        },
+        {
+          "command": "rovue.revealInExplorer",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "6_reveal@1"
+        },
+        {
+          "command": "rovue.revealInOSExplorer",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "6_reveal@2"
         },
         {
           "submenu": "rovue.export",
@@ -346,7 +420,53 @@
           "group": "1_format@2"
         }
       ],
+      "rovue.insert": [
+        {
+          "command": "rovue.createInstance",
+          "group": "1_instance@1"
+        },
+        {
+          "command": "rovue.insertModel",
+          "group": "2_model@1"
+        }
+      ],
+      "rovue.hierarchy": [
+        {
+          "command": "rovue.selectParent",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "1_navigate@1"
+        },
+        {
+          "command": "rovue.selectChildren",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "1_navigate@2"
+        },
+        {
+          "command": "rovue.expandAll",
+          "group": "2_visibility@1"
+        },
+        {
+          "command": "rovue.collapseAll",
+          "group": "2_visibility@2"
+        }
+      ],
       "commandPalette": [
+        {
+          "command": "rovue.installCli",
+          "when": "!rovue.cliAvailable"
+        },
+        {
+          "command": "rovue.updateCli",
+          "when": "rovue.cliUpdateAvailable"
+        },
+        {
+          "command": "rovue.uninstallCli",
+          "when": "rovue.cliManaged"
+        },
+        {
+          "command": "rovue.installPlugin",
+          "when": "rovue.cliAvailable"
+        },
         {
           "command": "rovue.push",
           "when": "false"
@@ -360,6 +480,10 @@
           "when": "false"
         },
         {
+          "command": "rovue.insertModel",
+          "when": "false"
+        },
+        {
           "command": "rovue.cutInstance",
           "when": "false"
         },
@@ -369,6 +493,10 @@
         },
         {
           "command": "rovue.pasteInto",
+          "when": "false"
+        },
+        {
+          "command": "rovue.pasteIntoPick",
           "when": "false"
         },
         {
@@ -418,6 +546,30 @@
         {
           "command": "rovue.selectNode",
           "when": "false"
+        },
+        {
+          "command": "rovue.revealInExplorer",
+          "when": "false"
+        },
+        {
+          "command": "rovue.revealInOSExplorer",
+          "when": "false"
+        },
+        {
+          "command": "rovue.selectParent",
+          "when": "false"
+        },
+        {
+          "command": "rovue.selectChildren",
+          "when": "false"
+        },
+        {
+          "command": "rovue.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "rovue.collapseAll",
+          "when": "false"
         }
       ]
     },
@@ -429,6 +581,51 @@
       {
         "id": "rovue.export",
         "label": "Save / Export"
+      },
+      {
+        "id": "rovue.insert",
+        "label": "Insert"
+      },
+      {
+        "id": "rovue.hierarchy",
+        "label": "Hierarchy"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "rovue.deleteInstance",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == 'rovueExplorer' && listFocus && !inputFocus"
+      },
+      {
+        "command": "rovue.renameInstance",
+        "key": "f2",
+        "when": "focusedView == 'rovueExplorer' && listFocus && !inputFocus && !listMultiSelection"
+      },
+      {
+        "command": "rovue.cutInstance",
+        "key": "ctrl+x",
+        "mac": "cmd+x",
+        "when": "focusedView == 'rovueExplorer' && listFocus && !inputFocus"
+      },
+      {
+        "command": "rovue.copyInstance",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "focusedView == 'rovueExplorer' && listFocus && !inputFocus"
+      },
+      {
+        "command": "rovue.pasteInto",
+        "key": "ctrl+v",
+        "mac": "cmd+v",
+        "when": "focusedView == 'rovueExplorer' && listFocus && !inputFocus && !listMultiSelection && rovue.clipboard"
+      },
+      {
+        "command": "rovue.duplicateInstance",
+        "key": "ctrl+d",
+        "mac": "cmd+d",
+        "when": "focusedView == 'rovueExplorer' && listFocus && !inputFocus"
       }
     ]
   },

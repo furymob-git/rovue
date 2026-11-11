@@ -141,7 +141,7 @@ const metaSchema = {
 
 assert.deepEqual(
   language.metaCompletions(metaDocument, metaSchema, []).map((item) => item.label),
-  ['ClassName', 'Properties', 'Attributes', 'Tags']
+  ['ClassName', 'Name', 'Properties', 'Attributes', 'Tags']
 );
 assert.deepEqual(
   language.metaCompletions(metaDocument, metaSchema, ['ClassName']).map((item) => item.label),

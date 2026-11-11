@@ -344,6 +344,7 @@ impl DiffEngine {
 
             let meta = MetaFile {
                 class_name: item.class_name.clone(),
+                name: None,
                 properties: yaml_properties,
                 attributes: yaml_attributes,
                 tags: item.tags.clone(),

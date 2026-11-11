@@ -1,5 +1,9 @@
 use anyhow::Result;
 use colored::Colorize;
+use rovue_core::naming::{
+    apply_directory_renames, directory_entries, name_override, normalize_siblings,
+    unique_storage_name,
+};
 use rovue_core::reflection::ReflectionEngine;
 use rovue_core::types::RobloxTypeParser;
 use rovue_core::yaml::MetaFile;
@@ -68,12 +72,17 @@ pub fn execute(
     }
 
     let final_name = instance_name.unwrap_or_else(|| class_name.clone());
-    let target_dir = parent_path.join(&final_name);
+    // Two Roblox siblings may share a name, but one directory cannot. The
+    // directory gets a unique alias; meta.yaml keeps the actual name.
+    let mut used = directory_entries(&parent_path);
+    let directory_name = unique_storage_name(&final_name, &class_name, &mut used);
+    let target_dir = parent_path.join(&directory_name);
 
     fs::create_dir_all(&target_dir)?;
 
     let meta_path = target_dir.join("meta.yaml");
     let mut meta = MetaFile::new(&class_name);
+    meta.name = name_override(&final_name, &directory_name);
 
     for (k, v) in extra_properties {
         let canonical_key =
@@ -108,6 +117,11 @@ pub fn execute(
             fs::write(init_path, code_template)?;
         }
     }
+
+    // A second `Foo` turns the first storage folder into `Foo (1)` too; a
+    // removed duplicate later returns the survivor to `Foo`.
+    let renames = normalize_siblings(&parent_path)?;
+    let target_dir = apply_directory_renames(&target_dir, &renames);
 
     if json_mode {
         println!(

@@ -1767,7 +1767,7 @@ impl ReflectionEngine {
         set_props: &BTreeMap<String, serde_yaml::Value>,
         all: bool,
     ) -> Value {
-        Self::get_full_schema_for_path(class_name, set_props, all, None)
+        Self::get_full_schema_for_path(class_name, set_props, all, None, None)
     }
 
     pub fn get_full_schema_for_path(
@@ -1775,14 +1775,15 @@ impl ReflectionEngine {
         set_props: &BTreeMap<String, serde_yaml::Value>,
         all: bool,
         dir_path: Option<&Path>,
+        instance_name: Option<&str>,
     ) -> Value {
         let db_opt = get_database().ok();
         let mut properties_map = Map::new();
 
         let (auto_name, auto_parent, auto_source) = if let Some(path) = dir_path {
-            let name = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
+            let name = instance_name
+                .map(str::to_string)
+                .or_else(|| path.file_name().map(|s| s.to_string_lossy().to_string()))
                 .unwrap_or_else(|| "Root".to_string());
             let parent = path
                 .parent()

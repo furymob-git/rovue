@@ -472,6 +472,21 @@ mainTrove:Connect(networkClient.OnMessage, function(payload: any)
 		return
 	end
 
+	-- Another plugin (a Creator Store copy or a local build) owns the server.
+	-- Two plugins applying the same changes would double every edit in the
+	-- place, so this session stops instead of retrying forever.
+	if payload.action == "STUDIO_SUPERSEDED" then
+		local data = payload.data or {}
+		local message = string.format(
+			"Another Rovue plugin is newer (%s); this session stopped to avoid writing twice.",
+			tostring(data.activeVersion or "?")
+		)
+		networkClient:Warn("[Rovue] " .. message)
+		panel.log("warning", message)
+		stopSync("Superseded by a newer Rovue plugin")
+		return
+	end
+
 	if payload.action == "SYNC_HANDSHAKE" then
 		local data = payload.data or {}
 		-- Kept for the transfers: a push needs the sync scope to photograph the

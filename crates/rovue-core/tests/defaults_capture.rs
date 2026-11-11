@@ -32,15 +32,14 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Serialises the two tests because `ROVUE_DEFAULTS_DIR` is process-wide.
-static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Serialises the two tests because `ROVUE_DEFAULTS_DIR` is process-wide. A
+/// tokio mutex is used so the guard can legitimately span the test's awaits.
+static STORE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A private machine store for one test, so the real user cache is never read
 /// or written. The guard must live for the whole test.
-fn isolated_store(label: &str) -> std::sync::MutexGuard<'static, ()> {
-    let guard = STORE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+async fn isolated_store(label: &str) -> tokio::sync::MutexGuard<'static, ()> {
+    let guard = STORE_LOCK.lock().await;
     let directory = std::env::temp_dir().join(format!(
         "rovue-defaults-store-{}-{label}",
         std::process::id()
@@ -179,7 +178,7 @@ async fn serve(root: &Path, watch_dir: &Path, port: u16) {
 
 #[tokio::test]
 async fn a_chunked_capture_lands_in_the_machine_store_as_a_usable_file() {
-    let _store = isolated_store("chunked");
+    let _store = isolated_store("chunked").await;
     let (root, watch_dir) = project("Capture");
     let port = free_port();
     serve(root.path(), &watch_dir, port).await;
@@ -252,7 +251,7 @@ async fn a_chunked_capture_lands_in_the_machine_store_as_a_usable_file() {
 
 #[tokio::test]
 async fn a_machine_that_already_has_a_capture_is_not_asked_again() {
-    let _store = isolated_store("seeded");
+    let _store = isolated_store("seeded").await;
     let (root, watch_dir) = project("AlreadyCaptured");
     let mut seeded =
         DefaultRegistry::with_origin(Some(ENGINE.to_string()), Some("rovue-plugin".to_string()));

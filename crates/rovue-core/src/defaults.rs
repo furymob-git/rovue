@@ -445,9 +445,7 @@ fn load_configured() -> Option<(DefaultRegistry, PathBuf)> {
             // fail only on a computer that has synced. Only an explicit store
             // (`ROVUE_DEFAULTS_DIR`) opts a unit test in.
             #[cfg(test)]
-            if std::env::var_os(ENV_DIR).is_none() {
-                return None;
-            }
+            std::env::var_os(ENV_DIR)?;
             store_dir()
                 .map(|directory| directory.join(FILE_NAME))
                 .filter(|path| path.is_file())

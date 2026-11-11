@@ -35,6 +35,18 @@ try {
   packageJsonError = String(err && err.message ? err.message : err);
 }
 
+// The Studio plugin reports this version in CLIENT_HELLO so the server can let
+// only the newest copy sync. It ships with the same tag, so it must match.
+let pluginVersion = null;
+try {
+  const match = /Network\.PLUGIN_VERSION\s*=\s*"([^"]+)"/.exec(
+    readText('plugin/src/Network/init.luau')
+  );
+  pluginVersion = match ? match[1] : null;
+} catch {
+  pluginVersion = null;
+}
+
 // Crate manifests: must use version.workspace = true, not a hardcoded version.
 const crateManifests = ['crates/rovue-core/Cargo.toml', 'crates/rovue-cli/Cargo.toml'];
 const crateErrors = [];
@@ -60,14 +72,18 @@ const values = {
   tag: tagVersion,
   cargo: cargoVersion,
   vscode: vscodeVersion,
+  plugin: pluginVersion,
 };
 
 const problems = [];
 if (cargoVersion === null) problems.push('could not parse [workspace.package] version from Cargo.toml');
 if (vscodeVersion === null) problems.push(`could not parse version from editors/vscode/package.json${packageJsonError ? ` (${packageJsonError})` : ''}`);
+if (pluginVersion === null) problems.push('could not parse Network.PLUGIN_VERSION from plugin/src/Network/init.luau');
 if (tagVersion !== cargoVersion) problems.push(`tag (${tagVersion}) != cargo (${cargoVersion})`);
 if (tagVersion !== vscodeVersion) problems.push(`tag (${tagVersion}) != vscode (${vscodeVersion})`);
+if (tagVersion !== pluginVersion) problems.push(`tag (${tagVersion}) != plugin (${pluginVersion})`);
 if (cargoVersion !== vscodeVersion) problems.push(`cargo (${cargoVersion}) != vscode (${vscodeVersion})`);
+if (cargoVersion !== pluginVersion) problems.push(`cargo (${cargoVersion}) != plugin (${pluginVersion})`);
 if (crateErrors.length > 0) problems.push(...crateErrors);
 
 if (problems.length > 0) {
@@ -77,6 +93,7 @@ if (problems.length > 0) {
   console.error(`  tag:     ${tagVersion}`);
   console.error(`  cargo:   ${cargoVersion ?? '(unparsed)'}`);
   console.error(`  vscode:  ${vscodeVersion ?? '(unparsed)'}`);
+  console.error(`  plugin:  ${pluginVersion ?? '(unparsed)'}`);
   process.exit(1);
 }
 

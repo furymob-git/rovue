@@ -35,6 +35,10 @@ pub enum SyncAction {
     /// Studio's answer to [`SyncAction::DefaultsRequest`], chunked like
     /// `STUDIO_SNAPSHOT` so a large capture never becomes one oversized frame.
     DefaultsCapture,
+    /// The server already has a newer (or equally new, first-connected) Rovue
+    /// plugin session. The receiving plugin must stop syncing: two plugins
+    /// writing to the same place in Studio would apply every change twice.
+    StudioSuperseded,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

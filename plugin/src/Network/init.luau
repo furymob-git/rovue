@@ -18,6 +18,9 @@ local Network = {}
 Network.__index = Network
 
 Network.PROTOCOL_VERSION = 1
+-- Sent in CLIENT_HELLO: the server lets only the newest plugin sync, so a
+-- Creator Store copy and a local build cannot both write to the same place.
+Network.PLUGIN_VERSION = "0.1.6"
 Network.DEFAULT_URL = "ws://127.0.0.1:7683"
 
 local RETRY_DELAY_SECONDS = 3
@@ -85,6 +88,7 @@ local function sendHello(self: any)
 		placeId = game.PlaceId,
 		jobId = game.JobId,
 		engineVersion = DefaultsProbe.engineVersion(),
+		pluginVersion = Network.PLUGIN_VERSION,
 	})
 end
 

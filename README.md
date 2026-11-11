@@ -69,6 +69,31 @@ Building the CLI by hand works too:
 cargo build --release --package rovue-cli
 ```
 
+### Install from a release
+
+A published release contains the CLI, the Studio plugin and the VS Code
+extension. The extension can install the first two for you:
+
+- open a folder containing `rovue.yaml`;
+- when no CLI is found, the **Rovue → Setup** view offers **Install Rovue CLI**;
+- **Rovue: Install Roblox Studio Plugin** copies the published `.rbxm` into
+  Roblox Studio’s Plugins folder.
+
+The managed CLI is downloaded from GitHub, verified against the release
+manifest and stored in the extension’s global storage. A configured
+`rovue.executablePath`, a workspace `bin/rovue`, or a `target/release` build is
+always preferred, and **Rovue: Uninstall CLI** never removes them. **Rovue:
+Update CLI** is shown only when the managed copy is older than the latest
+release.
+
+`rovue info --json --version` reports the CLI version in a machine-readable
+form, which is what the extension uses to compare the two.
+
+Only the newest connected Studio plugin is allowed to sync. When two copies
+(a Creator Store plugin and a local build, for example) connect to the same
+server, the older one receives `STUDIO_SUPERSEDED` and stops; at equal versions
+the first connection keeps the session.
+
 ### 2. Import the Studio plugin
 
 Build the plugin from `plugin/src`, then import the generated `.rbxm` file into Roblox Studio as a local plugin:
@@ -219,9 +244,30 @@ than dropping it.
 `meta.yaml` supports:
 
 - `ClassName`
+- `Name` (optional; when the folder is a duplicate storage alias or cannot spell the Roblox name)
 - `Properties`
 - `Attributes`
 - `Tags`
+
+Roblox allows two siblings with the same name and names that a filesystem cannot spell. The
+folder is therefore a storage key, not the instance name. When they differ, `meta.yaml` keeps
+the real name:
+
+```text
+Map/
+├── Tower (1)/          # unique storage folder
+│   └── meta.yaml       # ClassName: Folder + Name: Tower
+└── Tower (2)/          # unique storage folder
+    └── meta.yaml       # ClassName: Folder + Name: Tower
+```
+
+Every member of a duplicate group gets a number, so the representation does not privilege one
+sibling. When the group shrinks to one instance, Rovue returns it to `Tower` and removes `Name`
+automatically after a delete, rename, move, copy or import. A name that is unsafe on disk keeps
+its `Name` even without a duplicate: `A/B` stays in `A_B/` with `Name: A/B`.
+
+`rovue import model` uses this automatically, so importing a model that contains two instances
+named `Tower` preserves both names instead of warning or renaming one.
 
 `Properties` describes what this project says, so it holds only the values that differ from what
 a brand-new instance of that class already is: a pull leaves the engine's own values out, and a
@@ -344,8 +390,9 @@ The CI workflow runs on pushes and pull requests targeting `main` or `master` an
 - workspace tests.
 
 Tagged builds (`v*`) compile the CLI for Windows x64, Linux x64, macOS Intel, and macOS ARM.
-The workflow packages each binary with the MIT license and this README, builds the Studio plugin from
-`plugin/src` using the freshly compiled Linux CLI, and publishes it as `rovue-roblox-plugin.rbxm`.
+Each target publishes a versioned archive (binary + MIT license + README) and a raw binary for direct
+download. Linux and macOS raw binaries still need `chmod +x` after download. The workflow also builds
+the Studio plugin from `plugin/src` using the freshly compiled Linux CLI.
 
 To publish a release, create and push a version tag:
 
@@ -354,7 +401,17 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset and editor integrations are generated during the release workflow from their tracked source projects, so no prebuilt release artifacts are committed. Current release assets include the platform CLI archives, `rovue-roblox-plugin.rbxm`, and the universal `rovue-vscode-<version>.vsix`. The VS Code extension does not embed the CLI; install `rovue` separately and add it to `PATH`, or configure `rovue.executablePath`. Future editor integrations should add their own `package-<editor>` job and publish a separate editor-specific asset.
+A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset and editor integrations are generated during the release workflow from their tracked source projects, so no prebuilt release artifacts are committed. Release assets use the same versioned naming scheme:
+
+- `rovue-<tag>-cli-<platform>.zip` / `.tar.gz` — portable CLI archives;
+- `rovue-<tag>-cli-<platform>` / `.exe` — direct binaries;
+- `rovue-<tag>-plugin-roblox.rbxm` — Roblox Studio plugin;
+- `rovue-<tag>-vscode.vsix` — VS Code extension;
+- `SHA256SUMS` — checksums for every published asset;
+- `rovue-manifest.json` — the newest tag, its version and every asset checksum,
+  read by the extension from `/releases/latest/download/rovue-manifest.json`.
+
+For example, `v0.1.6` publishes `rovue-v0.1.6-cli-windows-x64.zip` and `rovue-v0.1.6-cli-windows-x64.exe`. The VS Code extension can install and update a CLI it owns (see *Install from a release*), while still preferring a separate `rovue` on `PATH` or a configured `rovue.executablePath`. The extension is published to the VS Code Marketplace and Open VSX when the `VSCE_PAT` / `OVSX_PAT` repository secrets are set, which is what enables its automatic update. Future editor integrations should add their own `package-<editor>` job and publish a separate editor-specific asset.
 
 ## <img src="assets/icons/flag.svg" width="28" height="28" align="top" /> Project status
 

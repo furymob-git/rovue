@@ -34,24 +34,28 @@ jobs:
         include:
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            archive_name: rovue-windows-x64.zip
+            platform: windows-x64
             binary: rovue.exe
-            archive_type: zip
+            binary_ext: .exe
+            archive_ext: zip
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            archive_name: rovue-linux-x64.tar.gz
+            platform: linux-x64
             binary: rovue
-            archive_type: tar
+            binary_ext: ""
+            archive_ext: tar.gz
           - target: x86_64-apple-darwin
             os: macos-latest
-            archive_name: rovue-macos-x64.tar.gz
+            platform: macos-x64
             binary: rovue
-            archive_type: tar
+            binary_ext: ""
+            archive_ext: tar.gz
           - target: aarch64-apple-darwin
             os: macos-latest
-            archive_name: rovue-macos-arm64.tar.gz
+            platform: macos-arm64
             binary: rovue
-            archive_type: tar
+            binary_ext: ""
+            archive_ext: tar.gz
 
     runs-on: ${{ matrix.os }}
 
@@ -76,31 +80,40 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} --package rovue-cli
 
       - name: Package Windows archive
-        if: matrix.archive_type == 'zip'
+        if: matrix.archive_ext == 'zip'
         shell: pwsh
         run: |
+          $archive = "rovue-${{ github.ref_name }}-cli-${{ matrix.platform }}.${{ matrix.archive_ext }}"
+          $binaryAsset = "rovue-${{ github.ref_name }}-cli-${{ matrix.platform }}${{ matrix.binary_ext }}"
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "package/${{ matrix.binary }}"
           Copy-Item LICENSE package/LICENSE
           Copy-Item README.md package/README.md
-          Compress-Archive -Path package/* -DestinationPath "${{ matrix.archive_name }}"
+          Compress-Archive -Path package/* -DestinationPath $archive
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" $binaryAsset
 
       - name: Package Unix archive
-        if: matrix.archive_type == 'tar'
+        if: matrix.archive_ext == 'tar.gz'
         shell: bash
         run: |
           set -euo pipefail
+          archive="rovue-${GITHUB_REF_NAME}-cli-${{ matrix.platform }}.${{ matrix.archive_ext }}"
+          binary_asset="rovue-${GITHUB_REF_NAME}-cli-${{ matrix.platform }}${{ matrix.binary_ext }}"
           mkdir -p package
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "package/${{ matrix.binary }}"
           cp LICENSE package/LICENSE
           cp README.md package/README.md
-          tar -czf "${{ matrix.archive_name }}" -C package .
+          tar -czf "$archive" -C package .
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$binary_asset"
+          chmod +x "$binary_asset"
 
-      - name: Upload CLI archive
+      - name: Upload CLI assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cli-${{ matrix.archive_name }}
-          path: ${{ matrix.archive_name }}
+          name: cli-${{ matrix.platform }}
+          path: |
+            rovue-${{ github.ref_name }}-cli-${{ matrix.platform }}.${{ matrix.archive_ext }}
+            rovue-${{ github.ref_name }}-cli-${{ matrix.platform }}${{ matrix.binary_ext }}
           if-no-files-found: error
           retention-days: 14
 
@@ -154,15 +167,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          tag="${GITHUB_REF_NAME}"
           npx --yes @vscode/vsce package --no-dependencies \
-            --out "../../rovue-vscode-${version}.vsix"
+            --out "../../rovue-${tag}-vscode.vsix"
 
       - name: Upload VS Code extension
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: editor-vscode
-          path: rovue-vscode-*.vsix
+          name: vscode-extension
+          path: rovue-*-vscode.vsix
           if-no-files-found: error
           retention-days: 14
 
@@ -183,25 +196,25 @@ jobs:
       - name: Download Linux CLI
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: cli-rovue-linux-x64.tar.gz
+          name: cli-linux-x64
           path: cli-package
 
       - name: Build plugin release asset
         shell: bash
         run: |
           set -euo pipefail
-          tar -xzf cli-package/rovue-linux-x64.tar.gz -C cli-package
-          chmod +x cli-package/rovue
-          cli-package/rovue build \
+          cli="cli-package/rovue-${GITHUB_REF_NAME}-cli-linux-x64"
+          chmod +x "$cli"
+          "$cli" build \
             --path plugin/src \
-            --output rovue-roblox-plugin.rbxm \
+            --output "rovue-${GITHUB_REF_NAME}-plugin-roblox.rbxm" \
             --target model
 
       - name: Upload generated plugin
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: plugin-rovue-roblox-plugin
-          path: rovue-roblox-plugin.rbxm
+          name: plugin-roblox
+          path: rovue-*-plugin-roblox.rbxm
           if-no-files-found: error
           retention-days: 14
 
@@ -229,21 +242,21 @@ jobs:
       - name: Download plugin
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: plugin-rovue-roblox-plugin
+          name: plugin-roblox
           path: release-assets
 
       - name: Download VS Code extension
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: editor-vscode
+          name: vscode-extension
           path: release-assets
 
-      - name: Attest CLI archives
+      - name: Attest CLI binaries and archives
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           # subject-path supports a glob pattern or a list of paths
           # (actions/attest-build-provenance action.yml input description).
-          subject-path: "release-assets/rovue-*.{zip,tar.gz}"
+          subject-path: "release-assets/rovue-*-cli-*"
 
       - name: Generate SHA256SUMS
         working-directory: release-assets
@@ -251,6 +264,47 @@ jobs:
           set -euo pipefail
           sha256sum * > /tmp/SHA256SUMS
           mv /tmp/SHA256SUMS ./SHA256SUMS
+
+      # The extension reads this stable URL
+      # (`/releases/latest/download/rovue-manifest.json`) to learn the newest
+      # tag and the checksum of the asset for the current platform. Keeping it
+      # in the release avoids unauthenticated GitHub API rate limits.
+      - name: Generate release manifest
+        working-directory: release-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('fs');
+          const tag = process.env.GITHUB_REF_NAME;
+          const sums = fs.readFileSync('SHA256SUMS', 'utf8').trim().split(/\r?\n/);
+          const assets = sums.filter(Boolean).map((line) => {
+            const [sha256, name] = line.trim().split(/\s+/);
+            return { name, sha256, size: fs.statSync(name).size };
+          });
+          const manifest = { tag, version: tag.replace(/^v/, ''), assets };
+          fs.writeFileSync('rovue-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
+          JS
+
+      # Publishing is what makes VS Code update the extension by itself; it
+      # stays optional so a release without the store tokens still succeeds.
+      - name: Publish to the VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        if: env.VSCE_PAT != ''
+        run: |
+          npx --yes @vscode/vsce publish \
+            --packagePath "release-assets/rovue-${GITHUB_REF_NAME}-vscode.vsix" \
+            -p "$VSCE_PAT"
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        if: env.OVSX_PAT != ''
+        run: |
+          npx --yes ovsx publish \
+            "release-assets/rovue-${GITHUB_REF_NAME}-vscode.vsix" \
+            -p "$OVSX_PAT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3

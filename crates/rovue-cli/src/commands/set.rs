@@ -1,11 +1,16 @@
 use anyhow::Result;
 use colored::Colorize;
+use rovue_core::naming::{
+    apply_directory_renames, directory_entries, name_override, normalize_siblings,
+    unique_storage_name,
+};
 use rovue_core::reflection::ReflectionEngine;
 use rovue_core::types::RobloxTypeParser;
 use rovue_core::yaml::MetaFile;
 use serde_json::json;
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
@@ -21,6 +26,8 @@ pub fn execute(
     if !path.exists() {
         fs::create_dir_all(&path)?;
     }
+
+    let mut normalization_roots: Vec<PathBuf> = Vec::new();
 
     let meta_path = path.join("meta.yaml");
     let mut meta = if meta_path.exists() {
@@ -58,14 +65,31 @@ pub fn execute(
         if k.eq_ignore_ascii_case("Name") {
             let new_name = v.trim();
             if !new_name.is_empty() {
-                let parent_dir = path
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."))
-                    .to_path_buf();
-                let new_path = parent_dir.join(new_name);
-                if new_path != path {
-                    fs::rename(&path, &new_path)?;
-                    path = new_path;
+                let current_dir_name = path
+                    .file_name()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let current_name = meta
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| current_dir_name.clone());
+                if new_name != current_name {
+                    let parent_dir = path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .to_path_buf();
+                    let mut used = directory_entries(&parent_dir);
+                    // The current folder is being renamed, not duplicated: its
+                    // own entry must not force an unnecessary `(2)` suffix.
+                    used.remove(&current_dir_name.to_lowercase());
+                    let class_name = meta.class_name.clone();
+                    let directory_name = unique_storage_name(new_name, &class_name, &mut used);
+                    let new_path = parent_dir.join(&directory_name);
+                    if new_path != path {
+                        fs::rename(&path, &new_path)?;
+                        path = new_path;
+                    }
+                    meta.name = name_override(new_name, &directory_name);
                 }
             }
             continue;
@@ -75,6 +99,9 @@ pub fn execute(
             let target_parent = PathBuf::from(v.trim());
             if !target_parent.exists() {
                 fs::create_dir_all(&target_parent)?;
+            }
+            if let Some(old_parent) = non_empty_parent(&path) {
+                normalization_roots.push(old_parent);
             }
             let dir_name = path.file_name().unwrap_or_default().to_os_string();
             let new_path = target_parent.join(dir_name);
@@ -185,6 +212,18 @@ pub fn execute(
     let meta_path = path.join("meta.yaml");
     meta.save_atomic(&meta_path)?;
 
+    if let Some(parent) = non_empty_parent(&path) {
+        normalization_roots.push(parent);
+    }
+    let mut renames = Vec::new();
+    let mut seen = HashSet::new();
+    for parent in normalization_roots {
+        if seen.insert(parent.clone()) {
+            renames.extend(normalize_siblings(&parent)?);
+        }
+    }
+    path = apply_directory_renames(&path, &renames);
+
     if json_mode {
         println!(
             "{}",
@@ -205,4 +244,10 @@ pub fn execute(
     }
 
     Ok(())
+}
+
+fn non_empty_parent(path: &Path) -> Option<PathBuf> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
 }

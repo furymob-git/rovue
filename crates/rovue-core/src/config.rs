@@ -1401,7 +1401,7 @@ mod tests {
         let rules = workspace.config.effective_tree_rules();
         assert_eq!(rules.len(), 2, "one rule per project: {rules:?}");
         assert!(rules.iter().any(|rule| {
-            rule.src == PathBuf::from("game/src") && rule.target == "game.Workspace.Folder"
+            rule.src == std::path::Path::new("game/src") && rule.target == "game.Workspace.Folder"
         }));
         let tests = rules
             .iter()

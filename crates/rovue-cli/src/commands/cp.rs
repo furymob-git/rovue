@@ -1,5 +1,7 @@
 use anyhow::Result;
 use colored::Colorize;
+use rovue_core::naming::{apply_directory_renames, normalize_siblings};
+use rovue_core::yaml::MetaFile;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ pub fn execute(
     } else {
         dst
     };
+    let renaming = src.file_name() != final_dst.file_name();
 
     if final_dst.exists() && !force {
         return Err(anyhow::anyhow!("Destination path already exists"));
@@ -46,6 +49,22 @@ pub fn execute(
         }
         fs::copy(&src, &final_dst)?;
     }
+
+    if renaming && final_dst.is_dir() && final_dst.join("meta.yaml").exists() {
+        if let Ok(mut meta) = MetaFile::load_from_file(&final_dst.join("meta.yaml")) {
+            meta.name = None;
+            meta.save_atomic(&final_dst.join("meta.yaml"))?;
+        }
+    }
+
+    let renames = match final_dst
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        Some(parent) => normalize_siblings(parent)?,
+        None => Vec::new(),
+    };
+    let final_dst = apply_directory_renames(&final_dst, &renames);
 
     if json_mode {
         println!(

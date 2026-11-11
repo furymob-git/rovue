@@ -561,6 +561,7 @@ fn apply_rojo_meta_file(
 fn add_meta_file(state: &mut ImportState, relative_path: &Path, node: &NodeSpec) -> Result<()> {
     let meta = MetaFile {
         class_name: node.class_name.clone(),
+        name: None,
         properties: node.properties.clone(),
         attributes: None,
         tags: node.tags.clone(),
