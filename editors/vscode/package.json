@@ -225,11 +225,11 @@
       },
       {
         "command": "rovue.revealInExplorer",
-        "title": "Reveal in VS Code Explorer"
+        "title": "In VS Code Explorer"
       },
       {
         "command": "rovue.revealInOSExplorer",
-        "title": "Reveal in File Explorer"
+        "title": "In File Explorer"
       },
       {
         "command": "rovue.selectParent",
@@ -381,14 +381,9 @@
           "group": "3_group@5"
         },
         {
-          "command": "rovue.revealInExplorer",
+          "submenu": "rovue.reveal",
           "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
           "group": "6_reveal@1"
-        },
-        {
-          "command": "rovue.revealInOSExplorer",
-          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
-          "group": "6_reveal@2"
         },
         {
           "submenu": "rovue.export",
@@ -453,6 +448,18 @@
         {
           "command": "rovue.collapseAll",
           "group": "2_visibility@2"
+        }
+      ],
+      "rovue.reveal": [
+        {
+          "command": "rovue.revealInExplorer",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "1_vscode@1"
+        },
+        {
+          "command": "rovue.revealInOSExplorer",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "1_os@2"
         }
       ],
       "commandPalette": [
@@ -594,6 +601,10 @@
       {
         "id": "rovue.hierarchy",
         "label": "Hierarchy"
+      },
+      {
+        "id": "rovue.reveal",
+        "label": "Reveal"
       }
     ],
     "keybindings": [
