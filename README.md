@@ -2,8 +2,7 @@
 
 <p>
   <a href="https://github.com/furymob-git/rovue/actions/workflows/ci.yml"><img src="https://github.com/furymob-git/rovue/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/furymob-git/rovue" alt="License"></a>
-  <a href="https://github.com/furymob-git/rovue/releases"><img src="https://img.shields.io/github/v/release/furymob-git/rovue?include_prereleases" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
 </p>
 
 Rovue keeps a Roblox place in sync between Roblox Studio and a plain directory
