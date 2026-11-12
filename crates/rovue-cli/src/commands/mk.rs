@@ -139,7 +139,7 @@ pub fn execute(
         }
     }
 
-    // A second `Foo` turns the first storage folder into `Foo (1)` too; a
+    // A second `Foo` turns the first storage folder into `Foo-1` too; a
     // removed duplicate later returns the survivor to `Foo`.
     let renames = normalize_siblings(&parent_path)?;
     let target_dir = apply_directory_renames(&target_dir, &renames);

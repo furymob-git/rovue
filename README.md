@@ -263,9 +263,9 @@ the real name:
 
 ```text
 Map/
-├── Tower (1)/          # unique storage folder
+├── Tower-1/            # unique storage folder
 │   └── meta.yaml       # ClassName: Folder + Name: Tower
-└── Tower (2)/          # unique storage folder
+└── Tower-2/            # unique storage folder
     └── meta.yaml       # ClassName: Folder + Name: Tower
 ```
 
@@ -273,6 +273,9 @@ Every member of a duplicate group gets a number, so the representation does not 
 sibling. When the group shrinks to one instance, Rovue returns it to `Tower` and removes `Name`
 automatically after a delete, rename, move, copy or import. A name that is unsafe on disk keeps
 its `Name` even without a duplicate: `A/B` stays in `A_B/` with `Name: A/B`.
+
+Projects written by an older Rovue may still use `Tower (1)` / `Tower (2)`; the next `mk`, `set`,
+`mv`, `cp`, `rm` or `import` in that parent renames them to the dash form.
 
 `rovue import model` uses this automatically, so importing a model that contains two instances
 named `Tower` preserves both names instead of warning or renaming one.

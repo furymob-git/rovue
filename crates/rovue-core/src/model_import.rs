@@ -97,7 +97,7 @@ pub fn import_model(options: &ModelImportOptions) -> Result<ModelImportReport> {
 
     // Create the planned directories with a minimal meta file first. Normalizing
     // needs every imported name, including duplicates inside the model, before
-    // it can allocate `Foo (1)` / `Foo (2)` globally for a parent. The real meta
+    // it can allocate `Foo-1` / `Foo-2` globally for a parent. The real meta
     // is written afterwards so references use the final paths.
     for node in &planned {
         let instance = dom.get_by_ref(node.referent).ok_or_else(|| {
@@ -731,7 +731,7 @@ mod tests {
             "names are representable, warnings were: {:?}",
             report.warnings
         );
-        for name in ["Twin (1)", "Twin (2)"] {
+        for name in ["Twin-1", "Twin-2"] {
             let meta =
                 fs::read_to_string(output.join("Holder").join(name).join("meta.yaml")).unwrap();
             assert!(meta.contains("Name: Twin"), "{name} meta was:\n{meta}");
@@ -774,7 +774,7 @@ mod tests {
         })
         .unwrap();
 
-        for name in ["Brick (1)", "Brick (2)"] {
+        for name in ["Brick-1", "Brick-2"] {
             let meta = fs::read_to_string(output.join(name).join("meta.yaml")).unwrap();
             assert!(meta.contains("Name: Brick"), "{name} meta was:\n{meta}");
         }
@@ -807,10 +807,10 @@ mod tests {
 
         let meta = fs::read_to_string(output.join("Holder/meta.yaml")).unwrap();
         assert!(
-            meta.contains("PrimaryPart: src/Target/Target (1)"),
+            meta.contains("PrimaryPart: src/Target/Target-1"),
             "reference kept a provisional path:\n{meta}"
         );
-        for name in ["Target (1)", "Target (2)"] {
+        for name in ["Target-1", "Target-2"] {
             assert!(output.join(name).join("meta.yaml").exists(), "{name}");
         }
     }

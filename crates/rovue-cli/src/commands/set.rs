@@ -80,7 +80,7 @@ pub fn execute(
                         .to_path_buf();
                     let mut used = directory_entries(&parent_dir);
                     // The current folder is being renamed, not duplicated: its
-                    // own entry must not force an unnecessary `(2)` suffix.
+                    // own entry must not force an unnecessary `-2` suffix.
                     used.remove(&current_dir_name.to_lowercase());
                     let class_name = meta.class_name.clone();
                     let directory_name = unique_storage_name(new_name, &class_name, &mut used);

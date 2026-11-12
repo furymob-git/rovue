@@ -33,16 +33,16 @@ pub fn sanitize_storage_name(raw_name: &str, fallback: &str) -> String {
 /// because default Windows and macOS filesystems compare path segments
 /// case-insensitively.
 ///
-/// A duplicate becomes `Foo (2)`, `Foo (3)`, ... This is used while creating a
+/// A duplicate becomes `Foo-2`, `Foo-3`, ... This is used while creating a
 /// new instance. [`normalize_siblings`] then gives a complete duplicate group
-/// its symmetric `Foo (1)`, `Foo (2)` names, so callers that can normalize must
+/// its symmetric `Foo-1`, `Foo-2` names, so callers that can normalize must
 /// do so before reporting the final path.
 pub fn unique_storage_name(raw_name: &str, fallback: &str, used: &mut HashSet<String>) -> String {
     let base = sanitize_storage_name(raw_name, fallback);
     let mut name = base.clone();
     let mut suffix = 2;
     while !used.insert(name.to_lowercase()) {
-        name = format!("{base} ({suffix})");
+        name = format!("{base}-{suffix}");
         suffix += 1;
     }
     name
@@ -57,8 +57,8 @@ pub struct DirectoryRename {
 
 /// Give every duplicate sibling a numbered directory and a `Name` override.
 ///
-/// A parent with two instances named `Tower` becomes `Tower (1)` and
-/// `Tower (2)`, both containing `Name: Tower`. A single sibling is kept at its
+/// A parent with two instances named `Tower` becomes `Tower-1` and
+/// `Tower-2`, both containing `Name: Tower`. A single sibling is kept at its
 /// natural storage name (`Tower`) and its redundant alias/number is removed.
 /// A name that is merely unsafe on disk (`A/B` in `A_B`) keeps its `Name`.
 ///
@@ -115,7 +115,7 @@ pub fn normalize_siblings(parent: &Path) -> Result<Vec<DirectoryRename>> {
     }
 
     // Filesystem enumeration order is unspecified. Sorting keeps which member
-    // gets `(1)` and which gets `(2)` deterministic across runs.
+    // gets `-1` and which gets `-2` deterministic across runs.
     entries.sort_by_key(|entry| entry.current.to_lowercase());
 
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -149,9 +149,10 @@ pub fn normalize_siblings(parent: &Path) -> Result<Vec<DirectoryRename>> {
                 entry.target = allocate_alias(&base, &mut occupied);
             }
         } else if is_numbered_alias(&entry.current, &base) {
-            // A lone `Tower (2)` returns to `Tower`. If something else owns
-            // that name, keep the existing readable alias rather than churn
-            // the path for no reason.
+            // A lone alias returns to the natural name. Older projects used
+            // `Tower (2)` for this; both shapes are recognised. If something
+            // else owns the natural name, keep the existing alias instead of
+            // churning the path for no reason.
             if occupied.insert(base.to_lowercase()) {
                 entry.target = base;
             } else {
@@ -259,7 +260,7 @@ struct SiblingEntry {
 fn allocate_alias(base: &str, occupied: &mut HashSet<String>) -> String {
     let mut suffix = 1;
     loop {
-        let candidate = format!("{base} ({suffix})");
+        let candidate = format!("{base}-{suffix}");
         suffix += 1;
         if occupied.insert(candidate.to_lowercase()) {
             return candidate;
@@ -267,14 +268,18 @@ fn allocate_alias(base: &str, occupied: &mut HashSet<String>) -> String {
     }
 }
 
+/// `Foo-2` is the current alias shape; `Foo (2)` is what older projects used.
+/// Both are recognised so an existing duplicate group migrates to dashes on
+/// the next normalisation instead of being mistaken for a manual folder name.
 fn is_numbered_alias(current: &str, base: &str) -> bool {
     let Some(rest) = current.strip_prefix(base) else {
         return false;
     };
-    let Some(number) = rest
-        .strip_prefix(" (")
-        .and_then(|value| value.strip_suffix(')'))
-    else {
+    let number = rest.strip_prefix('-').or_else(|| {
+        rest.strip_prefix(" (")
+            .and_then(|value| value.strip_suffix(')'))
+    });
+    let Some(number) = number else {
         return false;
     };
     number
@@ -388,12 +393,43 @@ mod tests {
 
         let mut used = HashSet::new();
         assert_eq!(unique_storage_name("Twin", "Part", &mut used), "Twin");
-        assert_eq!(unique_storage_name("Twin", "Part", &mut used), "Twin (2)");
-        assert_eq!(unique_storage_name("twin", "Part", &mut used), "twin (3)");
+        assert_eq!(unique_storage_name("Twin", "Part", &mut used), "Twin-2");
+        assert_eq!(unique_storage_name("twin", "Part", &mut used), "twin-3");
     }
 
     #[test]
     fn duplicate_siblings_get_numbers_and_names_on_both_sides() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path();
+        fs::create_dir_all(parent.join("Tower")).unwrap();
+        fs::write(parent.join("Tower/meta.yaml"), "ClassName: Folder\n").unwrap();
+        fs::create_dir_all(parent.join("Tower-2")).unwrap();
+        fs::write(
+            parent.join("Tower-2/meta.yaml"),
+            "ClassName: Folder\nName: Tower\n",
+        )
+        .unwrap();
+
+        let renames = normalize_siblings(parent).unwrap();
+        assert_eq!(renames.len(), 1, "only the bare folder moves: {renames:?}");
+        for name in ["Tower-1", "Tower-2"] {
+            let meta = fs::read_to_string(parent.join(name).join("meta.yaml")).unwrap();
+            assert!(meta.contains("Name: Tower"), "{name} meta was:\n{meta}");
+        }
+
+        fs::remove_dir_all(parent.join("Tower-1")).unwrap();
+        normalize_siblings(parent).unwrap();
+        assert!(parent.join("Tower").is_dir());
+        assert!(!parent.join("Tower-2").exists());
+        let meta = fs::read_to_string(parent.join("Tower/meta.yaml")).unwrap();
+        assert!(
+            !meta.lines().any(|line| line.starts_with("Name:")),
+            "a lone sibling needs no alias:\n{meta}"
+        );
+    }
+
+    #[test]
+    fn parenthesised_aliases_from_older_projects_migrate_to_dashes() {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path();
         fs::create_dir_all(parent.join("Tower")).unwrap();
@@ -405,22 +441,27 @@ mod tests {
         )
         .unwrap();
 
-        let renames = normalize_siblings(parent).unwrap();
-        assert_eq!(renames.len(), 1, "only the bare folder moves: {renames:?}");
-        for name in ["Tower (1)", "Tower (2)"] {
+        normalize_siblings(parent).unwrap();
+
+        for name in ["Tower-1", "Tower-2"] {
             let meta = fs::read_to_string(parent.join(name).join("meta.yaml")).unwrap();
             assert!(meta.contains("Name: Tower"), "{name} meta was:\n{meta}");
         }
-
-        fs::remove_dir_all(parent.join("Tower (1)")).unwrap();
-        normalize_siblings(parent).unwrap();
-        assert!(parent.join("Tower").is_dir());
         assert!(!parent.join("Tower (2)").exists());
-        let meta = fs::read_to_string(parent.join("Tower/meta.yaml")).unwrap();
-        assert!(
-            !meta.lines().any(|line| line.starts_with("Name:")),
-            "a lone sibling needs no alias:\n{meta}"
-        );
+
+        // A lone legacy alias still collapses to the natural name, so an
+        // interrupted migration does not leave a parenthesised folder behind.
+        fs::remove_dir_all(parent.join("Tower-1")).unwrap();
+        fs::remove_dir_all(parent.join("Tower-2")).unwrap();
+        fs::create_dir_all(parent.join("Solo (2)")).unwrap();
+        fs::write(
+            parent.join("Solo (2)/meta.yaml"),
+            "ClassName: Folder\nName: Solo\n",
+        )
+        .unwrap();
+        normalize_siblings(parent).unwrap();
+        assert!(parent.join("Solo").is_dir());
+        assert!(!parent.join("Solo (2)").exists());
     }
 
     #[test]
@@ -440,9 +481,27 @@ mod tests {
     }
 
     #[test]
+    fn a_real_dash_name_is_not_treated_as_a_duplicate_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path();
+        fs::create_dir_all(parent.join("Solo-2")).unwrap();
+        fs::write(
+            parent.join("Solo-2/meta.yaml"),
+            "ClassName: Folder\nName: Solo-2\n",
+        )
+        .unwrap();
+
+        normalize_siblings(parent).unwrap();
+
+        // `Solo-2` is this instance's real name, not an alias for `Solo`.
+        assert!(parent.join("Solo-2").is_dir());
+        assert!(!parent.join("Solo").exists());
+    }
+
+    #[test]
     fn an_override_is_only_needed_when_the_directory_disagrees() {
         assert_eq!(name_override("Twin", "Twin"), None);
         assert_eq!(name_override("A/B", "A_B"), Some("A/B".to_string()));
-        assert_eq!(name_override("Twin", "Twin (2)"), Some("Twin".to_string()));
+        assert_eq!(name_override("Twin", "Twin-2"), Some("Twin".to_string()));
     }
 }
