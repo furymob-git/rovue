@@ -54,6 +54,11 @@
           "default": "",
           "description": "Absolute path to the Rovue executable. Leave empty to let the extension discover it."
         },
+        "rovue.githubToken": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "GitHub token used to download Rovue release assets from a private repository. Leave empty for a public repository; the `ROVUE_GITHUB_TOKEN` environment variable is used as a fallback."
+        },
         "rovue.showClassNames": {
           "type": "boolean",
           "default": false,

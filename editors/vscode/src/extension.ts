@@ -261,7 +261,7 @@ async function installManagedCli(context: vscode.ExtensionContext): Promise<void
   );
   if (!manifest) {
     void vscode.window.showErrorMessage(
-      'Rovue: Could not read the latest release manifest from GitHub. Check your connection and retry.'
+      'Rovue: Could not read the latest release. Check your connection, or set rovue.githubToken for a private repository.'
     );
     return;
   }
@@ -323,7 +323,7 @@ async function installStudioPlugin(context: vscode.ExtensionContext): Promise<vo
   );
   if (!manifest) {
     void vscode.window.showErrorMessage(
-      'Rovue: Could not read the latest release manifest from GitHub. Check your connection and retry.'
+      'Rovue: Could not read the latest release. Check your connection, or set rovue.githubToken for a private repository.'
     );
     return;
   }

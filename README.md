@@ -80,7 +80,9 @@ extension. The extension can install the first two for you:
   Roblox Studio’s Plugins folder.
 
 The managed CLI is downloaded from GitHub, verified against the release
-manifest and stored in the extension’s global storage. A configured
+manifest and stored in the extension’s global storage. For a private
+repository, set `rovue.githubToken` (or the `ROVUE_GITHUB_TOKEN` environment
+variable) so the extension can read the release assets. A configured
 `rovue.executablePath`, a workspace `bin/rovue`, or a `target/release` build is
 always preferred, and **Rovue: Uninstall CLI** never removes them. **Rovue:
 Update CLI** is shown only when the managed copy is older than the latest

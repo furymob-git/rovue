@@ -13,10 +13,44 @@ const MANIFEST_URL = `https://github.com/${RELEASE_REPOSITORY}/releases/latest/d
 const USER_AGENT = 'rovue-vscode';
 const MAX_REDIRECTS = 5;
 
+/**
+ * A private repository does not serve release assets anonymously. The token is
+ * only sent to GitHub itself; the signed redirect to the asset host is fetched
+ * without it.
+ */
+function githubToken(): string | undefined {
+  const configured = vscode.workspace
+    .getConfiguration('rovue')
+    .get<string>('githubToken')
+    ?.trim();
+  const fromEnvironment = process.env.ROVUE_GITHUB_TOKEN?.trim();
+  return configured || fromEnvironment || undefined;
+}
+
+function requestHeaders(url: string, accept?: string): Record<string, string> {
+  const headers: Record<string, string> = { 'User-Agent': USER_AGENT };
+  const token = githubToken();
+  const host = new URL(url).host;
+  if (token && (host === 'github.com' || host === 'api.github.com')) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  // An API asset URL returns JSON metadata unless the binary form is asked
+  // for; JSON endpoints pass their own type explicitly.
+  headers.Accept = accept ?? (host === 'api.github.com' ? 'application/octet-stream' : '*/*');
+  return headers;
+}
+
 export interface ReleaseAsset {
   name: string;
   sha256: string;
   size?: number;
+  /** GitHub API asset URL, used when the release needs authentication. */
+  url?: string;
+}
+
+interface GitHubRelease {
+  tag_name?: string;
+  assets?: { name?: string; url?: string; size?: number }[];
 }
 
 export interface ReleaseManifest {
@@ -126,19 +160,49 @@ export async function probeCliVersion(executable: string): Promise<string | unde
 /** The newest published release, or undefined when GitHub cannot be reached. */
 export async function fetchLatestManifest(): Promise<ReleaseManifest | undefined> {
   try {
-    const text = await downloadText(MANIFEST_URL);
-    const parsed = JSON.parse(text) as Partial<ReleaseManifest>;
-    if (
-      typeof parsed.version !== 'string' ||
-      typeof parsed.tag !== 'string' ||
-      !Array.isArray(parsed.assets)
-    ) {
-      return undefined;
+    // A public repository serves the release assets anonymously. A private one
+    // answers its web download URLs with 404, so the API — with a token — is
+    // the only route to the same manifest.
+    if (!githubToken()) {
+      return parseManifest(await downloadText(MANIFEST_URL));
     }
-    return parsed as ReleaseManifest;
+
+    const release = await fetchJson<GitHubRelease>(
+      `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases/latest`
+    );
+    const manifestAsset = release.assets?.find((asset) => asset.name === 'rovue-manifest.json');
+    if (!manifestAsset?.url) return undefined;
+
+    const manifest = parseManifest(
+      await downloadText(manifestAsset.url, 0, 'application/octet-stream')
+    );
+    if (!manifest) return undefined;
+    return {
+      ...manifest,
+      assets: manifest.assets.map((asset) => ({
+        ...asset,
+        url: release.assets?.find((candidate) => candidate.name === asset.name)?.url
+      }))
+    };
   } catch {
     return undefined;
   }
+}
+
+function parseManifest(text: string): ReleaseManifest | undefined {
+  const parsed = JSON.parse(text) as Partial<ReleaseManifest>;
+  if (
+    typeof parsed.version !== 'string' ||
+    typeof parsed.tag !== 'string' ||
+    !Array.isArray(parsed.assets)
+  ) {
+    return undefined;
+  }
+  return parsed as ReleaseManifest;
+}
+
+async function fetchJson<T>(url: string): Promise<T> {
+  return JSON.parse(await downloadText(url, 0, 'application/vnd.github+json')) as T;
 }
 
 /**
@@ -264,7 +328,10 @@ function findAsset(manifest: ReleaseManifest, name: string): ReleaseAsset | unde
 }
 
 function assetUrl(manifest: ReleaseManifest, asset: ReleaseAsset): string {
-  return `https://github.com/${RELEASE_REPOSITORY}/releases/download/${manifest.tag}/${asset.name}`;
+  return (
+    asset.url ??
+    `https://github.com/${RELEASE_REPOSITORY}/releases/download/${manifest.tag}/${asset.name}`
+  );
 }
 
 function compareVersions(left: string, right: string): number {
@@ -342,9 +409,9 @@ function sha256File(filePath: string): Promise<string> {
   });
 }
 
-function downloadText(url: string, redirects = 0): Promise<string> {
+function downloadText(url: string, redirects = 0, accept?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const request = https.get(url, { headers: { 'User-Agent': USER_AGENT } }, (response) => {
+    const request = https.get(url, { headers: requestHeaders(url, accept) }, (response) => {
       const status = response.statusCode ?? 0;
       const location = response.headers.location;
       if (status >= 300 && status < 400 && location) {
@@ -353,7 +420,10 @@ function downloadText(url: string, redirects = 0): Promise<string> {
           reject(new Error('Too many redirects from GitHub.'));
           return;
         }
-        downloadText(new URL(location, url).toString(), redirects + 1).then(resolve, reject);
+        downloadText(new URL(location, url).toString(), redirects + 1, accept).then(
+          resolve,
+          reject
+        );
         return;
       }
       if (status !== 200) {
@@ -374,9 +444,14 @@ function downloadText(url: string, redirects = 0): Promise<string> {
   });
 }
 
-function downloadFile(url: string, destination: string, redirects = 0): Promise<void> {
+function downloadFile(
+  url: string,
+  destination: string,
+  redirects = 0,
+  accept?: string
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const request = https.get(url, { headers: { 'User-Agent': USER_AGENT } }, (response) => {
+    const request = https.get(url, { headers: requestHeaders(url, accept) }, (response) => {
       const status = response.statusCode ?? 0;
       const location = response.headers.location;
       if (status >= 300 && status < 400 && location) {
@@ -385,10 +460,12 @@ function downloadFile(url: string, destination: string, redirects = 0): Promise<
           reject(new Error('Too many redirects from GitHub.'));
           return;
         }
-        downloadFile(new URL(location, url).toString(), destination, redirects + 1).then(
-          resolve,
-          reject
-        );
+        downloadFile(
+          new URL(location, url).toString(),
+          destination,
+          redirects + 1,
+          accept
+        ).then(resolve, reject);
         return;
       }
       if (status !== 200) {
