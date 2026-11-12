@@ -958,8 +958,12 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let original_dir = std::env::current_dir().unwrap();
-        let _guard = CwdGuard(original_dir.clone());
+        // Lock first, then install the guard: drop order is the reverse of
+        // declaration, so the cwd is restored *before* the lock is released.
+        // The other order left a window where a waiting test acquired the lock
+        // while the process still pointed at the temp directory.
         let _cwd = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = CwdGuard(original_dir.clone());
         std::env::set_current_dir(temp.path()).unwrap();
 
         let watch_dir = std::path::PathBuf::from("src");
