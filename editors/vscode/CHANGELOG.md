@@ -1,17 +1,43 @@
 # Changelog
 
+## 0.2.1 - 2026-11-12
+
+### Fixed
+
+- Neovim setup options configured before automatic activation (the
+  `executable`, keymaps and explorer defaults) are no longer replaced by
+  built-in defaults.
+- The macOS Intel release job runs on the native `macos-15-intel` runner
+  instead of waiting for an arm64 runner.
+- CI downloads the correct pinned Neovim archive
+  (`nvim-linux-x86_64.tar.gz`) and runs the Neovim integration suite again.
+
 ## 0.2.0 - 2026-11-12
-
-### Changed
-
-- Version alignment with the 0.2.0 release, which adds a separate Neovim
-  extension and richer project metadata in the CLI.
 
 ### Added
 
-- `rovue info --project` reports the resolved project, roots and port.
-- `rovue ls` and `rovue tree` expose display names, storage paths and metadata
-  flags for editor integrations.
+- A first-class Neovim extension under `editors/nvim`: a Vim-native explorer
+  with `h`/`j`/`k`/`l` navigation, direct `init.luau` and `meta.yaml` editing,
+  `<Tab>` component cycling, diagnostics and CLI-backed instance actions.
+- Automatic activation when a `rovue.yaml` is found in the workspace or a
+  child folder, including multi-project workspaces. `<leader>re` opens,
+  focuses or collapses the explorer, and leaving the panel restores the
+  editor layout.
+- `rovue info --project` reports the resolved project directory, name, root,
+  port, mode and sync roots as JSON.
+- `rovue ls` and `rovue tree` include display names, storage paths and
+  `meta.yaml` / script flags, so editor integrations do not parse YAML.
+- Release archives now include `rovue-<tag>-nvim.tar.gz`, and the install
+  scripts can stage and install the plugin into Neovim's site pack directory.
+
+### Changed
+
+- The CLI, VS Code extension, Studio plugin and Neovim plugin share the same
+  0.2.0 version.
+- The release workflow builds and publishes the Neovim archive alongside the
+  CLI archives, Studio plugin and VSIX.
+- CI now formats and tests the Neovim plugin with pinned Neovim and StyLua
+  versions.
 
 ## 0.1.8 - 2026-11-12
 
