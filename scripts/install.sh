@@ -88,6 +88,13 @@ human_size() {
   awk -v b="$b" 'BEGIN{ if(b>=1048576) printf "%.1f MB", b/1048576; else if(b>=1024) printf "%.1f KB", b/1024; else printf "%d B", b }'
 }
 
+stage_nvim_plugin() {
+  rm -rf build/rovue.nvim
+  mkdir -p build/rovue.nvim
+  cp -R editors/nvim/. build/rovue.nvim/
+  cp LICENSE build/rovue.nvim/LICENSE
+}
+
 DOIT=1
 NO_TTY=""
 ask() {
@@ -439,6 +446,68 @@ else
         S5="failed"; D5="$rc"
       fi
     fi
+  fi
+fi
+# Step 6
+echo ""
+LABEL="build the neovim plugin"
+ask "$LABEL"
+if [ "$DOIT" = 0 ]; then
+  echo "    skipped"
+  S6="skipped"; D6=""
+else
+  set +e
+  stage_nvim_plugin
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ] && [ -f "build/rovue.nvim/lua/rovue/init.lua" ]; then
+    echo "    ok      build/rovue.nvim"
+    S6="ok"; D6="build/rovue.nvim"
+  else
+    echo "    failed  copy failed"
+    S6="failed"; D6="copy failed"
+  fi
+fi
+# Step 7
+echo ""
+LABEL="install the neovim plugin"
+ask "$LABEL"
+if [ "$DOIT" = 0 ]; then
+  echo "    skipped"
+  S7="skipped"; D7=""
+else
+  if [ "$IS_WIN" = 1 ]; then
+    NVIM_DATA="${LOCALAPPDATA:-$HOME/AppData/Local}/nvim-data"
+  else
+    NVIM_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
+  fi
+  NVIM_DATA="${NVIM_DATA//\\//}"
+  DEST="$NVIM_DATA/site/pack/rovue/start/rovue.nvim"
+  set +e
+  if [ ! -f "build/rovue.nvim/lua/rovue/init.lua" ]; then
+    stage_nvim_plugin
+  fi
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$DEST"
+    mkdir -p "$NVIM_DATA/site/pack/rovue/start"
+    mkdir -p "$DEST"
+    cp -R build/rovue.nvim/. "$DEST/"
+    rc=$?
+  fi
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    if command -v nvim >/dev/null 2>&1; then
+      nvim --headless -u NONE \
+        -c "lua vim.cmd('helptags ' .. vim.fn.fnameescape([[$DEST/doc]]))" \
+        -c "qa!" >/dev/null 2>&1 || true
+    fi
+    echo "    ok      $DEST"
+    echo "    note    restart neovim to load the plugin"
+    S7="ok"; D7="$DEST"
+  else
+    echo "    failed  copy failed"
+    S7="failed"; D7="copy failed"
   fi
 fi
 

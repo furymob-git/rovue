@@ -371,6 +371,62 @@ set "DETAIL5=%RC%"
 :step5_done
 
 echo.
+set "LABEL=build the neovim plugin"
+call :ask "%LABEL%"
+if "%DOIT%"=="0" (
+echo     skipped
+set "STATUS6=skipped"
+set "DETAIL6="
+  goto :step6_done
+)
+call :stage_nvim
+if not exist "build\rovue.nvim\lua\rovue\init.lua" goto :step6_fail
+echo     ok      build/rovue.nvim
+set "STATUS6=ok"
+set "DETAIL6=build/rovue.nvim"
+goto :step6_done
+:step6_fail
+echo     failed  copy failed
+set "STATUS6=failed"
+set "DETAIL6=copy failed"
+:step6_done
+
+echo.
+set "LABEL=install the neovim plugin"
+call :ask "%LABEL%"
+if "%DOIT%"=="0" (
+echo     skipped
+set "STATUS7=skipped"
+set "DETAIL7="
+  goto :step7_done
+)
+set "NVIM_DATA="
+if defined LOCALAPPDATA set "NVIM_DATA=%LOCALAPPDATA%\nvim-data"
+if not defined NVIM_DATA if defined USERPROFILE set "NVIM_DATA=%USERPROFILE%\AppData\Local\nvim-data"
+if not defined NVIM_DATA set "NVIM_DATA=%HOME%\AppData\Local\nvim-data"
+set "DEST=%NVIM_DATA%\site\pack\rovue\start\rovue.nvim"
+if not exist "build\rovue.nvim\lua\rovue\init.lua" call :stage_nvim
+if not exist "build\rovue.nvim\lua\rovue\init.lua" goto :step7_fail
+if exist "%DEST%" rmdir /s /q "%DEST%"
+if not exist "%NVIM_DATA%\site\pack\rovue\start" mkdir "%NVIM_DATA%\site\pack\rovue\start"
+if not exist "%DEST%" mkdir "%DEST%"
+xcopy "build\rovue.nvim\*" "%DEST%\" /E /I /H /Y >nul
+if errorlevel 1 goto :step7_fail
+set "DISP=%DEST:\=/%"
+where nvim >nul 2>&1
+if not errorlevel 1 nvim --headless -u NONE -c "lua vim.cmd('helptags ' .. vim.fn.fnameescape([[%DISP%/doc]]))" -c "qa!" >nul 2>&1
+echo     ok      %DISP%
+echo     note    restart neovim to load the plugin
+set "STATUS7=ok"
+set "DETAIL7=%DISP%"
+goto :step7_done
+:step7_fail
+echo     failed  copy failed
+set "STATUS7=failed"
+set "DETAIL7=copy failed"
+:step7_done
+
+echo.
 echo   next
 echo     rovue init      create a project
 echo     rovue serve     start the server
@@ -445,6 +501,14 @@ set /a GBX=%BYTES% / 1073741824
 set /a GBREM=%BYTES% - %GBX% * 1073741824
 set /a GBT=%GBREM% * 10 / 1073741824
 set "HSIZE=%GBX%.%GBT% GB"
+goto :eof
+
+:stage_nvim
+if exist "build\rovue.nvim" rmdir /s /q "build\rovue.nvim"
+if not exist "build" mkdir "build"
+mkdir "build\rovue.nvim"
+xcopy "editors\nvim\*" "build\rovue.nvim\" /E /I /H /Y >nul
+copy /Y LICENSE "build\rovue.nvim\LICENSE" >nul
 goto :eof
 
 :do_build

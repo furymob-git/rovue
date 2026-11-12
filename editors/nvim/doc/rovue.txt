@@ -1,0 +1,228 @@
+*rovue.txt*	A Neovim extension for Rovue
+*rovue*
+
+Rovue keeps a Roblox place in sync between Roblox Studio and a directory tree.
+Every instance is a folder with `meta.yaml` and, for scripts, `init.luau`.
+
+This plugin runs the `rovue` CLI in the background and provides a Vim-native
+explorer. It has no property panel: edit `init.luau` and `meta.yaml` directly.
+
+Requires Neovim 0.10 or newer and the `rovue` CLI. Version 0.2.0 or newer
+describes the project with `rovue info --project`; older releases fall back to
+a single root.
+
+==============================================================================
+CONTENTS						*rovue-contents*
+
+1. Setup ................................ |rovue-setup|
+2. Explorer ............................. |rovue-explorer|
+3. Editing components ................... |rovue-components|
+4. Commands ............................. |rovue-commands|
+5. Diagnostics .......................... |rovue-diagnostics|
+6. Statusline ........................... |rovue-statusline|
+7. Health ............................... |rovue-health|
+
+==============================================================================
+1. Setup						*rovue-setup*
+
+Use a plugin manager that loads local directories, or add the plugin directory
+to 'runtimepath'. Then: >lua
+
+	require("rovue").setup({
+	  executable = nil,
+	  auto_activate = true,
+	  auto_open = true,
+	  keymaps = {
+	    enabled = true,
+	    toggle_explorer = "<leader>re",
+	    focus_explorer = "<leader>rE",
+	    find_instance = "<leader>rf",
+	    next_instance = "]r",
+	    prev_instance = "[r",
+	    cycle_component = "<leader>rc",
+	    open_init = "<leader>ri",
+	    open_meta = "<leader>rm",
+	    build = "<leader>rb",
+	    check = "<leader>rd",
+	    push = "<leader>rp",
+	    pull = "<leader>rP",
+	    server_menu = "<leader>rs",
+	    sourcemap = "<leader>rg",
+	    help = "<leader>r?",
+	  },
+	  explorer = {
+	    layout = "sidebar",
+	    width = 40,
+	    movement = "siblings",
+	    follow = true,
+	    show_class = true,
+	    show_storage_hint = true,
+	    flat_by_default = false,
+	    wrap = false,
+	    close_on_open = true,
+	    close_on_leave = true,
+	  },
+	  project = { discovery_depth = 2, discovery_limit = 1024 },
+	  components = { cycle = "<Tab>", reverse = "<S-Tab>" },
+	  diagnostics = { enabled = true, on_save = true, debounce = 300 },
+	})
+<
+Set a keymap to `false` to disable it. `executable` overrides the `rovue` binary;
+when it is nil the plugin uses `rovue` from $PATH, then a project-local build.
+
+Activation ~
+The plugin activates itself the way the VS Code extension does: a `rovue.yaml`
+in the working directory, or in a project below it, turns Rovue on. Opening a
+Rovue file from an unrelated session activates it for that buffer. Discovery
+stops below the first project in a branch and skips hidden, build and VCS
+directories. A workspace root with several child projects is shown as a list of
+project folders, like the VS Code multi-root explorer.
+
+Set `auto_activate = false` or `vim.g.rovue_disable_auto = 1` to keep the plugin
+dormant. Without a project, no `<leader>r*` mappings are installed.
+
+When Neovim starts on an empty buffer, `auto_open = true` opens the explorer.
+Starting with a file never steals the editor.
+
+The plugin does not parse YAML, reflection data or the sync protocol. It calls
+the CLI and consumes JSON, exactly like the VS Code extension.
+
+==============================================================================
+2. Explorer						*rovue-explorer*
+
+Open or close the explorer with `<leader>re` or `:Rovue`. This is a single
+toggle: it opens and focuses the explorer, focuses it when it is already
+visible, or collapses it back to the editor when it is focused. With
+`explorer.close_on_leave = true` (default), moving to another normal window
+collapses it too. Set it to `false` for a persistent sidebar.
+
+The window starts at the project header and lists the sync roots from
+`rovue.yaml`. A sync root without a `meta.yaml` is a technical container: its
+children are shown directly under the project, like the VS Code explorer.
+
+Movement: ~
+	`j` / `k`, `<Down>` / `<Up>`	next / previous sibling
+	`h` / `l`, `<Left>` / `<Right>`	parent / child
+	`<CR>`				open the selected component
+	`o`				toggle expansion
+	`gg` / `G`			first / last sibling
+	`<C-d>` / `<C-u>`		five entries down / up
+
+`j` and `k` remain at the current level by default. Set
+`explorer.movement = "visible"` to walk every expanded line instead.
+
+Instance actions: ~
+	`a`		create an instance
+	`i`		insert an existing model
+	`r`		rename
+	`d`		delete
+	`c`		duplicate
+	`m`		move
+	`x` / `y`	cut / copy
+	`p`		paste
+	`P`		paste into a chosen instance
+	`gm` / `gf`	group as Model / Folder
+	`u`		ungroup
+	`e`		export
+
+View: ~
+	`gy` / `gY`	copy relative / absolute path
+	`K`		show details
+	`/`		filter
+	`f`		flat mode
+	`F`		follow the current buffer
+	`R`		refresh
+	`?`		explorer help
+	`q` / `<Esc>`	close, or clear the filter
+
+Visual mode supports `d`, `m`, `y`, `x`, `gm` and `gf` on a line range.
+
+Duplicate storage folders keep their real names. When `Tower-1` and `Tower-2`
+both represent `Tower`, the explorer renders `Tower (Tower-1)` and
+`Tower (Tower-2)` while `meta.yaml` keeps the Roblox `Name`.
+
+==============================================================================
+3. Editing components					*rovue-components*
+
+`<Tab>` / `<S-Tab>` cycle through the current instance's components:
+`init.luau`, `init.lua` and `meta.yaml`. These mappings are buffer-local.
+
+`]r` and `[r` jump to the next / previous sibling instance and keep the same
+component where possible.
+
+Edit the files directly. The plugin never rewrites `meta.yaml` or `init.luau`;
+explorer mutations go through `rovue mk`, `cp`, `mv`, `rm` and `build`.
+
+==============================================================================
+4. Commands						*rovue-commands*
+
+`:Rovue` with no argument toggles the explorer.
+
+	`:Rovue open`		open the explorer
+	`:Rovue close`		close the explorer
+	`:Rovue focus`		focus the explorer
+	`:Rovue refresh`	reload the tree
+	`:Rovue reveal`		reveal the current buffer
+	`:Rovue find`		pick an instance
+	`:Rovue next`		next sibling instance
+	`:Rovue prev`		previous sibling instance
+	`:Rovue cycle`		next component
+	`:Rovue init`		open `init.luau`
+	`:Rovue meta`		open `meta.yaml`
+	`:Rovue create`		create an instance
+	`:Rovue insert`		insert a model
+	`:Rovue rename`		rename the selection
+	`:Rovue delete`		delete the selection
+	`:Rovue duplicate`	duplicate the selection
+	`:Rovue move`		move the selection
+	`:Rovue copy`		copy the selection
+	`:Rovue cut`		cut the selection
+	`:Rovue paste`		paste
+	`:Rovue group model`	group as Model
+	`:Rovue group folder`	group as Folder
+	`:Rovue ungroup`	ungroup
+	`:Rovue export`		export a model or place
+	`:Rovue serve`		server menu
+	`:Rovue start`		start the server
+	`:Rovue stop`		stop the server
+	`:Rovue restart`	restart the server
+	`:Rovue logs`		focus the server terminal
+	`:Rovue push`		disk -> Studio
+	`:Rovue pull`		Studio -> disk
+	`:Rovue sync to-studio`	one-shot sync
+	`:Rovue sync to-disk`	one-shot sync
+	`:Rovue build`		build a place or model
+	`:Rovue check`		validate the project
+	`:Rovue sourcemap`	write `sourcemap.json`
+	`:Rovue new [name]`	create a project
+	`:Rovue health`		run |:checkhealth|
+	`:Rovue version`	plugin and CLI versions
+	`:Rovue help`		show the keymap overview
+
+==============================================================================
+5. Diagnostics					*rovue-diagnostics*
+
+When `diagnostics.enabled` is true, `rovue check` runs on `BufWritePost` for
+`meta.yaml` and `rovue.yaml` (after `diagnostics.debounce` milliseconds).
+Results are attached with |vim.diagnostic|. `:Rovue check` runs it immediately
+and also fills the quickfix list.
+
+==============================================================================
+6. Statusline						*rovue-statusline*
+
+`require("rovue").status()` returns a string such as `Rovue MyGame`. A `●` suffix
+appears while a server started by this Neovim instance is running.
+
+For lualine: >lua
+
+	lualine.setup({
+	  sections = { lualine_x = { require("rovue.statusline").component } },
+	})
+<
+==============================================================================
+7. Health						*rovue-health*
+
+`:checkhealth rovue` reports the Neovim version, the CLI path and version, the
+project, `rovue check` counts, the server port and optional Luau LSP files.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

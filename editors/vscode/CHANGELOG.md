@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 - 2026-11-12
+
+### Changed
+
+- Version alignment with the 0.2.0 release, which adds a separate Neovim
+  extension and richer project metadata in the CLI.
+
+### Added
+
+- `rovue info --project` reports the resolved project, roots and port.
+- `rovue ls` and `rovue tree` expose display names, storage paths and metadata
+  flags for editor integrations.
+
 ## 0.1.8 - 2026-11-12
 
 ### Added

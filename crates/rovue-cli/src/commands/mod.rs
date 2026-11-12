@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod fmt;
 pub mod get;
 pub mod import;
+pub mod info;
 pub mod init;
 pub mod ls;
 pub mod mk;

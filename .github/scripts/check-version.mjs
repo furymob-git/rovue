@@ -47,6 +47,17 @@ try {
   pluginVersion = null;
 }
 
+// Neovim plugin version, shown by `:Rovue version`.
+let nvimVersion = null;
+try {
+  const match = /M\.version\s*=\s*"([^"]+)"/.exec(
+    readText('editors/nvim/lua/rovue/version.lua')
+  );
+  nvimVersion = match ? match[1] : null;
+} catch {
+  nvimVersion = null;
+}
+
 // Crate manifests: must use version.workspace = true, not a hardcoded version.
 const crateManifests = ['crates/rovue-core/Cargo.toml', 'crates/rovue-cli/Cargo.toml'];
 const crateErrors = [];
@@ -73,17 +84,21 @@ const values = {
   cargo: cargoVersion,
   vscode: vscodeVersion,
   plugin: pluginVersion,
+  nvim: nvimVersion,
 };
 
 const problems = [];
 if (cargoVersion === null) problems.push('could not parse [workspace.package] version from Cargo.toml');
 if (vscodeVersion === null) problems.push(`could not parse version from editors/vscode/package.json${packageJsonError ? ` (${packageJsonError})` : ''}`);
 if (pluginVersion === null) problems.push('could not parse Network.PLUGIN_VERSION from plugin/src/Network/init.luau');
+if (nvimVersion === null) problems.push('could not parse M.version from editors/nvim/lua/rovue/version.lua');
 if (tagVersion !== cargoVersion) problems.push(`tag (${tagVersion}) != cargo (${cargoVersion})`);
 if (tagVersion !== vscodeVersion) problems.push(`tag (${tagVersion}) != vscode (${vscodeVersion})`);
 if (tagVersion !== pluginVersion) problems.push(`tag (${tagVersion}) != plugin (${pluginVersion})`);
+if (tagVersion !== nvimVersion) problems.push(`tag (${tagVersion}) != nvim (${nvimVersion})`);
 if (cargoVersion !== vscodeVersion) problems.push(`cargo (${cargoVersion}) != vscode (${vscodeVersion})`);
 if (cargoVersion !== pluginVersion) problems.push(`cargo (${cargoVersion}) != plugin (${pluginVersion})`);
+if (cargoVersion !== nvimVersion) problems.push(`cargo (${cargoVersion}) != nvim (${nvimVersion})`);
 if (crateErrors.length > 0) problems.push(...crateErrors);
 
 if (problems.length > 0) {
@@ -94,6 +109,7 @@ if (problems.length > 0) {
   console.error(`  cargo:   ${cargoVersion ?? '(unparsed)'}`);
   console.error(`  vscode:  ${vscodeVersion ?? '(unparsed)'}`);
   console.error(`  plugin:  ${pluginVersion ?? '(unparsed)'}`);
+  console.error(`  nvim:    ${nvimVersion ?? '(unparsed)'}`);
   process.exit(1);
 }
 
@@ -101,4 +117,5 @@ console.log('Version consistency check OK');
 console.log(`  tag:     ${tagVersion}`);
 console.log(`  cargo:   ${cargoVersion}`);
 console.log(`  vscode:  ${vscodeVersion}`);
+console.log(`  nvim:    ${nvimVersion}`);
 process.exit(0);

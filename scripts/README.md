@@ -21,12 +21,14 @@ any directory, and both print exactly the same thing.
 ## What it does
 
 1. Builds the Rust CLI in release mode (unless --skip-build).
-2. Offers five optional steps, each confirmed with a y/n prompt:
+2. Offers seven optional steps, each confirmed with a y/n prompt:
    - install the cli on PATH: copy the binary to a user-writable bin directory.
    - build the roblox studio plugin: build build/rovue-roblox-plugin.rbxm.
    - install the roblox studio plugin: copy the model into the Roblox Studio plugins folder.
    - build the vs code extension: build build/rovue-vscode-<version>.vsix.
    - install the vs code extension: install the .vsix into VS Code.
+   - build the neovim plugin: stage build/rovue.nvim.
+   - install the neovim plugin: copy it into the Neovim site pack directory.
 
    Every artifact the scripts produce is written under build/.
 3. Prints the `next` block with the commands to run afterwards.
@@ -59,6 +61,10 @@ questions were answered. Run it from a terminal for the interactive flow.
 - No sudo and no shell profile or registry changes are made.
 - If the destination bin directory is not on PATH, the script prints a note instead.
 - Temporary README.md and LICENSE files created for VSIX packaging are removed afterwards.
+- The Neovim plugin is installed under the standard site pack directory
+  (`~/.local/share/nvim/site/pack/rovue/start/rovue.nvim`, or
+  `%LOCALAPPDATA%\nvim-data\site\pack\rovue\start\rovue.nvim` on Windows). Run
+  `:Rovue` or `<leader>re` after restarting Neovim.
 - Every path is printed with forward slashes, on every platform, so the two
   scripts render the same lines.
 - The VSIX is built with the same steps the release workflow uses, so the local

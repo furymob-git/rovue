@@ -162,3 +162,49 @@ jobs:
       - name: Package listing
         working-directory: editors/vscode
         run: npx --yes @vscode/vsce ls
+
+  nvim:
+    name: Neovim plugin
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - name: Build CLI for integration tests
+        run: cargo build --locked --package rovue-cli
+
+      - name: Install pinned Neovim
+        run: |
+          set -euo pipefail
+          curl -sL -o "$RUNNER_TEMP/nvim.tar.gz" \
+            "https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-linux64/bin" >> "$GITHUB_PATH"
+
+      - name: Install pinned StyLua
+        run: |
+          set -euo pipefail
+          curl -sL -o "$RUNNER_TEMP/stylua.zip" \
+            "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip"
+          unzip -qo "$RUNNER_TEMP/stylua.zip" -d "$RUNNER_TEMP/stylua"
+          echo "$RUNNER_TEMP/stylua" >> "$GITHUB_PATH"
+
+      - name: Format check
+        run: stylua --check editors/nvim
+
+      - name: Unit tests
+        working-directory: editors/nvim
+        run: nvim --headless --clean -u tests/minimal_init.lua -l tests/run.lua
+
+      - name: Integration tests
+        working-directory: editors/nvim
+        env:
+          ROVUE_BIN: ${{ github.workspace }}/target/debug/rovue
+        run: nvim --headless --clean -u tests/minimal_init.lua -l tests/run_integration.lua

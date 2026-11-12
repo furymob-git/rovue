@@ -1,0 +1,42 @@
+local components = require("rovue.components")
+local util = require("rovue.util")
+
+return function(T)
+	local root = vim.fn.tempname()
+	local foo = util.join(root, "src", "Foo")
+	local bar = util.join(foo, "Bar")
+	vim.fn.mkdir(bar, "p")
+	vim.fn.writefile({ "ClassName: Folder" }, util.join(foo, "meta.yaml"))
+	vim.fn.writefile({ "-- server" }, util.join(foo, "init.luau"))
+	vim.fn.writefile({ "ClassName: ModuleScript" }, util.join(bar, "meta.yaml"))
+	vim.fn.writefile({ "return {}" }, util.join(bar, "init.lua"))
+
+	T.test("component order is init.luau, init.lua, meta.yaml", function()
+		local list = components.components(foo)
+		T.eq(#list, 2)
+		T.eq(util.basename(list[1]), "init.luau")
+		T.eq(util.basename(list[2]), "meta.yaml")
+	end)
+
+	T.test("cycle wraps between init and meta", function()
+		T.eq(util.basename(components.cycle(util.join(foo, "init.luau"), false)), "meta.yaml")
+		T.eq(util.basename(components.cycle(util.join(foo, "meta.yaml"), false)), "init.luau")
+		T.eq(util.basename(components.cycle(util.join(foo, "init.luau"), true)), "meta.yaml")
+	end)
+
+	T.test("a nested instance owns its own components", function()
+		T.eq(components.instance_root(util.join(foo, "init.luau")), foo)
+		T.eq(components.instance_root(util.join(bar, "init.lua")), bar)
+		T.eq(components.instance_root(util.join(bar, "meta.yaml")), bar)
+	end)
+
+	T.test("primary prefers init.luau, then init.lua, then meta", function()
+		T.eq(util.basename(components.primary(foo)), "init.luau")
+		T.eq(util.basename(components.primary(bar)), "init.lua")
+		T.eq(util.basename(components.primary({ path = foo, has_meta = true, has_init = true })), "init.luau")
+	end)
+
+	T.after(function()
+		vim.fn.delete(root, "rf")
+	end)
+end

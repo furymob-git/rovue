@@ -38,19 +38,26 @@ pub fn execute(
             let is_dir = p.is_dir();
             let meta_path = p.join("meta.yaml");
             let init_path = p.join("init.luau");
+            let init_lua_path = p.join("init.lua");
+            let has_init_script = init_path.exists() || init_lua_path.exists();
 
-            let class_name = if is_dir {
+            let (class_name, display_name, has_meta) = if is_dir {
                 if meta_path.exists() {
-                    MetaFile::load_from_file(&meta_path)
-                        .map(|m| m.class_name)
-                        .unwrap_or_else(|_| "Folder".to_string())
+                    match MetaFile::load_from_file(&meta_path) {
+                        Ok(meta) => (
+                            meta.class_name,
+                            meta.name.unwrap_or_else(|| filename.to_string()),
+                            true,
+                        ),
+                        Err(_) => ("Folder".to_string(), filename.to_string(), true),
+                    }
                 } else {
-                    "Folder".to_string()
+                    ("Folder".to_string(), filename.to_string(), false)
                 }
             } else if filename.ends_with(".luau") || filename.ends_with(".lua") {
-                "Script".to_string()
+                ("Script".to_string(), filename.to_string(), false)
             } else {
-                "File".to_string()
+                ("File".to_string(), filename.to_string(), false)
             };
 
             let child_count = if is_dir {
@@ -67,9 +74,11 @@ pub fn execute(
 
             items.push(json!({
                 "Name": filename,
+                "DisplayName": display_name,
                 "ClassName": class_name,
                 "IsDir": is_dir,
-                "HasInitScript": init_path.exists(),
+                "HasInitScript": has_init_script,
+                "HasMeta": has_meta,
                 "ChildCount": child_count,
                 "Path": p.display().to_string()
             }));

@@ -66,13 +66,20 @@ fn build_tree_node(
         .unwrap_or_else(|| "Root".to_string());
 
     let meta_path = dir_path.join("meta.yaml");
-    let class_name = if meta_path.exists() {
-        MetaFile::load_from_file(&meta_path)
-            .map(|m| m.class_name)
-            .unwrap_or_else(|_| "Folder".to_string())
+    let storage_name = name.clone();
+    let (class_name, display_name, has_meta) = if meta_path.exists() {
+        match MetaFile::load_from_file(&meta_path) {
+            Ok(meta) => (
+                meta.class_name,
+                meta.name.unwrap_or_else(|| storage_name.clone()),
+                true,
+            ),
+            Err(_) => ("Folder".to_string(), storage_name.clone(), true),
+        }
     } else {
-        "Folder".to_string()
+        ("Folder".to_string(), storage_name.clone(), false)
     };
+    let has_init_script = dir_path.join("init.luau").exists() || dir_path.join("init.lua").exists();
 
     let mut children = Vec::new();
 
@@ -109,7 +116,12 @@ fn build_tree_node(
 
     Ok(json!({
         "Name": name,
+        "StorageName": storage_name,
+        "DisplayName": display_name,
         "ClassName": class_name,
+        "Path": dir_path.display().to_string(),
+        "HasInitScript": has_init_script,
+        "HasMeta": has_meta,
         "Children": children
     }))
 }

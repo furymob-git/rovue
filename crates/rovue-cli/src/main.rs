@@ -210,6 +210,12 @@ pub enum Commands {
         #[arg(long, help = "Report the CLI version (machine-readable with --json)")]
         version: bool,
 
+        #[arg(
+            long,
+            help = "Report the resolved project (root, port, mode and sync roots)"
+        )]
+        project: bool,
+
         #[arg(long, help = "Include creatable Roblox classes")]
         classes: bool,
 
@@ -712,14 +718,21 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
 
         Commands::Info {
             version,
+            project,
             classes,
             explorer_orders,
             types,
             value_compatibility,
         } => {
-            if !version && !classes && !explorer_orders && !types && !value_compatibility {
+            if !version
+                && !project
+                && !classes
+                && !explorer_orders
+                && !types
+                && !value_compatibility
+            {
                 return Err(anyhow::anyhow!(
-                    "info requires at least one flag: --version, --classes, --explorer-orders, --types, or --value-compatibility"
+                    "info requires at least one flag: --version, --project, --classes, --explorer-orders, --types, or --value-compatibility"
                 ));
             }
 
@@ -728,6 +741,13 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 response.insert(
                     "version".to_string(),
                     serde_json::Value::String(env!("CARGO_PKG_VERSION").to_string()),
+                );
+            }
+            if project {
+                let project_dir = rovue_core::diagnostics::resolve_project_dir(None)?;
+                response.insert(
+                    "project".to_string(),
+                    commands::info::project_json(&project_dir)?,
                 );
             }
             if value_compatibility {
@@ -762,15 +782,48 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             if json {
                 println!("{}", serde_json::Value::Object(response));
             } else {
-                let only_version =
-                    version && !classes && !explorer_orders && !types && !value_compatibility;
-                let only_classes = classes && !explorer_orders && !types && !value_compatibility;
+                let only_version = version
+                    && !project
+                    && !classes
+                    && !explorer_orders
+                    && !types
+                    && !value_compatibility;
+                let only_project = project
+                    && !version
+                    && !classes
+                    && !explorer_orders
+                    && !types
+                    && !value_compatibility;
+                let only_classes =
+                    classes && !project && !explorer_orders && !types && !value_compatibility;
                 let only_explorer_orders =
-                    explorer_orders && !classes && !types && !value_compatibility;
-                let only_types = types && !classes && !explorer_orders && !value_compatibility;
+                    explorer_orders && !project && !classes && !types && !value_compatibility;
+                let only_types =
+                    types && !project && !classes && !explorer_orders && !value_compatibility;
 
                 if only_version {
                     println!("rovue {}", env!("CARGO_PKG_VERSION"));
+                }
+                if project {
+                    let info = &response["project"];
+                    println!("Project: {}", info["name"].as_str().unwrap_or("Rovue"));
+                    println!("Directory: {}", info["dir"].as_str().unwrap_or(""));
+                    println!("Root: {}", info["root"].as_str().unwrap_or("src"));
+                    println!("Port: {}", info["port"].as_u64().unwrap_or(7683));
+                    println!("Mode: {}", info["mode"].as_str().unwrap_or("bidirectional"));
+                    if let Some(roots) = info["roots"].as_array() {
+                        println!("Roots: {}", roots.len());
+                        for root in roots {
+                            println!(
+                                "  {} -> {}",
+                                root["displayName"].as_str().unwrap_or(""),
+                                root["target"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                if only_project {
+                    return Ok(());
                 }
                 if version && !only_version {
                     println!("Version: {}", env!("CARGO_PKG_VERSION"));

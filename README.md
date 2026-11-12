@@ -31,6 +31,9 @@ the protocol, or CLI flags.
 - **VS Code extension** with an explorer, a property panel for every Studio
   property type, filtering, multi-selection editing, project discovery and
   server lifecycle controls.
+- **Neovim extension** with a Vim-native explorer, direct editing of
+  `init.luau` and `meta.yaml`, component cycling and CLI-backed project
+  actions.
 - **CLI toolbox** for creating and editing instances, validation, shell
   completions, sourcemaps and machine-readable output.
 - **Engine-captured property defaults**, cached once per machine so schemas
@@ -43,8 +46,8 @@ the protocol, or CLI flags.
 
 Download the archive for your platform from
 [Releases](https://github.com/furymob-git/rovue/releases). A release contains
-the CLI archives, the Studio plugin (`.rbxm`) and the VS Code extension
-(`.vsix`).
+the CLI archives, the Studio plugin (`.rbxm`), the VS Code extension (`.vsix`)
+and the Neovim plugin (`rovue-<tag>-nvim.tar.gz`).
 
 The VS Code extension can install the CLI and the Studio plugin for you. Open a
 folder containing `rovue.yaml`, then use the **Rovue: Setup** view. A `rovue`
@@ -54,7 +57,7 @@ always takes precedence over the managed copy.
 ### From source
 
 One script builds the CLI and offers the optional install steps (CLI, Studio
-plugin, VS Code extension):
+plugin, VS Code extension, Neovim plugin):
 
 ```bash
 bash scripts/install.sh    # Linux, macOS, WSL
@@ -225,6 +228,7 @@ Examples:
 
 ```bash
 rovue tree src --show-class
+rovue info --project
 rovue get src/Shared --schema
 rovue set src/Spawn --Anchored true --Color "#00FF00"
 rovue build --path src --output build/MyGame.rbxl --target place
@@ -303,20 +307,48 @@ The extension groups nested `rovue.yaml` folders into projects and provides:
 - server start, stop, restart, push and pull commands;
 - managed CLI and plugin installation from GitHub releases.
 
+### Neovim
+
+[`editors/nvim`](editors/nvim) is a dependency-free Neovim 0.10+ extension. It
+activates on the same trigger as the VS Code extension (a `rovue.yaml` in the
+workspace or a child folder) and adds:
+
+- a Vim-native explorer where `h`/`j`/`k`/`l` move between parent, siblings and
+  children, with `<leader>re` as a single open/focus/close toggle;
+- direct editing of `init.luau` and `meta.yaml`, with `<Tab>` cycling through
+  an instance's components;
+- `]r` / `[r` sibling jumps, filtering, flat mode and follow-the-buffer;
+- server lifecycle, push/pull, build, check and sourcemap commands.
+
+There is no property panel: the explorer is the only custom UI. Install it from
+the release archive, run `scripts/install.sh` and accept the Neovim step, or
+point your plugin manager at `editors/nvim`. It activates itself when it finds
+a project; `require("rovue").setup({})` is only needed to change defaults:
+
+```lua
+require("rovue").setup({})
+```
+
+The explorer toggles with `<leader>re`. See
+[`editors/nvim/README.md`](editors/nvim/README.md) and
+[`:help rovue`](editors/nvim/doc/rovue.txt).
+
 ## How it works
 
 The CLI watches the project directory, maps each path through the configured
 rules, and sends changes to the Studio plugin over a local WebSocket. Studio
 changes take the same path in reverse. Transaction ids and echo suppression
 prevent a write from bouncing back, and the plugin buffers updates while it is
-disconnected. The CLI is the single writer on the disk side; the VS Code
-extension and the Studio plugin drive it through CLI commands and the protocol.
+disconnected. The CLI is the single writer on the disk side; the VS Code and
+Neovim extensions and the Studio plugin drive it through CLI commands and the
+protocol.
 
 ## Documentation
 
 - [Roblox compatibility matrix](docs/roblox-compatibility.md)
 - [Sync protocol](docs/protocol.md)
 - [Defaults validation](docs/defaults-validation.md)
+- [Neovim plugin](editors/nvim/README.md)
 - [Sync and schema design notes](docs/plan-sync-schema-and-dx.md) (proposal)
 - [Install scripts](scripts/README.md)
 
@@ -329,7 +361,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The extension has its own type check and logic tests:
+The VS Code extension has its own type check and logic tests:
 
 ```bash
 npm --prefix editors/vscode ci
@@ -337,8 +369,20 @@ npm --prefix editors/vscode run check
 npm --prefix editors/vscode run test:logic
 ```
 
-CI also formats and lints the Studio plugin and checks its Luau syntax. The full
-matrix is in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+The Neovim plugin has headless tests:
+
+```bash
+nvim --headless --clean -u editors/nvim/tests/minimal_init.lua \
+  -l editors/nvim/tests/run.lua
+
+ROVUE_BIN=target/debug/rovue nvim --headless --clean \
+  -u editors/nvim/tests/minimal_init.lua \
+  -l editors/nvim/tests/run_integration.lua
+```
+
+CI also formats and lints the Studio plugin, checks its Luau syntax and runs the
+Neovim tests. The full matrix is in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 The `rovue-core` build script fetches Roblox's API dump to generate property
 category data. If the dump is unavailable, it falls back to generic categories
@@ -347,17 +391,18 @@ so cached builds still complete.
 ### Releasing
 
 A release is a tag matching the version in `Cargo.toml`,
-`editors/vscode/package.json` and `Network.PLUGIN_VERSION`:
+`editors/vscode/package.json`, `editors/nvim/lua/rovue/version.lua` and
+`Network.PLUGIN_VERSION`:
 
 ```bash
-git tag v0.1.8
-git push origin v0.1.8
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 The release workflow builds the CLI for Windows x64, Linux x64, macOS Intel and
-macOS ARM, then publishes the plugin, the VSIX, checksums and the update
-manifest. Extension publishing runs when the `VSCE_PAT` / `OVSX_PAT` secrets are
-configured.
+macOS ARM, then publishes the plugin, the VSIX, the Neovim plugin archive,
+checksums and the update manifest. Extension publishing runs when the
+`VSCE_PAT` / `OVSX_PAT` secrets are configured.
 
 ## Contributing
 
