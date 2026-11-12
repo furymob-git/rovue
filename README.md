@@ -451,8 +451,6 @@ For example, `v0.1.7` publishes `rovue-v0.1.7-cli-windows-x64.zip` and `rovue-v0
 
 - End-to-end WebSocket and Roblox Studio integration tests are available through `rovue test`.
 - The Studio test protocol covers sync directions, conflict handling, echo suppression, references, and cleanup.
-- `build --minify` and `sourcemap --non-strict` are not implemented yet and fail fast instead
-  of silently reporting success.
 - Conflict priority is applied on connect (`priority: ask|disk|studio`); deeper per-instance
   policies are still being designed.
 

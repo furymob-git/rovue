@@ -92,12 +92,11 @@ pub fn execute(
     path: PathBuf,
     target: Option<String>,
     use_xml: bool,
-    minify: bool,
     watch: bool,
     json_mode: bool,
 ) -> Result<()> {
     if !watch {
-        return build_once(output, path, target, use_xml, minify, json_mode);
+        return build_once(output, path, target, use_xml, json_mode);
     }
 
     // --watch: initial build, then rebuild on every change under `path`.
@@ -106,7 +105,6 @@ pub fn execute(
         path.clone(),
         target.clone(),
         use_xml,
-        minify,
         json_mode,
     ) {
         eprintln!("{} {}", "✖".red().bold(), err);
@@ -159,7 +157,6 @@ pub fn execute(
             path.clone(),
             target.clone(),
             use_xml,
-            minify,
             json_mode,
         ) {
             eprintln!("{} {}", "✖".red().bold(), err);
@@ -177,13 +174,8 @@ pub fn build_once(
     path: PathBuf,
     target: Option<String>,
     use_xml: bool,
-    minify: bool,
     json_mode: bool,
 ) -> Result<()> {
-    if minify {
-        bail!("--minify is not implemented yet; remove the flag to build without minification");
-    }
-
     let mut explicit_target_kind: Option<String> = None;
 
     if let Some(ref t_str) = target {

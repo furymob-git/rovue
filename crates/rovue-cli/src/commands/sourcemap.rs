@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::Result;
 use colored::Colorize;
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use rovue_core::config::RovueConfig;
@@ -13,13 +13,8 @@ pub fn execute(
     path: Option<PathBuf>,
     watch: bool,
     pretty: bool,
-    non_strict: bool,
     json_mode: bool,
 ) -> Result<()> {
-    if non_strict {
-        bail!("--non-strict is not implemented yet; remove the flag to generate a sourcemap");
-    }
-
     let current_dir = std::env::current_dir()?;
     let root_src = path.unwrap_or_else(|| current_dir.join("src"));
 

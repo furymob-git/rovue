@@ -169,9 +169,6 @@ pub enum Commands {
         )]
         xml: bool,
 
-        #[arg(short, long, help = "Minify output Luau code")]
-        minify: bool,
-
         #[arg(long, help = "Watch for changes and rebuild automatically")]
         watch: bool,
     },
@@ -206,9 +203,6 @@ pub enum Commands {
 
         #[arg(long, help = "Pretty print JSON output (default: minified)")]
         pretty: bool,
-
-        #[arg(long, help = "Include non-strict mode warning details")]
-        non_strict: bool,
     },
 
     #[command(about = "Get reflection information for editor integrations")]
@@ -675,12 +669,11 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             path,
             target,
             xml,
-            minify,
             watch,
         } => {
             let out = output.or(file);
             let input_path = path.unwrap_or_else(|| PathBuf::from("src"));
-            commands::build::execute(out, input_path, target, xml, minify, watch, json)?;
+            commands::build::execute(out, input_path, target, xml, watch, json)?;
         }
 
         Commands::Import { format } => match format {
@@ -710,12 +703,11 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             path,
             watch,
             pretty,
-            non_strict,
         } => {
             let out_path = output
                 .or(file)
                 .unwrap_or_else(|| PathBuf::from("sourcemap.json"));
-            commands::sourcemap::execute(out_path, path, watch, pretty, non_strict, json)?;
+            commands::sourcemap::execute(out_path, path, watch, pretty, json)?;
         }
 
         Commands::Info {
