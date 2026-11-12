@@ -93,6 +93,11 @@ M.defaults = {
 
 M.options = vim.deepcopy(M.defaults)
 
+--- True once setup() has run, including when a caller configures the module
+--- directly. Auto-activation uses this to avoid overwriting explicit options
+--- with defaults.
+M.configured = false
+
 local is_list = vim.islist or vim.tbl_islist
 
 local function merge(base, override)
@@ -109,6 +114,7 @@ end
 
 function M.setup(opts)
 	M.options = merge(M.defaults, opts or {})
+	M.configured = true
 	return M.options
 end
 

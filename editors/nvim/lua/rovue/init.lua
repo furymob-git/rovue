@@ -149,7 +149,7 @@ function M.set_keymaps()
 end
 
 function M.setup(opts)
-	if opts ~= nil or not M.did_setup then
+	if opts ~= nil or (not M.did_setup and not config.configured) then
 		config.setup(opts or {})
 	end
 	M.set_keymaps()
@@ -163,7 +163,7 @@ end
 
 local function ensure_setup()
 	if not M.did_setup then
-		M.setup({})
+		M.setup()
 	end
 end
 

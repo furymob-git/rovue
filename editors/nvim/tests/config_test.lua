@@ -28,4 +28,12 @@ return function(T)
 			T.truthy(config.defaults.explorer.width ~= 12)
 		end)
 	end)
+
+	T.test("plugin setup preserves options configured before it", function()
+		with_config({ executable = "/custom/rovue" }, function()
+			T.truthy(config.configured)
+			require("rovue").setup()
+			T.eq(config.options.executable, "/custom/rovue")
+		end)
+	end)
 end
