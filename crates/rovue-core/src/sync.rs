@@ -145,9 +145,33 @@ impl SyncEngine {
     /// paths while `rovue.yaml` stores `root:` relatively, so every comparison
     /// below has to happen between two absolute forms.
     fn resolved_norm(path: &Path) -> String {
-        fs::canonicalize(path)
-            .map(|resolved| Self::normalize_path_str(&resolved))
-            .unwrap_or_else(|_| Self::normalize_path_str(path))
+        // Resolve the longest existing ancestor, then re-append the rest. A
+        // deleted file cannot be canonicalized at all, and falling back to its
+        // literal spelling produced a *different* key than the one recorded
+        // while it existed (`/var` vs `/private/var` on macOS, a UNC prefix on
+        // Windows), so the delete's own watcher event escaped its guard.
+        Self::normalize_path_str(&Self::resolve_existing_ancestor(path))
+    }
+
+    fn resolve_existing_ancestor(path: &Path) -> PathBuf {
+        let mut existing = path.to_path_buf();
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if let Ok(resolved) = fs::canonicalize(&existing) {
+                let mut result = resolved;
+                for part in suffix.iter().rev() {
+                    result.push(part);
+                }
+                return result;
+            }
+            match (existing.parent(), existing.file_name()) {
+                (Some(parent), Some(name)) => {
+                    suffix.push(name.to_os_string());
+                    existing = parent.to_path_buf();
+                }
+                _ => return path.to_path_buf(),
+            }
+        }
     }
 
     /// Absolute normalized form of a path, resolving relative paths against the
