@@ -381,14 +381,14 @@
           "group": "3_group@5"
         },
         {
-          "submenu": "rovue.reveal",
-          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
-          "group": "6_reveal@1"
-        },
-        {
           "submenu": "rovue.export",
           "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group) && !listMultiSelection",
           "group": "5_export@1"
+        },
+        {
+          "submenu": "rovue.reveal",
+          "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
+          "group": "5_export@2"
         },
         {
           "command": "rovue.help",
@@ -454,12 +454,12 @@
         {
           "command": "rovue.revealInExplorer",
           "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
-          "group": "1_vscode@1"
+          "group": "1_reveal@1"
         },
         {
           "command": "rovue.revealInOSExplorer",
           "when": "view == rovueExplorer && (viewItem == rovue.instance || viewItem == rovue.group || viewItem == rovue.root || viewItem == rovue.project)",
-          "group": "1_os@2"
+          "group": "1_reveal@2"
         }
       ],
       "commandPalette": [
