@@ -9,6 +9,7 @@
     "url": "https://github.com/furymob-git/rovue.git"
   },
   "license": "MIT",
+  "icon": "resources/icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },

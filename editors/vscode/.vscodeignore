@@ -1,0 +1,10 @@
+# Sources and tests are compile-time inputs: `dist/` is what runs.
+src/**
+tests/**
+tsconfig.json
+package-lock.json
+node_modules/**
+
+# Local packaging leftovers.
+*.vsix
+.vscode-test/**
