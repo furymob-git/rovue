@@ -75,7 +75,7 @@ properties.
 | `NumberRange` | `NumberRange/NumberRange` | min/max | Yes | Defaults to `0, 1`. |
 | `NumberSequence` | `NumberSequence/NumberSequence` | keypoint list | Yes | Time, value and envelope per keypoint. |
 | `ColorSequence` | `ColorSequence/ColorSequence` | keypoint list | Yes | At least two keypoints are kept. |
-| `PhysicalProperties` | `PhysicalProperties/PhysicalProperties` | `Default` or 5/6 fields | Yes | Density, friction, elasticity, weights, acoustic absorption. |
+| `PhysicalProperties` | `PhysicalProperties/PhysicalProperties` | `Default` or 5/6 fields | Yes* | Density, friction, elasticity, weights, acoustic absorption. *`rbx-dom`'s current value type has five fields, so acoustic absorption is kept in `meta.yaml` but does not reach a built file yet. |
 | `Faces` | `Faces/Faces` | 6 checkboxes | Yes | Empty selection writes `none`. |
 | `Axes` | `Axes/Axes` | 3 checkboxes | Yes | |
 | `Font` | `Font/Font` | family + weight + style | Yes | `rbxasset://fonts/families/*.json` family URIs. |

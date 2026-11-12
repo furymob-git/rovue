@@ -302,6 +302,17 @@ function Serializer.deserializeValue(current: any, value: any, resolveInstance: 
 		return value
 	elseif valueType == "PhysicalProperties" then
 		local parts = numberParts(value)
+		if #parts >= 6 then
+			-- AcousticAbsorption is the sixth Studio field. A Studio build whose
+			-- constructor predates it must still get the other five.
+			local ok, properties = pcall(
+				PhysicalProperties.new,
+				parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]
+			)
+			if ok then
+				return properties
+			end
+		end
 		if #parts >= 5 then
 			return PhysicalProperties.new(parts[1], parts[2], parts[3], parts[4], parts[5])
 		end
