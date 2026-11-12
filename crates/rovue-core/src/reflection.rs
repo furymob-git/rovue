@@ -7,6 +7,95 @@ use std::path::Path;
 
 pub struct ReflectionEngine;
 
+/// Which Studio tab a schema describes.
+///
+/// The panel's two tabs do not show different properties: both list the
+/// readable, non-deprecated, non-denied rows. They differ in arrangement —
+/// General groups by category in the plugin's ranking, All is one flat
+/// alphabetical section. Modelling that here keeps `--all` honest: it is
+/// Studio's All tab, not a dump of rbx-dom's legacy aliases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaTab {
+    General,
+    All,
+}
+
+/// What a generated schema includes.
+#[derive(Debug, Clone, Copy)]
+pub struct SchemaOptions {
+    pub tab: SchemaTab,
+    /// Include the rows Studio's panel hides: deprecated, unreadable, and
+    /// deny-listed properties. Completion and validation want these.
+    pub include_hidden: bool,
+    /// Include rbx-dom properties the catalogue does not know, such as the
+    /// XML serialization aliases (`siz`, `shap`). Debugging only.
+    pub include_aliases: bool,
+}
+
+impl SchemaOptions {
+    pub const GENERAL: Self = Self {
+        tab: SchemaTab::General,
+        include_hidden: false,
+        include_aliases: false,
+    };
+
+    pub const ALL_TAB: Self = Self {
+        tab: SchemaTab::All,
+        include_hidden: false,
+        include_aliases: false,
+    };
+
+    pub const EVERYTHING: Self = Self {
+        tab: SchemaTab::All,
+        include_hidden: true,
+        include_aliases: true,
+    };
+}
+
+/// Sorted and de-duplicated, the shape every property list reaches the plugin in.
+fn dedup_sorted(mut values: Vec<String>) -> Vec<String> {
+    values.sort();
+    values.dedup();
+    values
+}
+
+/// Sorted enum item names, e.g. for `Part.Shape`.
+fn enum_options(db: &rbx_reflection::ReflectionDatabase, enum_name: &str) -> Vec<String> {
+    enum_options_for(db, enum_name).unwrap_or_default()
+}
+
+fn enum_options_for(
+    db: &rbx_reflection::ReflectionDatabase,
+    enum_name: &str,
+) -> Option<Vec<String>> {
+    let descriptor = db.enums.get(enum_name)?;
+    let mut options: Vec<String> = descriptor
+        .items
+        .keys()
+        .map(|item| item.to_string())
+        .collect();
+    options.sort();
+    Some(options)
+}
+
+/// The catalogue's script type when rbx-dom has no descriptor for the
+/// property. `EnumItem` is a value, not a type, so the editor still needs
+/// `Enum` to offer a dropdown.
+fn fallback_type_name(script_type: &str, engine_type: &str) -> String {
+    match script_type {
+        "EnumItem" => "Enum".to_string(),
+        // rbx-dom's name for this value; the catalogue says `Content`.
+        "Content" => "ContentId".to_string(),
+        "" | "nil" => match engine_type {
+            "Enum" => "Enum".to_string(),
+            "Content" => "ContentId".to_string(),
+            "" | "nil" => "string".to_string(),
+            other => other.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
 /// Cap on the conflict rows the audit carries; `defaultConflictsTotal` still
 /// reports how many there really are, so the JSON stays bounded.
 const DEFAULT_CONFLICT_CAP: usize = 500;
@@ -592,10 +681,6 @@ pub fn parse_variant_debug_to_json_with_enum(
 }
 
 // Auto-generated at build time from the Roblox API dump — zero hardcoding.
-mod api_categories {
-    include!(concat!(env!("OUT_DIR"), "/api_categories.rs"));
-}
-
 mod explorer_orders {
     include!(concat!(env!("OUT_DIR"), "/explorer_orders.rs"));
 }
@@ -612,45 +697,30 @@ impl ReflectionEngine {
             .collect()
     }
 
+    /// The properties a capture should read for each class.
+    ///
+    /// This is Studio's own row list (readable, non-deprecated, not denied),
+    /// not the bundled reflection database's 0.728-era guess. The old filter
+    /// dropped `Hidden` rows, which removed `Position`, `Orientation` and every
+    /// other property Studio shows but the API dump marks hidden — so those
+    /// never received a captured default.
     pub fn serializable_properties_map() -> std::collections::BTreeMap<String, Vec<String>> {
+        let catalog = crate::studio_catalog::StudioCatalog::active();
         let mut result = std::collections::BTreeMap::new();
-        let Ok(db) = get_database() else {
-            return result;
-        };
 
-        for class_name in db.classes.keys() {
-            let mut props = Vec::new();
-            let mut current_class = Some(*class_name);
-            while let Some(current) = current_class {
-                if let Some(desc) = db.classes.get(current) {
-                    for (prop_name, prop_desc) in &desc.properties {
-                        if prop_desc.tags.contains(&PropertyTag::ReadOnly)
-                            || prop_desc.tags.contains(&PropertyTag::NotScriptable)
-                            || prop_desc.tags.contains(&PropertyTag::Hidden)
-                        {
-                            continue;
-                        }
-                        let prop_str: &str = prop_name;
-                        if FILTERED_PROPERTIES.contains(&prop_str) {
-                            continue;
-                        }
-                        if prop_str == "Parent" || prop_str == "Name" || prop_str == "ClassName" {
-                            continue;
-                        }
-                        if Self::is_shadowed_property(class_name, prop_str) {
-                            continue;
-                        }
-                        props.push(prop_str.to_string());
-                    }
-                    current_class = desc.superclass;
-                } else {
-                    break;
-                }
-            }
-            props.sort();
-            props.dedup();
+        for (class_name, entry) in &catalog.classes {
+            let props: Vec<String> = entry
+                .rows
+                .iter()
+                .filter(|row| row.visible)
+                .filter(|row| !FILTERED_PROPERTIES.contains(&row.name.as_str()))
+                .filter(|row| !matches!(row.name.as_str(), "Parent" | "Name" | "ClassName"))
+                .filter(|row| !Self::is_shadowed_property(class_name, &row.name))
+                .map(|row| row.name.clone())
+                .collect();
+            let props = dedup_sorted(props);
             if !props.is_empty() {
-                result.insert(class_name.to_string(), props);
+                result.insert(class_name.clone(), props);
             }
         }
 
@@ -659,15 +729,19 @@ impl ReflectionEngine {
 
     /// Whether the engine accepts a value for this property at all.
     ///
-    /// A snapshot serializes what an instance holds, computed members
-    /// included: `Mass`, `AssemblyMass` and `CurrentPhysicalProperties` are
-    /// derived from the part and its assembly, and writing them back is at
-    /// best ignored and at worst a value that disagrees with the one the
-    /// engine recomputes. Read-only and hidden properties are dropped before
-    /// the value ever reaches a `meta.yaml`. `NotScriptable` properties are
-    /// kept: Studio owns them (`Model.Scale`, for one) and a project may
-    /// legitimately hold the value even though a script cannot set it.
+    /// A snapshot serializes what an instance holds, so a value the engine
+    /// refuses to store must never reach a `meta.yaml`: `Mass` is computed from
+    /// the assembly and `part.Mass = 5` raises "Property is read only". The
+    /// answer comes from the Studio catalogue (`Permits.Write`), which is the
+    /// same test Studio's own editor uses — not from the 0.728-era tag table
+    /// that also called settable properties like `Position` read-only.
     pub fn is_writable_property(class_name: &str, property_name: &str) -> bool {
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        if let Some(row) = catalog.row(class_name, property_name) {
+            return row.writable;
+        }
+
+        // A class the catalogue does not describe: keep the rbx-dom answer.
         let Ok(db) = get_database() else {
             return true;
         };
@@ -686,8 +760,9 @@ impl ReflectionEngine {
     }
 
     /// Properties the engine reports beside its canonical form but that are
-    /// not the source of truth: `BasePart.Rotation` is a derived Euler view of
-    /// `CFrame`, and the shadowed colour aliases duplicate `Color`.
+    /// not the source of truth: `BasePart.Position` and `BasePart.Rotation` are
+    /// lossy views of `CFrame`, and the shadowed colour aliases duplicate
+    /// `Color`.
     ///
     /// They are dropped on the way to disk so a round-trip cannot write both a
     /// matrix and a lossy decomposition of it (or both colour spellings).
@@ -695,7 +770,11 @@ impl ReflectionEngine {
         if Self::is_shadowed_property(class_name, property_name) {
             return true;
         }
-        Self::is_basepart_subclass(class_name) && property_name.eq_ignore_ascii_case("Rotation")
+        Self::is_basepart_subclass(class_name)
+            && matches!(
+                property_name.to_ascii_lowercase().as_str(),
+                "rotation" | "position" | "orientation"
+            )
     }
 
     pub fn is_shadowed_property(class_name: &str, prop_name: &str) -> bool {
@@ -937,25 +1016,41 @@ impl ReflectionEngine {
         }))
     }
 
+    /// Classes `Instance.new` accepts.
+    ///
+    /// The catalogue answers this with the engine's own verdict (the snapshot
+    /// was built by trying `Instance.new` on every class), so classes added
+    /// after the bundled 0.728 database still appear. The database stays as a
+    /// union for the reverse case: a class it knows but the snapshot does not.
     pub fn get_creatable_classes() -> crate::Result<Vec<String>> {
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        let mut classes = catalog.creatable_classes();
+
         let db = get_database()
             .map_err(|error| crate::RovueError::ReflectionError(error.to_string()))?;
-        let mut classes: Vec<String> = db
-            .classes
-            .values()
-            .filter(|class| {
-                !class.tags.contains(&ClassTag::NotCreatable)
-                    && !class.tags.contains(&ClassTag::Service)
-                    && !class.tags.contains(&ClassTag::Deprecated)
-            })
-            .map(|class| class.name.to_string())
-            .collect();
-        classes.sort();
-        classes.dedup();
-        Ok(classes)
+        classes.extend(
+            db.classes
+                .values()
+                .filter(|class| {
+                    !class.tags.contains(&ClassTag::NotCreatable)
+                        && !class.tags.contains(&ClassTag::Service)
+                        && !class.tags.contains(&ClassTag::Deprecated)
+                })
+                .map(|class| class.name.to_string()),
+        );
+
+        Ok(dedup_sorted(classes))
     }
 
     pub fn is_valid_class_name(class_name: &str) -> bool {
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        if catalog
+            .classes
+            .keys()
+            .any(|candidate| candidate.eq_ignore_ascii_case(class_name))
+        {
+            return true;
+        }
         if let Ok(db) = get_database() {
             db.classes
                 .keys()
@@ -978,6 +1073,14 @@ impl ReflectionEngine {
                 return Ok(canonical.to_string());
             }
         }
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        if let Some(canonical) = catalog
+            .classes
+            .keys()
+            .find(|candidate| candidate.eq_ignore_ascii_case(class_name))
+        {
+            return Ok(canonical.clone());
+        }
         if force {
             Ok(class_name.to_string())
         } else {
@@ -987,6 +1090,15 @@ impl ReflectionEngine {
 
     pub fn get_valid_properties_for_class(class_name: &str) -> std::collections::HashSet<String> {
         let mut valid_props = std::collections::HashSet::new();
+
+        // The catalogue is the engine's own list, so a class or property added
+        // after the bundled 0.728 database is still writable through `set` and
+        // accepted by `check`. rbx-dom stays as a union for the reverse case.
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        for property_name in catalog.property_names(class_name) {
+            valid_props.insert(property_name);
+        }
+
         if let Ok(db) = get_database() {
             let mut current_class = db
                 .classes
@@ -1140,7 +1252,12 @@ impl ReflectionEngine {
                 }
             }
         }
-        None
+        // Engine-only property (or a class newer than the bundled database):
+        // the catalogue still knows its type well enough to parse the value.
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        catalog
+            .row(class_name, prop_name)
+            .map(|row| fallback_type_name(&row.script_type, &row.engine_type))
     }
 
     /// The default value of one property, or `None` when nobody has told us what
@@ -1762,22 +1879,40 @@ impl ReflectionEngine {
         yaml_value_to_variant_fallback(val)
     }
 
+    /// The old boolean form of [`ReflectionEngine::get_full_schema_for_path`].
+    ///
+    /// `false` is Studio's General tab. `true` is the *debug* view
+    /// ([`SchemaOptions::EVERYTHING`]): every catalogue row, plus rbx-dom's
+    /// serialization aliases. The CLI no longer routes `--all` here — that flag
+    /// means Studio's All tab — so new callers should pass [`SchemaOptions`].
     pub fn get_full_schema(
         class_name: &str,
         set_props: &BTreeMap<String, serde_yaml::Value>,
         all: bool,
     ) -> Value {
-        Self::get_full_schema_for_path(class_name, set_props, all, None, None)
+        let options = if all {
+            SchemaOptions::EVERYTHING
+        } else {
+            SchemaOptions::GENERAL
+        };
+        Self::get_full_schema_for_path(class_name, set_props, options, None, None)
     }
 
+    /// One class's rows as Studio's Properties panel draws them.
+    ///
+    /// The catalogue decides which rows exist, their category, and whether the
+    /// panel lets you edit them. rbx-dom still supplies the value type, the
+    /// captured/database default, and enum items. `Sections` and each row's
+    /// `order` are explicit because JSON objects have no insertion order.
     pub fn get_full_schema_for_path(
         class_name: &str,
         set_props: &BTreeMap<String, serde_yaml::Value>,
-        all: bool,
+        options: SchemaOptions,
         dir_path: Option<&Path>,
         instance_name: Option<&str>,
     ) -> Value {
         let db_opt = get_database().ok();
+        let catalog = crate::studio_catalog::StudioCatalog::active();
         let mut properties_map = Map::new();
 
         let (auto_name, auto_parent, auto_source) = if let Some(path) = dir_path {
@@ -1800,109 +1935,194 @@ impl ReflectionEngine {
             (None, None, None)
         };
 
-        if let Some(db) = db_opt {
-            let mut current_class_name = Some(class_name);
-            while let Some(c_name) = current_class_name {
-                if let Some(class_descriptor) = db.classes.get(c_name) {
-                    for (prop_name, prop_descriptor) in &class_descriptor.properties {
-                        let key_str: &str = prop_name;
-                        if properties_map.contains_key(key_str) {
-                            continue;
+        // Studio's row list, in Studio's order. `visible_rows` is already
+        // sorted by (category rank, category name, row name); hidden rows keep
+        // that grouping, and the All tab re-sorts flat and alphabetically.
+        let mut selected: Vec<&crate::studio_catalog::PropertyRow> = if options.include_hidden {
+            let mut rows = catalog.rows_for(class_name);
+            crate::studio_catalog::sort_rows(&mut rows);
+            rows
+        } else {
+            catalog.visible_rows(class_name)
+        };
+        if options.tab == SchemaTab::All {
+            selected.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+
+        let provenance = catalog.provenance.as_str();
+        let mut order = 0usize;
+        // Keyed by lowercase name: the catalogue knows both `Archivable` and
+        // the deprecated `archivable`, and emitting both is how `--all` used to
+        // produce keys a case-insensitive parser considered duplicates.
+        let mut seen: BTreeMap<String, (String, bool)> = BTreeMap::new();
+
+        for row in selected {
+            let lower = row.name.to_ascii_lowercase();
+            if let Some((existing_name, existing_visible)) = seen.get(&lower) {
+                if *existing_visible || !row.visible {
+                    continue;
+                }
+                properties_map.remove(existing_name);
+            }
+            seen.insert(lower, (row.name.clone(), row.visible));
+
+            let descriptor =
+                db_opt.and_then(|db| Self::find_property_descriptor(db, class_name, &row.name));
+            let datatype_str = descriptor
+                .map(|descriptor| clean_type_name(&descriptor.data_type))
+                .unwrap_or_else(|| fallback_type_name(&row.script_type, &row.engine_type));
+            let is_locked = !row.writable;
+            let is_edited = set_props.contains_key(&row.name);
+            let default_value = if is_edited {
+                None
+            } else if let (Some(descriptor), Some(db)) = (descriptor, db_opt) {
+                Self::try_resolve_dynamic_default_value(class_name, &row.name, descriptor, db)
+            } else {
+                crate::defaults::lookup(class_name, &row.name)
+            };
+            let default_known = default_value.is_some();
+            let prop_value = if is_edited {
+                serde_json::to_value(&set_props[&row.name]).unwrap_or(Value::Null)
+            } else if row.name == "Name" && auto_name.is_some() {
+                Value::String(auto_name.clone().unwrap())
+            } else if row.name == "ClassName" {
+                Value::String(class_name.to_string())
+            } else if row.name == "Parent" && auto_parent.is_some() {
+                Value::String(auto_parent.clone().unwrap())
+            } else if row.name == "Source" && auto_source.is_some() {
+                Value::String(auto_source.clone().unwrap())
+            } else {
+                default_value.unwrap_or(Value::Null)
+            };
+
+            let enum_options = match descriptor.map(|descriptor| &descriptor.data_type) {
+                Some(rbx_reflection::DataType::Enum(enum_name)) => db_opt
+                    .map(|db| enum_options(db, enum_name))
+                    .unwrap_or_default(),
+                _ => row
+                    .enum_name
+                    .as_deref()
+                    .and_then(|name| db_opt.and_then(|db| enum_options_for(db, name)))
+                    .unwrap_or_default(),
+            };
+
+            let editor = editor_for_type(&datatype_str);
+            let mut tags_vec: Vec<String> = descriptor
+                .map(|descriptor| {
+                    descriptor
+                        .tags
+                        .iter()
+                        .map(|tag| format!("{:?}", tag))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // The catalogue is the engine's display verdict. rbx-dom's
+            // 0.728-era tags disagree in both directions (`TextLabel.TextColor`
+            // is Deprecated there, shown in Studio; `Position` is Hidden there,
+            // shown in Studio), so those three tags are recomputed rather than
+            // inherited.
+            tags_vec.retain(|tag| !matches!(tag.as_str(), "Deprecated" | "Hidden" | "ReadOnly"));
+            if row.deprecated && !tags_vec.iter().any(|tag| tag == "Deprecated") {
+                tags_vec.push("Deprecated".to_string());
+            }
+            if is_locked && !tags_vec.iter().any(|tag| tag == "ReadOnly") {
+                tags_vec.push("ReadOnly".to_string());
+            }
+            if !row.visible && !tags_vec.iter().any(|tag| tag == "Hidden") {
+                tags_vec.push("Hidden".to_string());
+            }
+            if row.denied && !tags_vec.iter().any(|tag| tag == "Denied") {
+                tags_vec.push("Denied".to_string());
+            }
+
+            let category = row.category.clone();
+            let category_rank = crate::studio_catalog::category_rank(&category);
+            let prop_info = json!({
+                "type": datatype_str,
+                "editor": editor,
+                "defaultKnown": default_known,
+                "editable": !is_locked && editor != "opaque",
+                "readOnlyReason": if is_locked {
+                    Some("Studio does not let you edit this property")
+                } else if editor == "opaque" {
+                    Some("Opaque Roblox value is preserved but not edited")
+                } else {
+                    None::<&str>
+                },
+                "category": category,
+                "categoryRank": category_rank,
+                "owner": row.owner.clone(),
+                "order": order,
+                "readOnly": is_locked,
+                "visible": row.visible,
+                "provenance": provenance,
+                "value": prop_value,
+                "edited": is_edited,
+                "locked": is_locked,
+                "tags": tags_vec,
+                "options": enum_options,
+            });
+            properties_map.insert(row.name.clone(), prop_info);
+            order += 1;
+        }
+
+        // rbx-dom knows properties the engine snapshot does not (XML aliases
+        // and a handful of legacy spellings). Only the debug view asks for
+        // them; the panel never shows them.
+        if options.include_aliases {
+            if let Some(db) = db_opt {
+                let mut aliases: Vec<(&str, &rbx_reflection::PropertyDescriptor)> = Vec::new();
+                let mut current = Some(class_name);
+                while let Some(name) = current {
+                    let Some(descriptor) = db.classes.get(name) else {
+                        break;
+                    };
+                    for (property_name, property) in &descriptor.properties {
+                        let property_name: &str = property_name;
+                        let lower = property_name.to_ascii_lowercase();
+                        if !seen.contains_key(&lower) {
+                            aliases.push((property_name, property));
                         }
-                        let is_filtered_name = FILTERED_PROPERTIES.contains(&key_str);
-                        let is_hidden_or_internal =
-                            prop_descriptor.tags.contains(&PropertyTag::Hidden)
-                                || prop_descriptor.tags.contains(&PropertyTag::NotBrowsable)
-                                || prop_descriptor.tags.contains(&PropertyTag::Deprecated)
-                                || is_filtered_name;
-                        if !all && is_hidden_or_internal {
-                            continue;
-                        }
-
-                        let is_locked = prop_descriptor.tags.contains(&PropertyTag::ReadOnly);
-                        let tags_vec: Vec<String> = prop_descriptor
-                            .tags
-                            .iter()
-                            .map(|tag| format!("{:?}", tag))
-                            .collect();
-                        let datatype_str = clean_type_name(&prop_descriptor.data_type);
-                        let category_str = api_categories::lookup_category(class_name, key_str);
-                        let is_edited = set_props.contains_key(key_str);
-                        // `defaultKnown` tells the editor the difference between
-                        // "this is the default" and "we do not know the default",
-                        // so it can show a value instead of asserting a wrong one.
-                        // There is no guessed middle ground any more, not even for
-                        // `Script.Enabled`: an invented `true` here was how the old
-                        // code papered over a missing database entry.
-                        let default_value = if is_edited {
-                            None
-                        } else {
-                            Self::try_resolve_dynamic_default_value(
-                                class_name,
-                                key_str,
-                                prop_descriptor,
-                                db,
-                            )
-                        };
-                        let default_known = default_value.is_some();
-                        let prop_value = if is_edited {
-                            serde_json::to_value(&set_props[key_str]).unwrap_or(Value::Null)
-                        } else if key_str == "Name" && auto_name.is_some() {
-                            Value::String(auto_name.clone().unwrap())
-                        } else if key_str == "ClassName" {
-                            Value::String(class_name.to_string())
-                        } else if key_str == "Parent" && auto_parent.is_some() {
-                            Value::String(auto_parent.clone().unwrap())
-                        } else if key_str == "Source" && auto_source.is_some() {
-                            Value::String(auto_source.clone().unwrap())
-                        } else {
-                            default_value.unwrap_or(Value::Null)
-                        };
-
-                        let enum_options = match &prop_descriptor.data_type {
-                            rbx_reflection::DataType::Enum(enum_name) => {
-                                let mut options = db
-                                    .enums
-                                    .get(&**enum_name)
-                                    .map(|descriptor| {
-                                        descriptor
-                                            .items
-                                            .keys()
-                                            .map(|item| item.to_string())
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_default();
-                                options.sort();
-                                options
-                            }
-                            _ => Vec::new(),
-                        };
-
-                        let editor = editor_for_type(&datatype_str);
-                        let prop_info = json!({
+                    }
+                    current = descriptor.superclass;
+                }
+                aliases.sort_by(|a, b| a.0.cmp(b.0));
+                for (property_name, property) in aliases {
+                    let datatype_str = clean_type_name(&property.data_type);
+                    let editor = editor_for_type(&datatype_str);
+                    let is_locked = property.tags.contains(&PropertyTag::ReadOnly);
+                    let enum_options = match &property.data_type {
+                        rbx_reflection::DataType::Enum(enum_name) => enum_options(db, enum_name),
+                        _ => Vec::new(),
+                    };
+                    properties_map.insert(
+                        property_name.to_string(),
+                        json!({
                             "type": datatype_str,
                             "editor": editor,
-                            "defaultKnown": default_known,
-                            "editable": !is_locked && editor != "opaque",
-                            "readOnlyReason": if is_locked {
-                                Some("Roblox marks this property as read-only")
-                            } else if editor == "opaque" {
-                                Some("Opaque Roblox value is preserved but not edited")
-                            } else {
-                                None::<&str>
-                            },
-                            "category": category_str,
-                            "value": prop_value,
-                            "edited": is_edited,
+                            "defaultKnown": false,
+                            "editable": false,
+                            "readOnlyReason": "Serialization alias, not a Studio property",
+                            "category": "Default",
+                            "categoryRank": crate::studio_catalog::category_rank("Default"),
+                            "owner": class_name,
+                            "order": order,
+                            "readOnly": true,
+                            "visible": false,
+                            "serializationAlias": true,
+                            "provenance": provenance,
+                            "value": Value::Null,
+                            "edited": false,
                             "locked": is_locked,
-                            "tags": tags_vec,
+                            "tags": vec!["Hidden".to_string(), "SerializationAlias".to_string()],
                             "options": enum_options,
-                        });
-                        properties_map.insert(key_str.to_string(), prop_info);
-                    }
-                    current_class_name = class_descriptor.superclass;
-                } else {
-                    break;
+                        }),
+                    );
+                    seen.insert(
+                        property_name.to_ascii_lowercase(),
+                        (property_name.to_string(), false),
+                    );
+                    order += 1;
                 }
             }
         }
@@ -1910,27 +2130,87 @@ impl ReflectionEngine {
         for (key, value) in set_props {
             if !properties_map.contains_key(key) {
                 let prop_value = serde_json::to_value(value).unwrap_or(Value::Null);
-                let cat = api_categories::lookup_category(class_name, key);
                 properties_map.insert(
                     key.clone(),
                     json!({
                         "type": "Custom",
                         "editor": "text",
                         "editable": true,
-                        "category": cat,
+                        "category": "Default",
+                        "categoryRank": crate::studio_catalog::category_rank("Default"),
+                        "owner": Value::Null,
+                        "order": order,
+                        "readOnly": false,
+                        "visible": false,
+                        "custom": true,
+                        "provenance": provenance,
                         "value": prop_value,
                         "edited": true,
                         "locked": false,
                         "tags": Vec::<String>::new()
                     }),
                 );
+                order += 1;
             }
         }
 
+        // Sections in the order the panel draws them: category rank, then
+        // category name (`createGeneralFilter`'s comparator). The webview
+        // appends Tags and Attributes itself, so they are not listed here.
+        let mut section_names: Vec<String> = Vec::new();
+        let mut seen_sections: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for info in properties_map.values() {
+            if let Some(category) = info.get("category").and_then(Value::as_str) {
+                if seen_sections.insert(category) {
+                    section_names.push(category.to_string());
+                }
+            }
+        }
+        section_names.sort_by(|a, b| {
+            crate::studio_catalog::category_rank(a)
+                .cmp(&crate::studio_catalog::category_rank(b))
+                .then_with(|| a.cmp(b))
+        });
+        let sections: Vec<Value> = section_names
+            .into_iter()
+            .map(|category| {
+                json!({
+                    "name": category,
+                    "rank": crate::studio_catalog::category_rank(&category),
+                })
+            })
+            .collect();
+
+        let tab = match options.tab {
+            SchemaTab::General => "General",
+            SchemaTab::All => "All",
+        };
+
         json!({
             "ClassName": class_name,
+            "Tab": tab,
+            "StudioVersion": catalog.studio_version.clone(),
+            "Provenance": provenance,
+            "Sections": sections,
             "Properties": properties_map
         })
+    }
+
+    /// The most-derived declaration of `property_name` for a class.
+    fn find_property_descriptor<'a>(
+        db: &'a rbx_reflection::ReflectionDatabase,
+        class_name: &str,
+        property_name: &str,
+    ) -> Option<&'a rbx_reflection::PropertyDescriptor<'a>> {
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let descriptor = db.classes.get(name)?;
+            if let Some(property) = descriptor.properties.get(property_name) {
+                return Some(property);
+            }
+            current = descriptor.superclass;
+        }
+        None
     }
 }
 
@@ -2283,14 +2563,21 @@ mod tests {
 
     #[test]
     fn derived_and_read_only_properties_are_not_written_from_a_snapshot() {
-        // Derived from the assembly, never a value the project owns.
+        // Derived from the assembly: `part.Mass = 5` raises "Property is read
+        // only" in Studio, so the engine's `Permits.Write` says no.
         assert!(!ReflectionEngine::is_writable_property("Part", "Mass"));
-        // Hidden decomposition of `CFrame`.
-        assert!(!ReflectionEngine::is_writable_property("Part", "Position"));
+        // `Position` *is* settable in Studio (`part.Position = ...` works), so
+        // it is writable — but it is a lossy view of `CFrame`, dropped as a
+        // derived alias rather than as an unwritable property.
+        assert!(ReflectionEngine::is_writable_property("Part", "Position"));
+        assert!(ReflectionEngine::is_derived_alias_property(
+            "Part", "Position"
+        ));
         // The canonical form stays.
         assert!(ReflectionEngine::is_writable_property("Part", "CFrame"));
-        // NotScriptable is Studio's to set, but a project may hold the value.
-        assert!(ReflectionEngine::is_writable_property("Model", "Scale"));
+        // `Model.Scale` is not a member of `Model` in Studio 0.747 at all
+        // (`Scale is not a valid member of Model`), so nothing can write it.
+        assert!(!ReflectionEngine::is_writable_property("Model", "Scale"));
 
         // `BasePart.Rotation` duplicates the CFrame matrix...
         assert!(ReflectionEngine::is_derived_alias_property(
@@ -2304,6 +2591,94 @@ mod tests {
         assert!(!ReflectionEngine::is_derived_alias_property(
             "Decal", "Rotation"
         ));
+    }
+
+    #[test]
+    fn schema_sections_follow_the_studio_category_ranking() {
+        let schema = ReflectionEngine::get_full_schema("TextLabel", &BTreeMap::new(), false);
+        let sections: Vec<&str> = schema["Sections"]
+            .as_array()
+            .expect("sections array")
+            .iter()
+            .filter_map(|section| section["name"].as_str())
+            .collect();
+        assert_eq!(
+            sections,
+            vec![
+                "Appearance",
+                "Data",
+                "Behavior",
+                "Debugging",
+                "Localization",
+                "Permissions",
+                "Selection",
+                "State",
+                "Text",
+            ],
+            "unknown categories share Default's rank and then sort by name"
+        );
+
+        // Rows carry a global order, so the webview can rebuild the exact
+        // sequence without relying on JSON object insertion order.
+        let properties = schema["Properties"].as_object().expect("properties");
+        let mut ordered: Vec<(u64, &str)> = properties
+            .iter()
+            .map(|(name, info)| (info["order"].as_u64().expect("order"), name.as_str()))
+            .collect();
+        ordered.sort();
+        let ranks: Vec<u64> = ordered
+            .iter()
+            .map(|(_, name)| properties[*name]["categoryRank"].as_u64().unwrap())
+            .collect();
+        assert!(ranks.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn catalogue_answers_class_and_property_validity() {
+        // `ExplorerIconContent` did not exist in the bundled 0.728 database;
+        // without the catalogue `rovue set`/`check` would reject a property the
+        // Studio panel shows.
+        let properties = ReflectionEngine::get_valid_properties_for_class("Folder");
+        assert!(
+            properties.contains("ExplorerIconContent"),
+            "the catalogue must validate engine-only properties: {properties:?}"
+        );
+        assert!(ReflectionEngine::is_valid_class_name("Folder"));
+        assert!(!ReflectionEngine::is_valid_class_name("NotAClass"));
+        assert_eq!(
+            ReflectionEngine::get_property_type("Folder", "ExplorerIconContent").as_deref(),
+            Some("ContentId"),
+            "set must parse an engine-only value with the catalogue's type"
+        );
+    }
+
+    #[test]
+    fn engine_only_properties_reach_the_schema() {
+        let schema = ReflectionEngine::get_full_schema("Folder", &BTreeMap::new(), false);
+        let icon = &schema["Properties"]["ExplorerIconContent"];
+        assert_eq!(icon["type"], "ContentId");
+        assert_eq!(icon["editor"], "content");
+        assert_eq!(icon["visible"], true);
+        assert_eq!(icon["category"], "Appearance");
+    }
+
+    #[test]
+    fn catalogue_tags_override_stale_database_tags() {
+        // rbx-dom marks TextColor Deprecated and Hidden; Studio 0.747 still
+        // lists it in the Text section, so the schema must not call it hidden
+        // or deprecated.
+        let schema = ReflectionEngine::get_full_schema("TextLabel", &BTreeMap::new(), false);
+        let text_color = &schema["Properties"]["TextColor"];
+        assert_eq!(text_color["visible"], true);
+        let tags = text_color["tags"].as_array().expect("tags array");
+        assert!(!tags.iter().any(|tag| tag == "Deprecated"));
+        assert!(!tags.iter().any(|tag| tag == "Hidden"));
+
+        // The reverse direction: a row Studio greys out is read-only even when
+        // the database has no `ReadOnly` tag for it.
+        let part = ReflectionEngine::get_full_schema("Part", &BTreeMap::new(), false);
+        assert_eq!(part["Properties"]["Mass"]["readOnly"], true);
+        assert_eq!(part["Properties"]["Position"]["readOnly"], false);
     }
 
     #[test]
@@ -2356,6 +2731,32 @@ mod tests {
             part_props.contains(&"Archivable".to_string()),
             "Part should inherit Archivable from Instance"
         );
+        assert!(
+            part_props.contains(&"Position".to_string()),
+            "Position is visible in Studio, so it must receive a captured default"
+        );
+        assert!(
+            !part_props.contains(&"UniqueId".to_string()),
+            "UniqueId is readable in the panel but must never be serialized"
+        );
+        assert!(
+            part_props.contains(&"Mass".to_string()),
+            "Mass is capturable even though is_writable_property keeps it out of meta.yaml"
+        );
+
+        // A 0.747 engine property the bundled 0.728 database does not know:
+        // the catalogue still has to put it in the capture map.
+        let folder_props = map.get("Folder").expect("Folder class should exist");
+        assert!(
+            folder_props.contains(&"ExplorerIconContent".to_string()),
+            "the catalogue must carry engine-only properties: {folder_props:?}"
+        );
+
+        // The two rows Studio never shows on a script.
+        let script_props = map.get("Script").expect("Script class should exist");
+        assert!(!script_props.contains(&"Source".to_string()));
+        assert!(!script_props.contains(&"Disabled".to_string()));
+        assert!(script_props.contains(&"Enabled".to_string()));
 
         // TextLabel should contain its own properties (Text, TextColor3, etc.) + GuiObject properties (Position, Size, BackgroundColor3, etc.)
         let text_label_props = map.get("TextLabel").expect("TextLabel class should exist");

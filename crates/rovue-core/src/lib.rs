@@ -15,6 +15,7 @@ pub mod reflection;
 pub mod schema;
 pub mod server;
 pub mod sourcemap;
+pub mod studio_catalog;
 pub mod sync;
 pub mod types;
 pub mod watcher;
@@ -290,12 +291,14 @@ mod tests {
             properties["ColorMapContent"]["value"],
             serde_json::Value::Null
         );
-        assert_eq!(properties["TexturePack"]["defaultKnown"], true);
-        assert_eq!(properties["TexturePack"]["value"], "");
+        // `TexturePack` is still declared by the 0.747 API dump, but the engine
+        // no longer reflects it on `Decal` — Studio's panel has no such row, so
+        // neither does the schema. The live catalogue is the oracle here.
+        assert!(
+            properties.get("TexturePack").is_none(),
+            "a property Studio does not list must not be invented"
+        );
         assert!(!properties["ColorMap"]["value"]
-            .to_string()
-            .contains("ContentId {"));
-        assert!(!properties["TexturePack"]["value"]
             .to_string()
             .contains("ContentId {"));
     }

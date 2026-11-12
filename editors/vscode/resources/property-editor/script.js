@@ -53,6 +53,27 @@ function render(m) {
   name.textContent = m.node.name;
   head.appendChild(name);
 
+  // Which catalogue decided these rows. A mismatch against the user's Studio
+  // is otherwise indistinguishable from a Rovue bug, so the provenance is
+  // always visible and never a modal.
+  const provenance = typeof schema.Provenance === 'string' ? schema.Provenance : '';
+  const studioVersion = typeof schema.StudioVersion === 'string' ? schema.StudioVersion : '';
+  if (provenance || studioVersion) {
+    const source = document.createElement('span');
+    source.className = 'provenance';
+    const parts = [];
+    if (studioVersion) parts.push('Studio ' + studioVersion);
+    if (provenance) parts.push(provenance);
+    source.textContent = parts.join(' · ');
+    source.title =
+      'Property rows come from the ' +
+      (provenance || 'bundled') +
+      ' Studio catalogue' +
+      (studioVersion ? ' captured from ' + studioVersion : '') +
+      '. Set ROVUE_STUDIO_CATALOG to use a snapshot of your own Studio build.';
+    head.appendChild(source);
+  }
+
   const picker = document.createElement('div');
   picker.className = 'component-picker';
   activePicker = picker;
@@ -107,15 +128,29 @@ function render(m) {
   head.appendChild(picker);
   app.appendChild(head);
 
-  // Group properties
+  // Group properties in Studio's own order. The CLI emits `Sections` (category
+  // rank, then name) and a global `order` per row, because JSON objects have no
+  // insertion order — sorting here is what makes the panel match Studio's
+  // General tab rather than falling back to alphabetical categories.
+  const sections = Array.isArray(schema.Sections) ? schema.Sections : [];
+  const rankOf = (name) => {
+    const match = sections.find((entry) => entry.name === name);
+    return match && typeof match.rank === 'number' ? match.rank : 7;
+  };
   const groups = new Map();
   for (const [key, desc] of Object.entries(properties)) {
-    const category = desc.category || 'Data';
+    const category = desc.category || 'Default';
     if (!groups.has(category)) groups.set(category, []);
     groups.get(category).push([key, desc]);
   }
 
-  for (const [category, items] of groups) {
+  const orderedGroups = [...groups.entries()].sort((a, b) => {
+    const rankDelta = rankOf(a[0]) - rankOf(b[0]);
+    if (rankDelta !== 0) return rankDelta;
+    return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+  });
+
+  for (const [category, items] of orderedGroups) {
     const section = document.createElement('section');
     section.className = 'group';
     const title = document.createElement('h3');
@@ -125,12 +160,22 @@ function render(m) {
     section.appendChild(title);
     section.appendChild(body);
 
+    items.sort((a, b) => {
+      const orderA = typeof a[1].order === 'number' ? a[1].order : Number.MAX_SAFE_INTEGER;
+      const orderB = typeof b[1].order === 'number' ? b[1].order : Number.MAX_SAFE_INTEGER;
+      if (orderA !== orderB) return orderA - orderB;
+      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    });
+
     for (const [key, desc] of items) {
       const row = document.createElement('div');
       row.className = 'row';
+      const readOnly = desc.readOnly === true || desc.locked === true || desc.editable === false;
+      if (readOnly) row.classList.add('readonly');
       const label = document.createElement('label');
       label.className = 'label';
-      label.title = key;
+      // The owning class is Studio's tooltip detail for inherited properties.
+      label.title = desc.owner ? key + ' (' + desc.owner + ')' : key;
       label.textContent = key;
       const fieldControl = control(
         key,

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use colored::Colorize;
-use rovue_core::reflection::ReflectionEngine;
+use rovue_core::reflection::{ReflectionEngine, SchemaOptions, SchemaTab};
 use rovue_core::yaml::MetaFile;
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -10,6 +10,7 @@ pub fn execute(
     path: PathBuf,
     schema: bool,
     all: bool,
+    serialization_aliases: bool,
     _yaml_format: bool,
     extra_args: Vec<String>,
     json_mode: bool,
@@ -32,7 +33,17 @@ pub fn execute(
         let full_schema = ReflectionEngine::get_full_schema_for_path(
             &meta.class_name,
             &meta.properties,
-            all,
+            SchemaOptions {
+                tab: if all {
+                    SchemaTab::All
+                } else {
+                    SchemaTab::General
+                },
+                // `--all` is Studio's All tab: same rows, flat order. Only the
+                // debug alias view reaches for rows Studio never shows.
+                include_hidden: serialization_aliases,
+                include_aliases: serialization_aliases,
+            },
             Some(&dir_path),
             meta.name.as_deref(),
         );

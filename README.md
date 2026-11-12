@@ -331,6 +331,8 @@ rovue build --path src --output build/Shared.rbxmx --target model --xml
 
 Most commands also support the global `--json` option for machine-readable output.
 
+`rovue get <path> --schema` prints the rows Studio's Properties panel shows, in its General-tab order. Add `--all` for Studio's All tab (the same rows, flat and alphabetical), or `--serialization-aliases` for the debug view that also lists rbx-dom's XML alias spellings.
+
 `push`, `pull`, and `sync` reuse a running `rovue serve` when one is available. Otherwise they
 start a temporary server, wait until the Studio plugin connects, apply the sync, and shut the
 server down again — no separate `serve` session is required.

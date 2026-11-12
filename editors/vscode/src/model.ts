@@ -10,6 +10,16 @@ export interface TreeRecord {
 export interface PropertyDescriptor {
   type: string;
   category: string;
+  /** Sorting rank of `category`, from Studio's Properties plugin. */
+  categoryRank?: number;
+  /** The class that declares the property, e.g. `BasePart` for `Part.Size`. */
+  owner?: string | null;
+  /** Global row order, so the panel reproduces Studio's row sequence. */
+  order?: number;
+  /** Studio's own verdict: `Permits.Write` is nil. */
+  readOnly?: boolean;
+  /** Studio's own verdict: the General tab lists this row. */
+  visible?: boolean;
   value: unknown;
   edited: boolean;
   locked: boolean;
@@ -18,10 +28,29 @@ export interface PropertyDescriptor {
   editor?: string;
   editable?: boolean;
   readOnlyReason?: string;
+  /** Set when the row only exists in the debug alias view. */
+  serializationAlias?: boolean;
+  /** Set for a key the project holds but the class does not declare. */
+  custom?: boolean;
+  /** Where the row's visibility/writability came from. */
+  provenance?: 'live' | 'dump' | 'bundled' | string;
+}
+
+/** One section of Studio's General tab, in presentation order. */
+export interface SchemaSection {
+  name: string;
+  rank: number;
 }
 
 export interface SchemaResponse {
   ClassName: string;
+  /** `General` groups by category; `All` is one flat alphabetical list. */
+  Tab?: 'General' | 'All' | string;
+  /** Studio build the catalogue was captured from. */
+  StudioVersion?: string;
+  /** `live` for a running-Studio snapshot, `dump` for an API dump, else `bundled`. */
+  Provenance?: 'live' | 'dump' | 'bundled' | string;
+  Sections?: SchemaSection[];
   Properties: Record<string, PropertyDescriptor>;
 }
 

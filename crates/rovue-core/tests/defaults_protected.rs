@@ -2,8 +2,8 @@
 //!
 //! A protected property is excluded from the default rule entirely: even when a
 //! capture says a value is the engine default, it must stay in the file, both
-//! for an exact-class entry (`Model.Scale`) and for an `Instance` entry reached
-//! through the superclass chain (`Model`/`Part` inherit `Archivable`).
+//! for an exact-class entry (`Lighting.Brightness`) and for an `Instance` entry
+//! reached through the superclass chain (`Model`/`Part` inherit `Archivable`).
 //!
 //! One test per process: the capture is read through a process-wide lookup.
 
@@ -15,15 +15,15 @@ use std::collections::BTreeMap;
 use std::fs;
 
 fn install_capture() -> std::path::PathBuf {
-    // Two of these are protected (`Archivable` via `Instance`, `Scale` on
-    // `Model`) and one is an ordinary default (`Part.Color`) that must still be
-    // dropped, so the test fails if the list over-applies as well as if it
+    // Two of these are protected (`Archivable` via `Instance`, `Brightness` on
+    // `Lighting`) and one is an ordinary default (`Part.Color`) that must still
+    // be dropped, so the test fails if the list over-applies as well as if it
     // under-applies.
     let mut registry = DefaultRegistry::with_origin(None, None);
     registry.insert("Part", "Color", json!("#A3A2A5"));
     registry.insert("Part", "Archivable", json!(true));
     registry.insert("Model", "Archivable", json!(true));
-    registry.insert("Model", "Scale", json!(1.0));
+    registry.insert("Lighting", "Brightness", json!(2.0));
     let path = std::env::temp_dir().join(format!("rovue-protected-{}.json", std::process::id()));
     registry.save(&path).expect("capture written");
     path
@@ -51,8 +51,10 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
     let model_properties = BTreeMap::from([
         // Protected via Instance on a subclass.
         ("Archivable".to_string(), json!(true)),
-        // Exact-class protected entry.
-        ("Scale".to_string(), json!(1.0)),
+    ]);
+    let lighting_properties = BTreeMap::from([
+        // Exact-class protected entry, and one the panel can edit.
+        ("Brightness".to_string(), json!(2.0)),
     ]);
 
     let snapshot = vec![
@@ -68,6 +70,14 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
             path: "Workspace/KeepModel".to_string(),
             class_name: "Model".to_string(),
             properties: Some(model_properties),
+            attributes: None,
+            tags: None,
+            script_content: None,
+        },
+        StudioInstanceSnapshot {
+            path: "Lighting".to_string(),
+            class_name: "Lighting".to_string(),
+            properties: Some(lighting_properties),
             attributes: None,
             tags: None,
             script_content: None,
@@ -103,9 +113,12 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
         model_meta.contains("Archivable"),
         "an Instance entry must reach a subclass through the superclass chain:\n{model_meta}"
     );
+
+    let lighting_meta = fs::read_to_string(watch_dir.join("Lighting").join("meta.yaml"))
+        .expect("lighting meta.yaml");
     assert!(
-        model_meta.contains("Scale"),
-        "Model.Scale is protected and must never be omitted:\n{model_meta}"
+        lighting_meta.contains("Brightness"),
+        "Lighting.Brightness is protected and must never be omitted:\n{lighting_meta}"
     );
 
     let _ = fs::remove_file(&capture);

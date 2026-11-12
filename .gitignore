@@ -20,3 +20,4 @@ graphify-out
 plugin/*.rbxm
 plugin/*.rbxl
 build/
+scripts/studio-catalog/catalog.jsonl

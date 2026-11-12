@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rovue_core::reflection::ReflectionEngine;
+use rovue_core::reflection::{ReflectionEngine, SchemaOptions, SchemaTab};
 use rovue_core::schema::{config_schema, meta_schema};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -44,7 +44,17 @@ fn emit(document: Value, output: Option<PathBuf>) -> Result<()> {
 fn meta_schema_with_options(class_name: &str) -> Result<Value> {
     let mut schema = meta_schema(class_name)?;
 
-    let full = ReflectionEngine::get_full_schema(class_name, &BTreeMap::new(), true);
+    let full = ReflectionEngine::get_full_schema_for_path(
+        class_name,
+        &BTreeMap::new(),
+        SchemaOptions {
+            tab: SchemaTab::All,
+            include_hidden: true,
+            include_aliases: false,
+        },
+        None,
+        None,
+    );
     let Some(full_properties) = full.get("Properties").and_then(Value::as_object) else {
         return Ok(schema);
     };

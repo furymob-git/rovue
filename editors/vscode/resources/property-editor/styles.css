@@ -33,6 +33,19 @@ body {
   white-space: nowrap;
 }
 
+/* Catalogue provenance: muted, because it is diagnostic, not a control. */
+.provenance {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+  line-height: 1.2;
+  opacity: 0.8;
+}
+
 .component-picker {
   position: relative;
   margin-left: auto;
@@ -217,6 +230,12 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Studio greys the label of a row it will not let you edit (`Permits.Write`
+   nil), so the panel does not look editable where it is not. */
+.row.readonly .label {
+  color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
 }
 
 .input, select {

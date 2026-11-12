@@ -411,8 +411,18 @@ pub enum Commands {
         )]
         schema: bool,
 
-        #[arg(short, long, help = "Display complete meta.yaml including metadata")]
+        #[arg(
+            short,
+            long,
+            help = "With --schema, print Studio's All tab: every property, flat and alphabetical"
+        )]
         all: bool,
+
+        #[arg(
+            long,
+            help = "Also dump rbx-dom serialization aliases (siz, shap, ...). Debug view."
+        )]
+        serialization_aliases: bool,
 
         #[arg(long, help = "Output as YAML format")]
         yaml: bool,
@@ -892,9 +902,18 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             path,
             schema,
             all,
+            serialization_aliases,
             yaml,
             extra_args,
-        } => commands::get::execute(path, schema, all, yaml, extra_args, json)?,
+        } => commands::get::execute(
+            path,
+            schema,
+            all,
+            serialization_aliases,
+            yaml,
+            extra_args,
+            json,
+        )?,
 
         Commands::Reset { path, properties } => commands::reset::execute(path, properties, json)?,
 

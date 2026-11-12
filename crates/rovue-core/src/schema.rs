@@ -3,7 +3,7 @@
 //! The editor consumes these instead of hardcoding a key list, so a key added
 //! here is completed and validated everywhere the moment this binary ships.
 
-use crate::reflection::ReflectionEngine;
+use crate::reflection::{ReflectionEngine, SchemaOptions, SchemaTab};
 use crate::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -181,7 +181,17 @@ pub fn config_schema() -> Value {
 /// The same function answers `rovue get --schema` and the editor's completion,
 /// so the two can never disagree about what a class accepts.
 pub fn meta_schema(class_name: &str) -> Result<Value> {
-    let full = ReflectionEngine::get_full_schema(class_name, &BTreeMap::new(), true);
+    let full = ReflectionEngine::get_full_schema_for_path(
+        class_name,
+        &BTreeMap::new(),
+        SchemaOptions {
+            tab: SchemaTab::All,
+            include_hidden: true,
+            include_aliases: false,
+        },
+        None,
+        None,
+    );
     let raw = full.get("Properties").and_then(Value::as_object);
 
     let mut properties = serde_json::Map::new();
@@ -192,9 +202,10 @@ pub fn meta_schema(class_name: &str) -> Result<Value> {
                 .and_then(Value::as_array)
                 .map(|tags| tags.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            // `locked` and the tag names come straight from the reflection
-            // database, so the editor greys out exactly what Studio refuses to
-            // edit, without a second copy of that knowledge anywhere.
+            // `readOnly` comes from the Studio catalogue, so the editor greys
+            // out exactly what Studio refuses to edit, without a second copy of
+            // that knowledge anywhere. `hidden` is the catalogue's own answer
+            // too: the API dump calls `Position` hidden, Studio does not.
             properties.insert(
                 name.clone(),
                 json!({
@@ -207,9 +218,20 @@ pub fn meta_schema(class_name: &str) -> Result<Value> {
                         .get("defaultKnown")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
-                    "readOnly": info.get("locked").and_then(Value::as_bool).unwrap_or(false),
+                    "readOnly": info
+                        .get("readOnly")
+                        .or_else(|| info.get("locked"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     "deprecated": tags.contains(&"Deprecated"),
-                    "hidden": tags.contains(&"Hidden") || tags.contains(&"NotBrowsable"),
+                    "hidden": info
+                        .get("visible")
+                        .and_then(Value::as_bool)
+                        .map(|visible| !visible)
+                        .unwrap_or_else(|| {
+                            tags.contains(&"Hidden") || tags.contains(&"NotBrowsable")
+                        }),
+                    "category": info.get("category").cloned().unwrap_or(Value::Null),
                 }),
             );
         }

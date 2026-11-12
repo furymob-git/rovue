@@ -675,8 +675,15 @@ mod tests {
     use crate::dom::RovueNode;
     use std::path::PathBuf;
 
+    /// Serializes the tests that depend on the process working directory: one
+    /// of them changes it, and `cargo test` runs tests in parallel threads of
+    /// the same process, so an unguarded neighbour sees `src` resolve into a
+    /// temp dir and reports a spurious diff.
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_diff_engine_detects_added_in_studio_and_modified() {
+        let _cwd = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let config = RovueConfig::default_project(Some("DiffTest"));
         let mut dom = RovueDom::new();
         dom.nodes.insert(
@@ -952,6 +959,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let original_dir = std::env::current_dir().unwrap();
         let _guard = CwdGuard(original_dir.clone());
+        let _cwd = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         std::env::set_current_dir(temp.path()).unwrap();
 
         let watch_dir = std::path::PathBuf::from("src");
