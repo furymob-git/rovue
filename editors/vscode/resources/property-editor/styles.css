@@ -33,19 +33,6 @@ body {
   white-space: nowrap;
 }
 
-/* Catalogue provenance: muted, because it is diagnostic, not a control. */
-.provenance {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--vscode-descriptionForeground);
-  font-size: 10px;
-  line-height: 1.2;
-  opacity: 0.8;
-}
-
 .component-picker {
   position: relative;
   margin-left: auto;

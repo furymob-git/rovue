@@ -55,27 +55,6 @@ function render(m) {
   name.textContent = m.node.name;
   head.appendChild(name);
 
-  // Which catalogue decided these rows. A mismatch against the user's Studio
-  // is otherwise indistinguishable from a Rovue bug, so the provenance is
-  // always visible and never a modal.
-  const provenance = typeof schema.Provenance === 'string' ? schema.Provenance : '';
-  const studioVersion = typeof schema.StudioVersion === 'string' ? schema.StudioVersion : '';
-  if (provenance || studioVersion) {
-    const source = document.createElement('span');
-    source.className = 'provenance';
-    const parts = [];
-    if (studioVersion) parts.push('Studio ' + studioVersion);
-    if (provenance) parts.push(provenance);
-    source.textContent = parts.join(' · ');
-    source.title =
-      'Property rows come from the ' +
-      (provenance || 'bundled') +
-      ' Studio catalogue' +
-      (studioVersion ? ' captured from ' + studioVersion : '') +
-      '. Set ROVUE_STUDIO_CATALOG to use a snapshot of your own Studio build.';
-    head.appendChild(source);
-  }
-
   const picker = document.createElement('div');
   picker.className = 'component-picker';
   activePicker = picker;
