@@ -4,6 +4,14 @@ let activePicker = null;
 let activeMenu = null;
 let activeTrigger = null;
 let activeSchema = {};
+// The filter survives re-renders only within one selection: every render
+// rebuilds the rows, so the references have to be reset with them.
+let filterInput = null;
+let filterQuery = '';
+let filterRows = [];
+let filterSections = [];
+let filterExtras = [];
+let filterEmpty = null;
 
 function closeComponentPicker() {
   if (activeMenu) activeMenu.hidden = true;
@@ -22,17 +30,37 @@ document.addEventListener('keydown', (event) => {
     vscode.postMessage({ type: 'cancelInstancePick' });
     if (activeTrigger) activeTrigger.focus();
   }
+  // `/` focuses the filter unless the focus is already in a control, the way
+  // every properties panel with a search field behaves.
+  if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const target = event.target;
+    const typing =
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'SELECT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable);
+    if (!typing && filterInput) {
+      event.preventDefault();
+      filterInput.focus();
+      filterInput.select();
+    }
+  }
 });
 
 window.addEventListener('message', (event) => {
   const m = event.data;
-  if (m.type === 'empty') empty();
+  if (m.type === 'empty') empty(m.message);
   if (m.type === 'error') error(m.message);
   if (m.type === 'data') render(m);
 });
 
-function empty() {
-  app.innerHTML = '<div class="empty">Select an instance in the Rovue Explorer.</div>';
+function empty(message) {
+  app.innerHTML = '';
+  const notice = document.createElement('div');
+  notice.className = 'empty';
+  notice.textContent = message || 'Select an instance in the Rovue Explorer.';
+  app.appendChild(notice);
 }
 
 function error(message) {
@@ -45,69 +73,113 @@ function render(m) {
   const saved = (m.meta && m.meta.Properties) || {};
   const tags = (m.meta && m.meta.Tags) || [];
   const attributes = (m.meta && m.meta.Attributes) || {};
+  const selectionCount = typeof m.selectionCount === 'number' ? m.selectionCount : 1;
+  const single = selectionCount === 1;
   activeSchema = schema;
+  activePicker = null;
+  activeMenu = null;
+  activeTrigger = null;
+  filterRows = [];
+  filterSections = [];
+  filterExtras = [];
+  filterEmpty = null;
   app.innerHTML = '';
 
   const head = document.createElement('div');
   head.className = 'header';
   const name = document.createElement('span');
   name.className = 'name';
-  name.textContent = m.node.name;
+  name.textContent = single ? m.node.name : selectionCount + ' instances selected';
+  if (!single) name.title = m.selectionLabel || '';
   head.appendChild(name);
 
-  const picker = document.createElement('div');
-  picker.className = 'component-picker';
-  activePicker = picker;
+  if (single) {
+    const picker = document.createElement('div');
+    picker.className = 'component-picker';
+    activePicker = picker;
 
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'component-trigger';
-  trigger.textContent = m.node.className;
-  trigger.title = 'Show instance files';
-  trigger.setAttribute('aria-haspopup', 'true');
-  trigger.setAttribute('aria-expanded', 'false');
-  activeTrigger = trigger;
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'component-trigger';
+    trigger.textContent = m.node.className;
+    trigger.title = 'Show instance files';
+    trigger.setAttribute('aria-haspopup', 'true');
+    trigger.setAttribute('aria-expanded', 'false');
+    activeTrigger = trigger;
 
-  const menu = document.createElement('div');
-  menu.className = 'component-menu';
-  menu.hidden = true;
-  activeMenu = menu;
+    const menu = document.createElement('div');
+    menu.className = 'component-menu';
+    menu.hidden = true;
+    activeMenu = menu;
 
-  const files = Array.isArray(m.components) ? m.components : [];
-  for (const fileName of files) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'component-item';
-    item.dataset.file = fileName;
-    item.setAttribute('aria-label', 'Open ' + fileName);
-    const icon = document.createElement('span');
-    icon.className = 'file-icon ' + (fileName === 'meta.yaml' ? 'meta-icon' : 'script-icon');
-    icon.setAttribute('aria-hidden', 'true');
-    const label = document.createElement('span');
-    label.textContent = fileName;
-    item.appendChild(icon);
-    item.appendChild(label);
-    item.onclick = () => {
-      vscode.postMessage({ type: 'openComponent', file: fileName });
-      menu.hidden = true;
-      trigger.setAttribute('aria-expanded', 'false');
+    const files = Array.isArray(m.components) ? m.components : [];
+    for (const fileName of files) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'component-item';
+      item.dataset.file = fileName;
+      item.setAttribute('aria-label', 'Open ' + fileName);
+      const icon = document.createElement('span');
+      icon.className = 'file-icon ' + (fileName === 'meta.yaml' ? 'meta-icon' : 'script-icon');
+      icon.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = fileName;
+      item.appendChild(icon);
+      item.appendChild(label);
+      item.onclick = () => {
+        vscode.postMessage({ type: 'openComponent', file: fileName });
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+      };
+      menu.appendChild(item);
+    }
+
+    trigger.onclick = () => {
+      menu.hidden = !menu.hidden;
+      trigger.setAttribute('aria-expanded', String(!menu.hidden));
+      if (!menu.hidden) {
+        const first = menu.querySelector('.component-item');
+        if (first) first.focus();
+      }
     };
-    menu.appendChild(item);
+
+    picker.appendChild(trigger);
+    picker.appendChild(menu);
+    head.appendChild(picker);
+  }
+  app.appendChild(head);
+
+  if (!single) {
+    const note = document.createElement('div');
+    note.className = 'selection-note';
+    note.textContent = m.selectionLabel || '';
+    app.appendChild(note);
   }
 
-  trigger.onclick = () => {
-    menu.hidden = !menu.hidden;
-    trigger.setAttribute('aria-expanded', String(!menu.hidden));
-    if (!menu.hidden) {
-      const first = menu.querySelector('.component-item');
-      if (first) first.focus();
+  const filterRow = document.createElement('div');
+  filterRow.className = 'filter';
+  filterInput = document.createElement('input');
+  filterInput.type = 'search';
+  filterInput.className = 'filter-input';
+  filterInput.placeholder = 'Filter properties';
+  filterInput.title = 'Filter by property name or type (press / to focus, Escape to clear)';
+  filterInput.setAttribute('aria-label', 'Filter properties');
+  filterInput.value = filterQuery;
+  filterInput.oninput = () => {
+    filterQuery = filterInput.value;
+    applyFilter();
+  };
+  filterInput.onkeydown = (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      filterQuery = '';
+      filterInput.value = '';
+      applyFilter();
+      filterInput.blur();
     }
   };
-
-  picker.appendChild(trigger);
-  picker.appendChild(menu);
-  head.appendChild(picker);
-  app.appendChild(head);
+  filterRow.appendChild(filterInput);
+  app.appendChild(filterRow);
 
   // Group properties in Studio's own order. The CLI emits `Sections` (category
   // rank, then name) and a global `order` per row, because JSON objects have no
@@ -134,6 +206,7 @@ function render(m) {
   for (const [category, items] of orderedGroups) {
     const section = document.createElement('section');
     section.className = 'group';
+    const sectionRows = [];
     const title = document.createElement('h3');
     title.textContent = category;
     const body = document.createElement('div');
@@ -151,7 +224,8 @@ function render(m) {
     for (const [key, desc] of items) {
       const row = document.createElement('div');
       row.className = 'row';
-      const readOnly = desc.readOnly === true || desc.locked === true || desc.editable === false;
+      const readOnly =
+        desc.readOnly === true || desc.locked === true || desc.editable === false || desc.mixed === true;
       if (readOnly) row.classList.add('readonly');
       const label = document.createElement('label');
       label.className = 'label';
@@ -172,17 +246,58 @@ function render(m) {
       row.appendChild(label);
       row.appendChild(fieldControl);
       body.appendChild(row);
+      sectionRows.push(row);
+      filterRows.push({
+        element: row,
+        text: (key + ' ' + (desc.type || '') + ' ' + (desc.editor || '') + ' ' + category).toLowerCase(),
+      });
     }
     app.appendChild(section);
+    filterSections.push({ element: section, rows: sectionRows });
   }
 
-  // Tags Section
-  const tagSection = renderTagsSection(tags);
-  app.appendChild(tagSection);
+  // Tags and attributes belong to one instance: a shared row would imply the
+  // value applies to every selection.
+  if (single) {
+    const tagSection = renderTagsSection(tags);
+    app.appendChild(tagSection);
+    filterExtras.push(tagSection);
 
-  // Attributes Section
-  const attrSection = renderAttributesSection(attributes);
-  app.appendChild(attrSection);
+    const attrSection = renderAttributesSection(attributes);
+    app.appendChild(attrSection);
+    filterExtras.push(attrSection);
+  }
+
+  filterEmpty = document.createElement('div');
+  filterEmpty.className = 'filter-empty';
+  filterEmpty.textContent = selectionCount > 1 ? 'No properties in common.' : 'No properties to show.';
+  filterEmpty.dataset.default = filterEmpty.textContent;
+  filterEmpty.hidden = true;
+  app.appendChild(filterEmpty);
+
+  applyFilter();
+}
+
+/** Show only rows whose name, type or editor contains the filter text. */
+function applyFilter() {
+  const query = filterInput ? filterInput.value.trim().toLowerCase() : '';
+  let visible = 0;
+  for (const row of filterRows) {
+    const match = !query || row.text.includes(query);
+    row.element.hidden = !match;
+    if (match) visible++;
+  }
+  for (const section of filterSections) {
+    section.element.hidden = !section.rows.some((row) => !row.element.hidden);
+  }
+  // Tags/attributes are not property rows, so a filter hides them entirely.
+  for (const extra of filterExtras) extra.hidden = query.length > 0;
+  if (filterEmpty) {
+    filterEmpty.textContent = query
+      ? 'No properties match.'
+      : filterEmpty.dataset.default || 'No properties to show.';
+    filterEmpty.hidden = visible > 0;
+  }
 }
 
 function renderTagsSection(tags) {
@@ -587,6 +702,15 @@ function control(key, desc, value, parentName, customSend) {
       // An opaque family has no editor: show an em dash when the engine
       // database has no default for it, instead of an empty box.
       editor === 'opaque' ? '—' : undefined
+    );
+  }
+  // A row shared by several instances whose values disagree: showing one of
+  // them would be a lie, and writing would silently overwrite all the others.
+  if (desc.mixed === true) {
+    return readOnlyControl(
+      '',
+      desc.readOnlyReason || 'The selected instances have different values. Select one instance to edit it.',
+      'Mixed'
     );
   }
   if (key === 'ClassName') {

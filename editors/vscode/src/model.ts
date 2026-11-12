@@ -32,6 +32,8 @@ export interface PropertyDescriptor {
   serializationAlias?: boolean;
   /** Set for a key the project holds but the class does not declare. */
   custom?: boolean;
+  /** Set on multi-selection rows whose values differ between instances. */
+  mixed?: boolean;
   /** Whether Rovue can store this type in a project file and export it again. */
   roundTrippable?: boolean;
   /** Where the row's visibility/writability came from. */

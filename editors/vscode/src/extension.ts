@@ -409,9 +409,11 @@ async function initializeRovueProject(
       webviewOptions: { retainContextWhenHidden: true }
     }),
     treeView.onDidChangeSelection((event) => {
-      const node = event.selection[0];
-      explorer.select(node);
-      if (node) propertyEditor.setNode(node);
+      // Project roots are containers, not instances, and have no schema of
+      // their own; a multi-selection of instances compares what they share.
+      const nodes = event.selection.filter((node) => !node.isProjectRoot);
+      explorer.select(nodes[0]);
+      propertyEditor.setNodes(nodes);
     }),
     vscode.commands.registerCommand('rovue.startServer', () => serverManager.startServer()),
     vscode.commands.registerCommand('rovue.stopServer', () => serverManager.stopServer()),

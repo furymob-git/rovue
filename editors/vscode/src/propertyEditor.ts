@@ -4,14 +4,19 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { RovueCli } from './cli';
 import { MetaResponse, RovueNode, SchemaResponse, toWebviewNode } from './model';
+import { combineSelections, MAX_SHARED_SELECTION, SelectionEntry, selectionLabel } from './selection';
 import { RovueExplorer } from './explorer';
 import { isOpenableComponent } from './logic';
 
 export class RovuePropertyEditor implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
-  private node?: RovueNode;
+  private nodes: RovueNode[] = [];
   private instancePick?: { node: RovueNode; key: string };
   private propertyUpdateQueue: Promise<void> = Promise.resolve();
+
+  private singleNode(): RovueNode | undefined {
+    return this.nodes.length === 1 ? this.nodes[0] : undefined;
+  }
 
   public constructor(
     private readonly cliFor: (cwd: string) => RovueCli,
@@ -44,9 +49,9 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       name?: string;
     }) => {
       if (message.type === 'ready') await this.render();
-      if (message.type === 'pickInstance' && this.node && message.key) {
+      if (message.type === 'pickInstance' && this.singleNode() && message.key) {
         if (message.key === 'Parent') {
-          this.explorer.startParentPick(this.node);
+          this.explorer.startParentPick(this.singleNode()!);
         } else {
           this.startInstancePropertyPick(message.key);
         }
@@ -57,26 +62,26 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
         await this.render();
         return;
       }
-      if (message.type === 'openComponent' && this.node && typeof message.file === 'string' && isOpenableComponent(message.file)) {
-        const filePath = path.join(this.explorer.fsPath(this.node), message.file);
+      if (message.type === 'openComponent' && this.singleNode() && typeof message.file === 'string' && isOpenableComponent(message.file)) {
+        const filePath = path.join(this.explorer.fsPath(this.singleNode()!), message.file);
         if (fs.existsSync(filePath)) {
           await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(filePath));
         }
       }
-      if (message.type === 'set' && message.key && this.node) {
-        await this.updateProperty(this.node, message.key, serializeValue(message.value));
+      if (message.type === 'set' && message.key && this.nodes.length > 0) {
+        await this.updateProperties(this.nodes.slice(), message.key, serializeValue(message.value));
       }
-      if (message.type === 'updateTags' && this.node && Array.isArray(message.tags)) {
-        await this.updateProperty(this.node, 'Tags', JSON.stringify(message.tags));
+      if (message.type === 'updateTags' && this.singleNode() && Array.isArray(message.tags)) {
+        await this.updateProperties([this.singleNode()!], 'Tags', JSON.stringify(message.tags));
       }
-      if (message.type === 'updateAttributes' && this.node && message.attributes) {
-        await this.updateProperty(this.node, 'Attributes', JSON.stringify(message.attributes));
+      if (message.type === 'updateAttributes' && this.singleNode() && message.attributes) {
+        await this.updateProperties([this.singleNode()!], 'Attributes', JSON.stringify(message.attributes));
       }
-      if (message.type === 'setAttribute' && this.node && message.name) {
-        await this.setAttribute(this.node, message.name, serializeValue(message.value));
+      if (message.type === 'setAttribute' && this.singleNode() && message.name) {
+        await this.setAttribute(this.singleNode()!, message.name, serializeValue(message.value));
       }
-      if (message.type === 'deleteAttribute' && this.node && message.name) {
-        await this.deleteAttribute(this.node, message.name);
+      if (message.type === 'deleteAttribute' && this.singleNode() && message.name) {
+        await this.deleteAttribute(this.singleNode()!, message.name);
       }
     });
     void this.render();
@@ -88,7 +93,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       .then(async () => {
         await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), '-a', name, value]);
         this.explorer.refresh(node.parent || node);
-        if (this.node === node) await this.render();
+        if (this.selectionIs([node])) await this.render();
       })
       .catch((error) => {
         void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
@@ -102,7 +107,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
       .then(async () => {
         await this.cliForNode(node).runJson(['reset', this.explorer.fsPath(node), '-a', name]);
         this.explorer.refresh(node.parent || node);
-        if (this.node === node) await this.render();
+        if (this.selectionIs([node])) await this.render();
       })
       .catch((error) => {
         void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
@@ -110,9 +115,13 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     await this.propertyUpdateQueue;
   }
 
-  public setNode(node?: RovueNode): void {
-    this.node = node;
+  public setNodes(nodes?: RovueNode[]): void {
+    this.nodes = nodes ?? [];
     void this.render();
+  }
+
+  public setNode(node?: RovueNode): void {
+    this.setNodes(node ? [node] : []);
   }
 
   public refresh(): void {
@@ -120,8 +129,9 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
   }
 
   public startInstancePropertyPick(key: string): void {
-    if (!this.node) return;
-    this.instancePick = { node: this.node, key };
+    const node = this.singleNode();
+    if (!node) return;
+    this.instancePick = { node, key };
     void vscode.window.showInformationMessage(`Select an instance for ${key} in the Rovue Explorer.`);
   }
 
@@ -139,19 +149,26 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     this.instancePick = undefined;
     if (!pick) return false;
 
-    await this.updateProperty(pick.node, pick.key, this.explorer.workspaceRelativePath(target));
+    await this.updateProperties([pick.node], pick.key, this.explorer.workspaceRelativePath(target));
     return true;
   }
 
-  private async updateProperty(node: RovueNode, key: string, value: string): Promise<void> {
+  /**
+   * Write one property to every selected instance. The queue keeps rapid edits
+   * from interleaving their CLI runs, and the first instance that rejects the
+   * value stops the loop so the panel never reports a partial success.
+   */
+  private async updateProperties(nodes: RovueNode[], key: string, value: string): Promise<void> {
     this.propertyUpdateQueue = this.propertyUpdateQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), `--${key}`, value]);
-        // A `Name` edit can renumber duplicate sibling folders, so the parent
-        // list — not only this item — is what has to be re-read from disk.
-        this.explorer.refresh(node.parent || node);
-        if (this.node === node) await this.render();
+        for (const node of nodes) {
+          await this.cliForNode(node).runJson(['set', this.explorer.fsPath(node), `--${key}`, value]);
+          // A `Name` edit can renumber duplicate sibling folders, so the parent
+          // list — not only this item — is what has to be re-read from disk.
+          this.explorer.refresh(node.parent || node);
+        }
+        if (this.selectionIs(nodes)) await this.render();
       })
       .catch((error) => {
         void vscode.window.showErrorMessage(`Rovue: ${error instanceof Error ? error.message : String(error)}`);
@@ -159,21 +176,67 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     await this.propertyUpdateQueue;
   }
 
+  /** True when `nodes` is still what the explorer has selected. */
+  private selectionIs(nodes: RovueNode[]): boolean {
+    return (
+      this.nodes.length === nodes.length &&
+      this.nodes.every((node, index) => node.id === nodes[index].id)
+    );
+  }
+
   private async render(): Promise<void> {
     if (!this.view) return;
-    if (!this.node) {
+    const nodes = this.nodes;
+    if (nodes.length === 0) {
       await this.view.webview.postMessage({ type: 'empty' });
+      return;
+    }
+    if (nodes.length > MAX_SHARED_SELECTION) {
+      await this.view.webview.postMessage({
+        type: 'empty',
+        message: `Select ${MAX_SHARED_SELECTION} instances or fewer to compare their properties.`
+      });
       return;
     }
 
     try {
-      const nodePath = this.explorer.fsPath(this.node);
-      const cli = this.cliForNode(this.node);
-      const schema = await cli.runJson<SchemaResponse>(['get', nodePath, '--schema']);
-      const meta = await cli.runJson<MetaResponse>(['get', nodePath, '--all']);
-      const components = ['meta.yaml', 'init.luau']
-        .filter((fileName) => fs.existsSync(path.join(nodePath, fileName)));
-      await this.view.webview.postMessage({ type: 'data', node: toWebviewNode(this.node), schema, meta, components });
+      if (nodes.length === 1) {
+        const node = nodes[0];
+        const nodePath = this.explorer.fsPath(node);
+        const cli = this.cliForNode(node);
+        const schema = await cli.runJson<SchemaResponse>(['get', nodePath, '--schema']);
+        const meta = await cli.runJson<MetaResponse>(['get', nodePath, '--all']);
+        const components = ['meta.yaml', 'init.luau']
+          .filter((fileName) => fs.existsSync(path.join(nodePath, fileName)));
+        // The selection can change while the CLI is running; never overwrite a
+        // newer selection's panel with this older answer.
+        if (!this.selectionIs(nodes)) return;
+        await this.view.webview.postMessage({ type: 'data', node: toWebviewNode(node), schema, meta, components });
+        return;
+      }
+
+      const entries = await Promise.all(
+        nodes.map(async (node): Promise<SelectionEntry> => {
+          const nodePath = this.explorer.fsPath(node);
+          const cli = this.cliForNode(node);
+          const [schema, meta] = await Promise.all([
+            cli.runJson<SchemaResponse>(['get', nodePath, '--schema']),
+            cli.runJson<MetaResponse>(['get', nodePath, '--all'])
+          ]);
+          return { node, schema, meta };
+        })
+      );
+      if (!this.selectionIs(nodes)) return;
+      const combined = combineSelections(entries);
+      await this.view.webview.postMessage({
+        type: 'data',
+        node: toWebviewNode(nodes[0]),
+        selectionCount: nodes.length,
+        selectionLabel: selectionLabel(entries),
+        schema: combined.schema,
+        meta: combined.meta,
+        components: []
+      });
     } catch (error) {
       await this.view.webview.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
     }

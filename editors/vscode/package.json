@@ -650,7 +650,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "check": "tsc --noEmit -p ./",
-    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js && node tests/color.js && node tests/schema-language.js"
+    "test:logic": "npm run compile && node tests/explorer-logic.js && node tests/model-serialization.js && node tests/color.js && node tests/schema-language.js && node tests/selection.js"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

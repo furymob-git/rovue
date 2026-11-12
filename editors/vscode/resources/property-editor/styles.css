@@ -33,6 +33,46 @@ body {
   white-space: nowrap;
 }
 
+.selection-note {
+  padding: 2px 2px 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter {
+  padding: 8px 2px 0;
+}
+
+.filter-input {
+  width: 100%;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border);
+  border-radius: 3px;
+  padding: 3px 6px;
+}
+
+.filter-input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.filter-empty {
+  padding: 12px 2px;
+  color: var(--vscode-descriptionForeground);
+  text-align: center;
+}
+
+/* `hidden` is toggled on rows and sections whose own display rules would
+   otherwise keep them visible. */
+[hidden] {
+  display: none !important;
+}
+
 .component-picker {
   position: relative;
   margin-left: auto;
