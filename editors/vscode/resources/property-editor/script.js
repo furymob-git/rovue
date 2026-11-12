@@ -709,7 +709,7 @@ function booleanControl(key, value, customSend) {
 function contentControl(key, value, customSend) {
   return textControl(key, value, customSend, {
     mono: true,
-    placeholder: 'rbxassetid://0 (empty for none)',
+    placeholder: 'rbxassetid://0',
     title: 'Content URI or asset id',
   });
 }
@@ -1311,7 +1311,7 @@ function enumControl(key, desc, value, customSend) {
     // An engine-only enum the bundled database does not know: a one-option
     // dropdown would be a dead end, so fall back to the canonical name.
     return textControl(key, value, doSend, {
-      title: 'Enum item name (the bundled database has no option list)',
+      title: 'Enum item name',
     });
   }
   const select = document.createElement('select');
