@@ -246,7 +246,7 @@ impl ValueKind {
             "Color3uint8" => return Self::Color3uint8,
             "Region3Int16" | "Region3int16" => return Self::Region3int16,
             "CoordinateFrame" => return Self::CFrame,
-            "OptionalCoordinateFrame" => return Self::OptionalCFrame,
+            "OptionalCoordinateFrame" | "OptionalCFrame" => return Self::OptionalCFrame,
             "Rect2D" => return Self::Rect,
             "Vector2Int16" | "Vector2int16" => return Self::Vector2int16,
             "Vector3Int16" | "Vector3int16" => return Self::Vector3int16,

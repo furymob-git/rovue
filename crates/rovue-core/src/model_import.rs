@@ -281,7 +281,21 @@ fn build_meta(
         }
 
         let canonical = ReflectionEngine::canonicalize_property_name(&instance.class, key);
-        match variant_to_yaml(value, project_root, ref_paths) {
+        // A model stores enums as ordinals (rbx-types has no enum names on the
+        // value). A project stores the item name, so the panel can select it and
+        // a hand edit stays readable; the build maps it back.
+        let converted = match variant_to_yaml(value, project_root, ref_paths) {
+            Some(YamlValue::Number(number)) if matches!(value, Variant::Enum(_)) => number
+                .as_u64()
+                .and_then(|ordinal| {
+                    ReflectionEngine::enum_name_for(&instance.class, key)
+                        .and_then(|name| ReflectionEngine::enum_item_name(&name, ordinal as u32))
+                })
+                .map(YamlValue::String)
+                .or(Some(YamlValue::Number(number))),
+            other => other,
+        };
+        match converted {
             Some(yaml) => {
                 meta.properties.insert(canonical, yaml);
             }

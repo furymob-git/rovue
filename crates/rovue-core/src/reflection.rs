@@ -1400,6 +1400,40 @@ impl ReflectionEngine {
             .map(|row| row.kind().type_name().to_string())
     }
 
+    /// The enum a property is declared with.
+    ///
+    /// rbx-dom's descriptor is authoritative when it knows the property; the
+    /// Studio catalogue answers for engine-only properties, where its rows carry
+    /// the enum name.
+    pub fn enum_name_for(class_name: &str, property_name: &str) -> Option<String> {
+        if let Ok(db) = get_database() {
+            if let Some(descriptor) = Self::find_property_descriptor(db, class_name, property_name)
+            {
+                if let rbx_reflection::DataType::Enum(enum_name) = &descriptor.data_type {
+                    return Some((*enum_name).to_string());
+                }
+            }
+        }
+        crate::studio_catalog::StudioCatalog::active()
+            .row(class_name, property_name)
+            .and_then(|row| row.enum_name.clone())
+    }
+
+    /// The item name for an ordinal in a named enum, when the database knows it.
+    ///
+    /// A model and the API store enums as numbers; a project stores the name so
+    /// the panel and a hand edit stay readable. This is the one conversion both
+    /// directions use.
+    pub fn enum_item_name(enum_name: &str, ordinal: u32) -> Option<String> {
+        let db = get_database().ok()?;
+        let descriptor = db.enums.get(enum_name)?;
+        descriptor
+            .items
+            .iter()
+            .find(|(_, value)| **value == ordinal)
+            .map(|(name, _)| (*name).to_string())
+    }
+
     /// The default value of one property, or `None` when nobody has told us what
     /// it is.
     ///
@@ -2041,7 +2075,17 @@ impl ReflectionEngine {
 
         if !found_descriptor {
             if let Some(row) = catalog.row(class_name, prop_name) {
-                return catalogue_variant(row.kind(), val);
+                match row.kind() {
+                    // The database has no descriptor, so only the catalogue can
+                    // say which enum the ordinal belongs to.
+                    ValueKind::Enum => {
+                        return catalogue_enum_variant(row.enum_name.as_deref(), val);
+                    }
+                    // The builder resolves instance references in its own pass,
+                    // once every path has a referent.
+                    ValueKind::Instance => return None,
+                    kind => return catalogue_variant(kind, val),
+                }
             }
         }
 
@@ -2174,6 +2218,21 @@ impl ReflectionEngine {
                 }
             } else {
                 default_value.unwrap_or(Value::Null)
+            };
+
+            // A project imported from a model (or hand-edited) may hold an enum
+            // as its ordinal. The dropdown matches by item name, so resolve the
+            // number here or the panel would silently show the first option.
+            let prop_value = match (&prop_value, kind) {
+                (Value::Number(number), ValueKind::Enum) => number
+                    .as_u64()
+                    .and_then(|ordinal| {
+                        Self::enum_name_for(class_name, &row.name)
+                            .and_then(|name| Self::enum_item_name(&name, ordinal as u32))
+                    })
+                    .map(Value::String)
+                    .unwrap_or(prop_value),
+                _ => prop_value,
             };
 
             let enum_options = match descriptor.map(|descriptor| &descriptor.data_type) {
@@ -2472,6 +2531,29 @@ pub fn yaml_value_to_variant_fallback(
 
 /// Convert a value for a catalogue-only property (one the bundled rbx-dom
 /// database predates) using the same family model the schema publishes.
+/// An enum property that rbx-dom's database does not describe, mapped through
+/// the Studio catalogue's enum name.
+fn catalogue_enum_variant(
+    enum_name: Option<&str>,
+    val: &serde_yaml::Value,
+) -> Option<rbx_dom_weak::types::Variant> {
+    use rbx_dom_weak::types::{Enum, Variant};
+
+    match val {
+        serde_yaml::Value::Number(number) => number
+            .as_u64()
+            .map(|value| Variant::Enum(Enum::from_u32(value as u32))),
+        serde_yaml::Value::String(name) => {
+            let enum_name = enum_name?;
+            let db = get_database().ok()?;
+            let descriptor = db.enums.get(enum_name)?;
+            let ordinal = *descriptor.items.get(name.trim())?;
+            Some(Variant::Enum(Enum::from_u32(ordinal)))
+        }
+        _ => None,
+    }
+}
+
 fn catalogue_variant(
     kind: ValueKind,
     val: &serde_yaml::Value,
@@ -3022,6 +3104,99 @@ mod tests {
             checked > 500,
             "expected the database to describe many defaults, checked {checked}"
         );
+    }
+
+    #[test]
+    fn every_reflection_database_type_has_a_kind_and_an_editor() {
+        let Ok(db) = get_database() else {
+            return;
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for class in db.classes.values() {
+            for property in class.properties.values() {
+                seen.insert(clean_type_name(&property.data_type));
+            }
+        }
+        assert!(seen.len() > 20, "expected every value family, saw {seen:?}");
+        for name in seen {
+            // rbx-dom's internal pseudo-properties. Rovue keeps tags and
+            // attributes in their own meta.yaml blocks, never as a property
+            // value, and Studio's panel has no row for either.
+            if matches!(name.as_str(), "Tags" | "Attributes") {
+                continue;
+            }
+            let kind = crate::studio_catalog::ValueKind::from_types(&name, &name);
+            assert_ne!(
+                kind,
+                crate::studio_catalog::ValueKind::Unknown,
+                "reflection type {name} has no ValueKind"
+            );
+            assert!(!kind.editor().is_empty(), "{name} has no editor");
+        }
+    }
+
+    #[test]
+    fn numeric_enum_values_resolve_to_item_names() {
+        assert_eq!(
+            ReflectionEngine::enum_name_for("Part", "Shape").as_deref(),
+            Some("PartType")
+        );
+        assert_eq!(
+            ReflectionEngine::enum_item_name("PartType", 2).as_deref(),
+            Some("Cylinder")
+        );
+
+        // A model stores the ordinal; the panel must show the name.
+        let mut properties = BTreeMap::new();
+        properties.insert("Shape".to_string(), serde_yaml::Value::Number(2.into()));
+        properties.insert(
+            "Material".to_string(),
+            serde_yaml::Value::String("Plastic".to_string()),
+        );
+        let schema = ReflectionEngine::get_full_schema("Part", &properties, false);
+        assert_eq!(schema["Properties"]["Shape"]["value"], "Cylinder");
+        assert_eq!(schema["Properties"]["Material"]["value"], "Plastic");
+
+        // And the build turns the name back into the ordinal.
+        assert_eq!(
+            catalogue_enum_variant(
+                Some("PartType"),
+                &serde_yaml::Value::String("Cylinder".into())
+            ),
+            Some(rbx_dom_weak::types::Variant::Enum(
+                rbx_dom_weak::types::Enum::from_u32(2)
+            ))
+        );
+    }
+
+    #[test]
+    fn every_enum_row_knows_its_enum() {
+        let catalog = crate::studio_catalog::StudioCatalog::bundled();
+        let Ok(db) = get_database() else {
+            return;
+        };
+        for (class_name, entry) in &catalog.classes {
+            for row in &entry.rows {
+                if row.kind() != crate::studio_catalog::ValueKind::Enum {
+                    continue;
+                }
+                assert!(
+                    row.enum_name.is_some(),
+                    "{class_name}.{} is an enum without an enum name",
+                    row.name
+                );
+                // A descriptorless row is the case where only the catalogue can
+                // answer; the build path relies on that answer.
+                if ReflectionEngine::find_property_descriptor(db, class_name, &row.name).is_none() {
+                    assert_eq!(
+                        ReflectionEngine::enum_name_for(class_name, &row.name),
+                        row.enum_name,
+                        "{class_name}.{} lost its catalogue enum name",
+                        row.name
+                    );
+                }
+            }
+        }
     }
 
     /// The class that actually declares `property` on `class_name`'s chain,
