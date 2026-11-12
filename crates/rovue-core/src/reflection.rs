@@ -313,6 +313,51 @@ fn format_debug_float(value: f64) -> String {
     }
 }
 
+/// The integer after `key: ` in a `Debug` struct dump.
+fn debug_field_i64(s: &str, key: &str) -> Option<i64> {
+    let marker = format!("{key}: ");
+    let start = s.find(&marker)? + marker.len();
+    s[start..]
+        .split([',', '}'])
+        .next()?
+        .trim()
+        .parse::<i64>()
+        .ok()
+}
+
+/// The first `[u8, u8, ...]` array in a `Debug` dump, which is how binary
+/// handles spell their payload.
+fn debug_byte_array(s: &str) -> Vec<u8> {
+    let Some(open) = s.find('[') else {
+        return Vec::new();
+    };
+    let Some(close) = s[open..].find(']') else {
+        return Vec::new();
+    };
+    s[open + 1..open + close]
+        .split(',')
+        .filter_map(|part| part.trim().parse::<u8>().ok())
+        .collect()
+}
+
+/// `12 bytes · 01 02 03 …`, or `Empty`.
+fn describe_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "Empty".to_string();
+    }
+    let preview = bytes
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if bytes.len() > 8 {
+        format!("{} bytes · {preview} …", bytes.len())
+    } else {
+        format!("{} byte(s) · {preview}", bytes.len())
+    }
+}
+
 fn extract_content_value(s: &str) -> Option<String> {
     let is_content = s.starts_with("Content(")
         || s.starts_with("ContentId(")
@@ -374,8 +419,16 @@ pub fn parse_variant_debug_to_json_with_enum(
     var: &impl std::fmt::Debug,
     enum_name: Option<&str>,
 ) -> Value {
-    let s = format!("{:?}", var);
+    parse_variant_debug_text(&format!("{:?}", var), enum_name)
+}
 
+/// The debug-string half of [`parse_variant_debug_to_json_with_enum`].
+///
+/// rbx-dom publishes defaults as `Debug` output, and several variants
+/// (`UniqueId`, `SecurityCapabilities`, binary handles) have no JSON form of
+/// their own. This turns each into the most readable spelling that still names
+/// the real value, never the raw dependency dump.
+fn parse_variant_debug_text(s: &str, enum_name: Option<&str>) -> Value {
     // Bool(true/false)
     if let Some(inner) = s
         .strip_prefix("Bool(")
@@ -412,14 +465,14 @@ pub fn parse_variant_debug_to_json_with_enum(
         return Value::String(inner.to_string());
     }
 
-    if let Some(content) = extract_content_value(&s) {
+    if let Some(content) = extract_content_value(s) {
         return Value::String(content);
     }
 
     // Color3uint8 must be handled before Color3 because its debug values are
     // already bytes rather than 0..1 floats.
     if s.starts_with("Color3uint8(") {
-        let values = extract_floats(&s);
+        let values = extract_floats(s);
         if values.len() >= 3 {
             return Value::String(format!(
                 "#{:02X}{:02X}{:02X}",
@@ -432,7 +485,7 @@ pub fn parse_variant_debug_to_json_with_enum(
 
     // Color3(Color3 { r: R, g: G, b: B }) -> "#RRGGBB" (hex string)
     if s.starts_with("Color3(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 3 {
             let r = (floats[0] * 255.0).round().clamp(0.0, 255.0) as u8;
             let g = (floats[1] * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -443,14 +496,14 @@ pub fn parse_variant_debug_to_json_with_enum(
 
     // Vector2(Vector2 { x: X, y: Y }) -> "X, Y"
     if s.starts_with("Vector2(") || s.starts_with("Vector2int16(") {
-        if let (Some(x), Some(y)) = (extract_named_float(&s, "x"), extract_named_float(&s, "y")) {
+        if let (Some(x), Some(y)) = (extract_named_float(s, "x"), extract_named_float(s, "y")) {
             return Value::String(format!(
                 "{}, {}",
                 format_debug_float(x),
                 format_debug_float(y)
             ));
         }
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 2 {
             return Value::String(format!("{}, {}", floats[0], floats[1]));
         }
@@ -459,9 +512,9 @@ pub fn parse_variant_debug_to_json_with_enum(
     // Vector3(Vector3 { x: X, y: Y, z: Z }) -> "X, Y, Z"
     if s.starts_with("Vector3(") || s.starts_with("Vector3int16(") {
         if let (Some(x), Some(y), Some(z)) = (
-            extract_named_float(&s, "x"),
-            extract_named_float(&s, "y"),
-            extract_named_float(&s, "z"),
+            extract_named_float(s, "x"),
+            extract_named_float(s, "y"),
+            extract_named_float(s, "z"),
         ) {
             return Value::String(format!(
                 "{}, {}, {}",
@@ -470,7 +523,7 @@ pub fn parse_variant_debug_to_json_with_enum(
                 format_debug_float(z)
             ));
         }
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 3 {
             return Value::String(format!("{}, {}, {}", floats[0], floats[1], floats[2]));
         }
@@ -479,7 +532,7 @@ pub fn parse_variant_debug_to_json_with_enum(
     // UDim2(UDim2 { x: UDim { scale: SX, offset: OX }, y: UDim { scale: SY, offset: OY } })
     // -> "{SX, OX}, {SY, OY}"
     if s.starts_with("UDim2(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 4 {
             return Value::String(format!(
                 "{{{}, {}}}, {{{}, {}}}",
@@ -490,7 +543,7 @@ pub fn parse_variant_debug_to_json_with_enum(
 
     // UDim(UDim { scale: S, offset: O }) -> "{S, O}"
     if s.starts_with("UDim(") && !s.starts_with("UDim2(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 2 {
             return Value::String(format!("{{{}, {}}}", floats[0], floats[1] as i32));
         }
@@ -498,7 +551,7 @@ pub fn parse_variant_debug_to_json_with_enum(
 
     // Rect(Rect { min: Vector2 { x: X1, y: Y1 }, max: Vector2 { x: X2, y: Y2 } })
     if s.starts_with("Rect(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 4 {
             return Value::String(format!(
                 "{}, {}, {}, {}",
@@ -511,7 +564,7 @@ pub fn parse_variant_debug_to_json_with_enum(
         if s.contains("Default") {
             return Value::String("Default".to_string());
         }
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 5 {
             return Value::String(
                 floats
@@ -525,7 +578,7 @@ pub fn parse_variant_debug_to_json_with_enum(
         return Value::String("Default".to_string());
     } // NumberRange(NumberRange { min: MIN, max: MAX })
     if s.starts_with("NumberRange(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 2 {
             return Value::String(format!("{}, {}", floats[0], floats[1]));
         }
@@ -535,7 +588,7 @@ pub fn parse_variant_debug_to_json_with_enum(
     // database debug output contains three numeric fields per number keypoint
     // and one time plus RGB components per color keypoint.
     if s.starts_with("NumberSequence") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 3 && floats.len().is_multiple_of(3) {
             return Value::String(
                 floats
@@ -547,7 +600,7 @@ pub fn parse_variant_debug_to_json_with_enum(
         }
     }
     if s.starts_with("ColorSequence") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 4 && floats.len().is_multiple_of(4) {
             return Value::String(
                 floats
@@ -568,7 +621,7 @@ pub fn parse_variant_debug_to_json_with_enum(
     }
 
     if s.starts_with("Region3(") || s.starts_with("Region3int16(") || s.starts_with("Ray(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 6 {
             return Value::String(
                 floats
@@ -597,7 +650,7 @@ pub fn parse_variant_debug_to_json_with_enum(
         if s.contains("None") {
             return Value::Null;
         }
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if floats.len() >= 12 {
             return Value::String(
                 floats
@@ -610,7 +663,7 @@ pub fn parse_variant_debug_to_json_with_enum(
         }
     }
     if s.starts_with("CFrame(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         return Value::String(
             floats
                 .iter()
@@ -623,7 +676,7 @@ pub fn parse_variant_debug_to_json_with_enum(
 
     // Enum(Enum { value: N }) -> resolve to enum item name if possible
     if s.starts_with("Enum(") {
-        let floats = extract_floats(&s);
+        let floats = extract_floats(s);
         if let Some(&val) = floats.first() {
             let enum_val = val as u32;
             if let Some(e_name) = enum_name {
@@ -643,7 +696,7 @@ pub fn parse_variant_debug_to_json_with_enum(
 
     // Font(Font { family: "...", weight: W, style: S, ... })
     if s.starts_with("Font(") {
-        let family = extract_quoted(&s, "family").unwrap_or_default();
+        let family = extract_quoted(s, "family").unwrap_or_default();
         let weight = s
             .split("weight: ")
             .nth(1)
@@ -670,8 +723,53 @@ pub fn parse_variant_debug_to_json_with_enum(
         return Value::String(inner.to_string());
     }
 
-    // Fallback: return raw Debug string
-    Value::String(s)
+    // UniqueId(UniqueId { index: I, time: T, random: R }) -> the 32 hexadecimal
+    // characters `UniqueId.fromString` accepts, or `nil` for the all-zero id
+    // every fresh instance has. Showing the Debug dump would leak dependency
+    // field names into the panel.
+    if s.starts_with("UniqueId(") {
+        let index = debug_field_i64(s, "index").unwrap_or(0) as u32;
+        let time = debug_field_i64(s, "time").unwrap_or(0) as u32;
+        let random = debug_field_i64(s, "random").unwrap_or(0);
+        if random == 0 && time == 0 && index == 0 {
+            return Value::String("nil".to_string());
+        }
+        return Value::String(format!("{random:016x}{time:08x}{index:08x}"));
+    }
+
+    // SecurityCapabilities(SecurityCapabilities { value: N }) -> the stored
+    // bitset, or `None` when it holds nothing.
+    if s.starts_with("SecurityCapabilities(") {
+        let bits = debug_field_i64(s, "value").unwrap_or(0) as u64;
+        return Value::String(if bits == 0 {
+            "None".to_string()
+        } else {
+            format!("0x{bits:016x}")
+        });
+    }
+
+    // Binary handles: a size and a short hex preview, never every byte.
+    if s.starts_with("BinaryString(")
+        || s.starts_with("SharedString(")
+        || s.starts_with("NetAssetRef(")
+    {
+        let bytes = debug_byte_array(s);
+        return Value::String(describe_bytes(&bytes));
+    }
+
+    // MaterialColors(MaterialColors { inner: { ... } }) -> how many materials
+    // override the default palette.
+    if s.starts_with("MaterialColors(") {
+        let overrides = s.matches("Color3uint8 {").count();
+        return Value::String(if overrides == 0 {
+            "Default".to_string()
+        } else {
+            format!("{overrides} material override(s)")
+        });
+    }
+
+    // Fallback: the raw Debug string, which no editor should normally reach.
+    Value::String(s.to_string())
 }
 
 // Auto-generated at build time from the Roblox API dump — zero hardcoding.
@@ -1328,8 +1426,18 @@ impl ReflectionEngine {
         // A capture comes from the engine itself, so it beats the database's
         // description of the same engine (and it is the only answer for the
         // 2 162 properties the database does not describe at all).
+        //
+        // A family the project cannot store is the exception: an older build
+        // captured those as raw Debug dumps, which are neither a value the
+        // panel should show nor one the build could use. The database's
+        // formatted default is the better answer for a display-only row.
         if let Some(captured) = crate::defaults::lookup(class_name, prop_name) {
-            return Some(captured);
+            let storable = crate::studio_catalog::StudioCatalog::active()
+                .row(class_name, prop_name)
+                .is_none_or(|row| row.kind().round_trippable());
+            if storable {
+                return Some(captured);
+            }
         }
 
         Self::resolve_database_default_value(class_name, prop_name, prop_descriptor, db)
@@ -2820,6 +2928,101 @@ fn parse_color3_components(s: &str) -> Result<(f32, f32, f32), ()> {
 mod tests {
     use super::*;
     use crate::defaults::DefaultRegistry;
+
+    #[test]
+    fn opaque_defaults_read_as_values_not_dependency_dumps() {
+        assert_eq!(
+            parse_variant_debug_text("UniqueId(UniqueId { index: 0, time: 0, random: 0 })", None),
+            json!("nil")
+        );
+        assert_eq!(
+            parse_variant_debug_text(
+                "UniqueId(UniqueId { index: 2, time: 16, random: 255 })",
+                None
+            ),
+            json!("00000000000000ff0000001000000002")
+        );
+        assert_eq!(
+            parse_variant_debug_text(
+                "SecurityCapabilities(SecurityCapabilities { value: 0 })",
+                None
+            ),
+            json!("None")
+        );
+        assert_eq!(
+            parse_variant_debug_text(
+                "SecurityCapabilities(SecurityCapabilities { value: 5 })",
+                None
+            ),
+            json!("0x0000000000000005")
+        );
+        assert_eq!(
+            parse_variant_debug_text("BinaryString(BinaryString { buffer: [1, 2, 171] })", None),
+            json!("3 byte(s) · 01 02 AB")
+        );
+        assert_eq!(
+            parse_variant_debug_text("SharedString(SharedString { data: None, hash: abc })", None),
+            json!("")
+        );
+        assert_eq!(
+            parse_variant_debug_text("MaterialColors(MaterialColors { inner: {} })", None),
+            json!("Default")
+        );
+    }
+
+    #[test]
+    fn every_visible_default_is_free_of_dependency_field_names() {
+        // The panel shows this string verbatim. A `Debug` dump leaking
+        // `index: 0, time: 0` (or a byte array) is the bug this guards.
+        const OPAQUE_PREFIXES: &[&str] = &[
+            "UniqueId(",
+            "SecurityCapabilities(",
+            "MaterialColors(",
+            "BinaryString(",
+            "SharedString(",
+            "NetAssetRef(",
+        ];
+
+        let catalog = crate::studio_catalog::StudioCatalog::bundled();
+        let Ok(db) = get_database() else {
+            return;
+        };
+        let mut checked = 0;
+        for (class_name, class) in &catalog.classes {
+            for row in &class.rows {
+                let Some(descriptor) =
+                    ReflectionEngine::find_property_descriptor(db, class_name, &row.name)
+                else {
+                    continue;
+                };
+                let Some(value) = ReflectionEngine::resolve_database_default_value(
+                    class_name, &row.name, descriptor, db,
+                ) else {
+                    continue;
+                };
+                let Some(text) = value.as_str() else {
+                    continue;
+                };
+                assert!(
+                    !text.contains("{ ") && !text.contains("buffer: ["),
+                    "{class_name}.{} still reads as a dependency dump: {text}",
+                    row.name
+                );
+                assert!(
+                    !OPAQUE_PREFIXES
+                        .iter()
+                        .any(|prefix| text.starts_with(prefix)),
+                    "{class_name}.{} still returns the raw dump: {text}",
+                    row.name
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked > 500,
+            "expected the database to describe many defaults, checked {checked}"
+        );
+    }
 
     /// The class that actually declares `property` on `class_name`'s chain,
     /// which is where the audit counts the property.

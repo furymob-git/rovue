@@ -602,7 +602,13 @@ function control(key, desc, value, parentName, customSend) {
   const readOnly = desc.readOnly === true || desc.locked === true || desc.editable === false;
 
   if (readOnly) {
-    return readOnlyControl(value, desc.readOnlyReason || 'Read-only property');
+    return readOnlyControl(
+      value,
+      desc.readOnlyReason || 'Read-only property',
+      // An opaque family has no editor: show an em dash when the engine
+      // database has no default for it, instead of an empty box.
+      editor === 'opaque' ? '—' : undefined
+    );
   }
   if (key === 'ClassName') {
     return readOnlyControl(value, 'The class name is structural');
@@ -673,7 +679,7 @@ function control(key, desc, value, parentName, customSend) {
     case 'tween-info':
       return tweenInfoControl(key, value, doSend);
     case 'opaque':
-      return readOnlyControl(value, desc.readOnlyReason || 'Opaque Roblox value');
+      return readOnlyControl(value, desc.readOnlyReason || 'Opaque Roblox value', '—');
   }
 
   // A schema from an older binary has no `editor`; keep the type fallbacks so
@@ -1307,12 +1313,15 @@ function instanceControl(key, value, parentName) {
   return button;
 }
 
-function readOnlyControl(value, reason) {
+function readOnlyControl(value, reason, emptyPlaceholder) {
   const input = document.createElement('input');
   input.className = 'input readonly-value';
-  input.value = display(value);
+  const text = display(value);
+  input.value = text || emptyPlaceholder || '';
   input.disabled = true;
-  input.title = reason;
+  // The full value goes in the tooltip: a long opaque default (a 32-character
+  // UniqueId, a byte preview) is clipped by the column width.
+  input.title = input.value ? reason + ' · ' + input.value : reason;
   return input;
 }
 

@@ -96,6 +96,11 @@ alternative is writing a string into a property whose engine type is not a
 string, which silently produces a wrong-typed instance. Studio instead shows
 these rows and simply does not let you edit them.
 
+Read-only values still use their canonical text form rather than a dependency's
+debug output: a `UniqueId` is the 32 hexadecimal characters `UniqueId.fromString`
+accepts (or `nil` for the all-zero id), capabilities are the stored bitset (or
+`None`), and binary handles are a size plus a short hex preview.
+
 ## How to inspect generated reflection coverage
 
 The source of truth for Roblox class and property names is the generated reflection database used by the CLI and builder. Do not add a parallel hand-maintained class allowlist.
