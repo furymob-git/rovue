@@ -32,8 +32,17 @@ export interface PropertyDescriptor {
   serializationAlias?: boolean;
   /** Set for a key the project holds but the class does not declare. */
   custom?: boolean;
+  /** Whether Rovue can store this type in a project file and export it again. */
+  roundTrippable?: boolean;
   /** Where the row's visibility/writability came from. */
   provenance?: 'live' | 'dump' | 'bundled' | string;
+}
+
+/** One named BrickColor, with the preview colour and Studio's palette number. */
+export interface BrickColorOption {
+  name: string;
+  color: string;
+  value: number;
 }
 
 /** One section of Studio's General tab, in presentation order. */
@@ -51,6 +60,14 @@ export interface SchemaResponse {
   /** `live` for a running-Studio snapshot, `dump` for an API dump, else `bundled`. */
   Provenance?: 'live' | 'dump' | 'bundled' | string;
   Sections?: SchemaSection[];
+  /** Emitted only for classes with a BrickColor row. */
+  BrickColors?: BrickColorOption[];
+  /** Emitted only for classes with a Font row. */
+  FontWeights?: string[];
+  FontStyles?: string[];
+  /** Emitted only for classes with a TweenInfo row. */
+  EasingStyles?: string[];
+  EasingDirections?: string[];
   Properties: Record<string, PropertyDescriptor>;
 }
 

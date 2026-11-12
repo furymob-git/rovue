@@ -284,8 +284,14 @@ property set back to its default leaves the file instead of restating it. Absenc
 the engine (see `rovue defaults`), never by a hardcoded table, and a property whose default is
 unknown keeps its value rather than disappearing.
 
-Reflection and conversion cover common Roblox values including booleans, numbers, colors,
-sequences, vectors, UDim values, CFrames, rectangles, rays, faces, axes, BrickColors, and fonts.
+Reflection and conversion cover every type Studio's Properties panel shows: booleans,
+numbers, strings, enums, references, content URIs, colors, sequences, vectors, UDim and
+UDim2 values, CFrames, rectangles, rays, regions, number ranges, physical properties,
+faces, axes, BrickColors, and fonts. The few engine-only families that `rbx-dom` cannot
+store (`DateTime`, `TweenInfo`, unique ids, security bitsets, opaque buffers) are shown
+read-only and never captured, so a project cannot contain a value that would vanish on
+the next build. See [`docs/roblox-compatibility.md`](docs/roblox-compatibility.md) for the
+full table.
 
 ## <img src="assets/icons/terminal.svg" width="28" height="28" align="top" /> CLI toolbox
 
@@ -301,6 +307,7 @@ Run `rovue --help` or `rovue <command> --help` for the complete interface.
 | `completions <shell>` | Generate shell completion script (bash, zsh, fish, powershell, elvish) |
 | `sourcemap` | Generate a sourcemap, optionally in watch mode |
 | `info --value-compatibility` | Audit reflected Roblox default values and editor coverage |
+| `info --types` | List every property type in the Studio catalogue with its editor and round-trip support |
 | `defaults` | Report the captured engine defaults Rovue is reading, or `--import` one |
 | `mk` / `create` | Create an instance folder with `meta.yaml` |
 | `rm` / `del` | Delete an instance directory |

@@ -55,6 +55,18 @@ plugin, not from the public API dump:
    `StudioVersion` must name that Studio build and `Provenance` must be
    `bundled`.
 
+7. Verify the property types. A new Studio build can ship a type Rovue has never
+   seen; it would otherwise appear as a plain text box:
+
+   ```sh
+   rovue info --types
+   ```
+
+   Every row must name a real editor (never an empty string, never a generic
+   `opaque` for a type that has a structured control), and `roundTrippable:
+   false` must only cover values `rbx-dom` cannot store. Add the pair to
+   `ValueKind::from_types` and a control to the VS Code panel when it does not.
+
 ## Using a snapshot without rebuilding
 
 A plain `rovue` binary can point at a fresh snapshot with

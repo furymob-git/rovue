@@ -17,6 +17,46 @@ local function numberString(value: number): string
 	return string.format("%g", value)
 end
 
+-- Value families that survive a file round-trip: Studio -> canonical string ->
+-- meta.yaml -> build -> Studio. Everything else (unique ids, security bitsets,
+-- binary handles, `DateTime`, `TweenInfo`, path editing state) has no rbx-dom
+-- representation, so capturing it would put a string of the wrong type into
+-- the project and silently vanish on the next build. Those stay display-only.
+local ROUND_TRIPPABLE_TYPES: { [string]: boolean } = {
+	boolean = true,
+	number = true,
+	string = true,
+	Color3 = true,
+	Color3uint8 = true,
+	BrickColor = true,
+	Vector2 = true,
+	Vector2int16 = true,
+	Vector3 = true,
+	Vector3int16 = true,
+	UDim = true,
+	UDim2 = true,
+	CFrame = true,
+	Rect = true,
+	Ray = true,
+	Region3 = true,
+	Region3int16 = true,
+	NumberRange = true,
+	NumberSequence = true,
+	ColorSequence = true,
+	PhysicalProperties = true,
+	Faces = true,
+	Axes = true,
+	Font = true,
+	Instance = true,
+	EnumItem = true,
+	Content = true,
+	ContentId = true,
+}
+
+function Serializer.isRoundTrippable(value: any): boolean
+	return ROUND_TRIPPABLE_TYPES[typeof(value)] == true
+end
+
 local function serializeContent(value: any): string
 	local uri: any = nil
 	pcall(function()
@@ -137,7 +177,10 @@ function Serializer.deserializeValue(current: any, value: any, resolveInstance: 
 	elseif valueType == "UDim2" then
 		local parts = numberParts(value)
 		return UDim2.new(parts[1] or 0, parts[2] or 0, parts[3] or 0, parts[4] or 0)
-	elseif valueType == "CFrame" then
+	elseif valueType == "CFrame" or valueType == "OptionalCFrame" then
+		if value == "none" or value == "" then
+			return if valueType == "OptionalCFrame" then nil else CFrame.new()
+		end
 		local parts = numberParts(value)
 		if #parts >= 12 then
 			return CFrame.new(parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8], parts[9], parts[10], parts[11], parts[12])
@@ -152,18 +195,51 @@ function Serializer.deserializeValue(current: any, value: any, resolveInstance: 
 	elseif valueType == "Ray" then
 		local parts = numberParts(value)
 		return Ray.new(Vector3.new(parts[1] or 0, parts[2] or 0, parts[3] or 0), Vector3.new(parts[4] or 0, parts[5] or 0, parts[6] or 0))
-	elseif valueType == "Region3" then
+	elseif valueType == "Region3" or valueType == "Region3int16" then
 		local parts = numberParts(value)
-		return Region3.new(Vector3.new(parts[1] or 0, parts[2] or 0, parts[3] or 0), Vector3.new(parts[4] or 0, parts[5] or 0, parts[6] or 0))
+		local min = Vector3.new(parts[1] or 0, parts[2] or 0, parts[3] or 0)
+		local max = Vector3.new(parts[4] or 0, parts[5] or 0, parts[6] or 0)
+		if valueType == "Region3int16" then
+			return Region3int16.new(
+				Vector3int16.new(min.X, min.Y, min.Z),
+				Vector3int16.new(max.X, max.Y, max.Z)
+			)
+		end
+		return Region3.new(min, max)
+	elseif valueType == "ContentId" or valueType == "Content" then
+		-- A content property accepts a URI string, but converting explicitly
+		-- keeps `typeof` stable for code that compares the value.
+		local uri = tostring(value)
+		local ok, content = pcall(function()
+			return Content.fromUri(uri)
+		end)
+		return if ok and content ~= nil then content else uri
 	elseif valueType == "Instance" then
 		local reference = tostring(value or "")
 		if reference == "" then
 			return nil
 		end
 		return if resolveInstance then resolveInstance(reference) else value
-	elseif valueType == "EnumItem" then
+	elseif valueType == "EnumItem" or valueType == "Enum" then
+		-- The catalogue publishes enums as `Enum`; older payloads say
+		-- `EnumItem`. Either way the current value knows the enum type, which is
+		-- the only reliable source of the valid item names.
+		if typeof(value) == "EnumItem" then
+			return value
+		end
+		if typeof(current) ~= "EnumItem" then
+			return value
+		end
 		local enumType = current.EnumType
-		return enumType and enumType[tostring(value)] or value
+		if type(value) == "number" then
+			for _, item in ipairs(enumType:GetEnumItems()) do
+				if item.Value == value then
+					return item
+				end
+			end
+			return value
+		end
+		return enumType[tostring(value)] or value
 	elseif valueType == "BrickColor" then
 		return BrickColor.new(value)
 	elseif valueType == "NumberSequence" then
@@ -230,6 +306,32 @@ function Serializer.deserializeValue(current: any, value: any, resolveInstance: 
 			return PhysicalProperties.new(parts[1], parts[2], parts[3], parts[4], parts[5])
 		end
 		return PhysicalProperties.new()
+	elseif valueType == "DateTime" then
+		if type(value) == "number" then
+			return DateTime.fromUnixTimestamp(value)
+		end
+		local ok, date = pcall(DateTime.fromIsoDate, tostring(value))
+		return if ok then date else value
+	elseif valueType == "TweenInfo" then
+		local parts = string.split(tostring(value), ",")
+		for index, part in ipairs(parts) do
+			parts[index] = string.match(part, "^%s*(.-)%s*$") or part
+		end
+		if #parts >= 6 then
+			local easingStyle = Enum.EasingStyle[parts[3]] or Enum.EasingStyle.Quad
+			local easingDirection = Enum.EasingDirection[parts[4]] or Enum.EasingDirection.Out
+			local repeatCount = tonumber(parts[5]) or 0
+			local reverses = parts[6] == "true" or parts[6] == "1"
+			return TweenInfo.new(
+				tonumber(parts[1]) or 1,
+				easingStyle,
+				easingDirection,
+				repeatCount,
+				reverses,
+				tonumber(parts[2]) or 0
+			)
+		end
+		return value
 	else
 		return value
 	end
@@ -335,6 +437,18 @@ function Serializer.serializeValue(val: any): any
 		return val
 	elseif valType == "DateTime" then
 		return val:ToIsoDate()
+	elseif valType == "TweenInfo" then
+		local easingStyle = if val.EasingStyle then (val.EasingStyle.Name or tostring(val.EasingStyle)) else "Quad"
+		local easingDirection = if val.EasingDirection then (val.EasingDirection.Name or tostring(val.EasingDirection)) else "Out"
+		return string.format(
+			"%s, %s, %s, %s, %d, %s",
+			numberString(val.Time),
+			numberString(val.DelayTime),
+			easingStyle,
+			easingDirection,
+			val.RepeatCount,
+			tostring(val.Reverses)
+		)
 	elseif valType == "buffer" then
 		return buffer.tostring(val)
 	else
@@ -407,7 +521,7 @@ function Serializer.serializeAllProperties(inst: Instance): { [string]: any }
 
 	for _, prop in ipairs(propertiesFor(inst)) do
 		local canonicalName, val = PropertyRegistry.readCanonical(inst, prop)
-		if canonicalName and val ~= nil then
+		if canonicalName and val ~= nil and Serializer.isRoundTrippable(val) then
 			-- One unreadable value must not cost the whole class: a capture
 			-- drops a property it cannot serialize, never the instance.
 			local ok, serialized = pcall(Serializer.serializeValue, val)

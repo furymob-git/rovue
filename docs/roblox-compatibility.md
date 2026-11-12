@@ -45,6 +45,57 @@ Not yet converted:
 - localization and arbitrary data files;
 - opaque Roblox data such as Terrain and CSG.
 
+## Property type support
+
+Every type that appears in Studio's Properties panel has exactly one canonical
+spelling, one editor, and one round-trip verdict. The table below covers every
+one of the 41 `(scriptType, engineType)` pairs in the bundled Studio snapshot;
+the int16 and `uint8` spellings of a family share the row of that family.
+`rovue info --types` prints the same data with live row counts and example
+properties.
+
+| Canonical type | Catalogue pairs | Editor | Round-trip | Notes |
+|---|---|---|---:|---|
+| `boolean` | `boolean/bool` | checkbox | Yes | |
+| `string` | `string/string`, `string/ProtectedString` | text | Yes | `Source` is captured from the file system, not from the panel. |
+| `number` | `number/float`, `number/int`, `number/int64`, `number/double` | number | Yes | Integers are trimmed on export; `int64` keeps full precision in YAML. |
+| `Enum` | `EnumItem/Enum` | dropdown | Yes | Options come from the generated reflection database. |
+| `Instance` | `Instance/RefType` | reference picker | Yes | Stored as a project-relative path. |
+| `ContentId` | `Content/Content`, `string/ContentId` | content URI | Yes | `rbxassetid://` and other asset URIs. |
+| `Vector2` | `Vector2/Vector2` | 2 fields | Yes | `Vector2int16` is accepted as an alias. |
+| `Vector3` | `Vector3/Vector3`, `Vector3int16/Vector3Int16` | 3 fields | Yes | |
+| `UDim` | `UDim/UDim` | 2 fields | Yes | |
+| `UDim2` | `UDim2/UDim2` | 4 fields | Yes | |
+| `CFrame` | `CFrame/CoordinateFrame`, `CFrame/OptionalCoordinateFrame` | position + rotation | Yes | Euler degrees; `OptionalCFrame` also accepts an empty value. |
+| `Color3` | `Color3/Color3`, `nil/Color3uint8` | colour + hex | Yes | |
+| `BrickColor` | `BrickColor/BrickColor` | palette dropdown | Yes | On a `BasePart` the row edits `Color`; the panel shows the matching palette name. |
+| `Rect` | `Rect/Rect2D` | 4 fields | Yes | |
+| `Ray` | `Ray/Ray` | 6 fields | Yes | Origin and direction. |
+| `Region3int16` | `Region3int16/Region3Int16` | 6 fields | Yes | Min and max corners; `Region3` is accepted as an alias. |
+| `NumberRange` | `NumberRange/NumberRange` | min/max | Yes | Defaults to `0, 1`. |
+| `NumberSequence` | `NumberSequence/NumberSequence` | keypoint list | Yes | Time, value and envelope per keypoint. |
+| `ColorSequence` | `ColorSequence/ColorSequence` | keypoint list | Yes | At least two keypoints are kept. |
+| `PhysicalProperties` | `PhysicalProperties/PhysicalProperties` | `Default` or 5/6 fields | Yes | Density, friction, elasticity, weights, acoustic absorption. |
+| `Faces` | `Faces/Faces` | 6 checkboxes | Yes | Empty selection writes `none`. |
+| `Axes` | `Axes/Axes` | 3 checkboxes | Yes | |
+| `Font` | `Font/Font` | family + weight + style | Yes | `rbxasset://fonts/families/*.json` family URIs. |
+| `DateTime` | `DateTime/DateTime` | read-only ISO-8601 | **No** | `rbx-dom` 3.1 has no `DateTime` variant, so a stored value could never be exported. |
+| `TweenInfo` | `TweenInfo/TweenInfo` | read-only summary | **No** | Same reason as `DateTime`. |
+| `Path2DControlPoint` | `Path2DControlPoint/Path2DControlPoint` | read-only | **No** | Editor-only path state. |
+| `BinaryString` | `nil/BinaryString` | read-only | **No** | Opaque engine buffer. |
+| `SharedString` | `nil/SharedString` | read-only | **No** | Opaque engine buffer. |
+| `SystemAddress` | `nil/SystemAddress` | read-only | **No** | Engine-only handle. |
+| `AssetContentMap` | `nil/AssetContentMap` | read-only | **No** | Engine-only map of asset contents. |
+| `NetAssetRef` | `nil/NetAssetRef` | read-only | **No** | Internal asset reference. |
+| `UniqueId` | `nil/UniqueId` | read-only | **No** | Session identity, regenerated on every load. |
+| `SecurityCapabilities` | `SecurityCapabilities/SecurityCapabilities` | read-only | **No** | Engine security bitset. |
+
+A type marked **No** is displayed with its real value but is excluded from
+capture, from `rovue set`, and from the build. That is deliberate: the
+alternative is writing a string into a property whose engine type is not a
+string, which silently produces a wrong-typed instance. Studio instead shows
+these rows and simply does not let you edit them.
+
 ## How to inspect generated reflection coverage
 
 The source of truth for Roblox class and property names is the generated reflection database used by the CLI and builder. Do not add a parallel hand-maintained class allowlist.

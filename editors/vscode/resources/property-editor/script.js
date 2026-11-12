@@ -3,6 +3,7 @@ const app = document.getElementById('app');
 let activePicker = null;
 let activeMenu = null;
 let activeTrigger = null;
+let activeSchema = {};
 
 function closeComponentPicker() {
   if (activeMenu) activeMenu.hidden = true;
@@ -44,6 +45,7 @@ function render(m) {
   const saved = (m.meta && m.meta.Properties) || {};
   const tags = (m.meta && m.meta.Tags) || [];
   const attributes = (m.meta && m.meta.Attributes) || {};
+  activeSchema = schema;
   app.innerHTML = '';
 
   const head = document.createElement('div');
@@ -174,8 +176,13 @@ function render(m) {
       if (readOnly) row.classList.add('readonly');
       const label = document.createElement('label');
       label.className = 'label';
-      // The owning class is Studio's tooltip detail for inherited properties.
-      label.title = desc.owner ? key + ' (' + desc.owner + ')' : key;
+      // Studio's tooltip detail: the owning class, and for rows Rovue cannot
+      // write, the reason the control is disabled.
+      const titleParts = [key];
+      if (desc.type) titleParts.push(desc.type);
+      if (desc.owner) titleParts.push(desc.owner);
+      if (desc.readOnlyReason) titleParts.push(desc.readOnlyReason);
+      label.title = titleParts.join(' · ');
       label.textContent = key;
       const fieldControl = control(
         key,
@@ -591,58 +598,610 @@ function renderAttributesSection(attributes) {
 function control(key, desc, value, parentName, customSend) {
   const doSend = customSend || send;
   const type = desc.type || 'string';
-  if (key === 'Parent' || type === 'Instance') {
-    return instanceControl(key, value, parentName);
-  }
-  if (desc.locked || desc.editable === false || key === 'ClassName') {
+  const editor = desc.editor || '';
+  const readOnly = desc.readOnly === true || desc.locked === true || desc.editable === false;
+
+  if (readOnly) {
     return readOnlyControl(value, desc.readOnlyReason || 'Read-only property');
   }
-  if (type === 'boolean') {
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.checked = value === true || value === 'true';
-    input.onchange = () => doSend(key, input.checked);
-    return input;
+  if (key === 'ClassName') {
+    return readOnlyControl(value, 'The class name is structural');
   }
-  if (type === 'Color3' || type === 'Color3uint8') {
-    return colorControl(key, value, doSend);
+  if (key === 'Parent' || type === 'Instance' || editor === 'instance') {
+    return instanceControl(key, value, parentName);
   }
-  if (type === 'Enum') {
-    return enumControl(key, desc, value, doSend);
+
+  switch (editor) {
+    case 'boolean':
+      return booleanControl(key, value, doSend);
+    case 'number':
+      return numberControl(key, value, doSend);
+    case 'color':
+      return colorControl(key, value, doSend);
+    case 'enum':
+      return enumControl(key, desc, value, doSend);
+    case 'content':
+      return contentControl(key, value, doSend);
+    case 'vector2':
+      return numericControl(key, value, ['X', 'Y'], doSend);
+    case 'vector3':
+      return numericControl(key, value, ['X', 'Y', 'Z'], doSend);
+    case 'udim':
+      return numericControl(key, value, ['Scale', 'Offset'], doSend);
+    case 'udim2':
+      return numericControl(key, value, ['X Scale', 'X Offset', 'Y Scale', 'Y Offset'], doSend);
+    case 'cframe':
+      return cframeControl(key, value, doSend);
+    case 'rect':
+      return numericControl(key, value, ['Min X', 'Min Y', 'Max X', 'Max Y'], doSend);
+    case 'ray':
+      return numericControl(
+        key,
+        value,
+        ['Origin X', 'Origin Y', 'Origin Z', 'Dir X', 'Dir Y', 'Dir Z'],
+        doSend
+      );
+    case 'region3':
+      return numericControl(
+        key,
+        value,
+        ['Min X', 'Min Y', 'Min Z', 'Max X', 'Max Y', 'Max Z'],
+        doSend
+      );
+    case 'number-range':
+      return numericControl(key, value, ['Min', 'Max'], doSend, [0, 1]);
+    case 'physical-properties':
+      return physicalPropertiesControl(key, value, doSend);
+    case 'faces':
+      return flagsControl(key, value, ['Top', 'Bottom', 'Left', 'Right', 'Front', 'Back'], doSend);
+    case 'axes':
+      return flagsControl(key, value, ['X', 'Y', 'Z'], doSend);
+    case 'font':
+      return fontControl(key, value, doSend);
+    case 'brick-color':
+      return brickColorControl(key, value, doSend);
+    case 'number-sequence':
+      return sequenceControl(key, value, false, doSend);
+    case 'color-sequence':
+      return sequenceControl(key, value, true, doSend);
+    case 'date-time':
+      return textControl(key, value, doSend, {
+        mono: true,
+        placeholder: 'YYYY-MM-DDTHH:MM:SSZ',
+        title: 'ISO-8601 timestamp',
+      });
+    case 'tween-info':
+      return tweenInfoControl(key, value, doSend);
+    case 'opaque':
+      return readOnlyControl(value, desc.readOnlyReason || 'Opaque Roblox value');
   }
-  if (type === 'CFrame' || type === 'OptionalCFrame') {
-    return cframeControl(key, value, doSend);
-  }
-  if (type === 'UDim2') {
-    return udim2Control(key, value, doSend);
-  }
-  if (type === 'UDim') {
-    return udimControl(key, value, doSend);
-  }
-  if (type === 'Vector3' || type === 'Vector3int16') {
-    return vectorControl(key, value, 3, doSend);
-  }
-  if (type === 'Vector2' || type === 'Vector2int16') {
-    return vectorControl(key, value, 2, doSend);
-  }
+
+  // A schema from an older binary has no `editor`; keep the type fallbacks so
+  // the panel keeps working across a mismatched CLI/extension pair.
+  if (type === 'boolean') return booleanControl(key, value, doSend);
+  if (type === 'Color3' || type === 'Color3uint8') return colorControl(key, value, doSend);
+  if (type === 'Enum') return enumControl(key, desc, value, doSend);
+  if (type === 'CFrame' || type === 'OptionalCFrame') return cframeControl(key, value, doSend);
+  if (type === 'UDim2') return numericControl(key, value, ['X Scale', 'X Offset', 'Y Scale', 'Y Offset'], doSend);
+  if (type === 'UDim') return numericControl(key, value, ['Scale', 'Offset'], doSend);
+  if (type === 'Vector3' || type === 'Vector3int16') return numericControl(key, value, ['X', 'Y', 'Z'], doSend);
+  if (type === 'Vector2' || type === 'Vector2int16') return numericControl(key, value, ['X', 'Y'], doSend);
   if (type === 'number' || type === 'float' || type === 'double' || type === 'int' || type === 'int64') {
     return numberControl(key, value, doSend);
   }
+  return textControl(key, value, doSend, { title: 'Edit ' + type });
+}
 
+function textControl(key, value, customSend, options) {
+  const doSend = customSend || send;
+  const opts = options || {};
   const input = document.createElement('input');
-  input.className = 'input';
+  input.className = 'input' + (opts.mono ? ' mono' : '');
   input.type = 'text';
   input.value = display(value);
-  input.title = desc.editor === 'unsupported' ? 'Unsupported structured type; value is preserved as text' : 'Edit ' + type;
+  if (opts.placeholder) input.placeholder = opts.placeholder;
+  input.title = opts.title || 'Edit value';
   input.onchange = () => doSend(key, input.value.trim());
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
       doSend(key, input.value.trim());
       input.blur();
     }
   };
   return input;
+}
+
+function booleanControl(key, value, customSend) {
+  const doSend = customSend || send;
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = value === true || value === 'true';
+  input.onchange = () => doSend(key, input.checked);
+  return input;
+}
+
+function contentControl(key, value, customSend) {
+  return textControl(key, value, customSend, {
+    mono: true,
+    placeholder: 'rbxassetid://0 (empty for none)',
+    title: 'Content URI or asset id',
+  });
+}
+
+function numericParts(value, count) {
+  let numbers = [];
+  if (Array.isArray(value)) {
+    numbers = value.map(Number);
+  } else if (typeof value === 'number') {
+    numbers = [value];
+  } else if (value !== undefined && value !== null && value !== '') {
+    numbers = String(value)
+      .replace(/[{}\[\]()]/g, '')
+      .split(/[,; ]+/)
+      .filter(Boolean)
+      .map(Number);
+  }
+  numbers = numbers.filter((number) => Number.isFinite(number));
+  while (numbers.length < count) numbers.push(0);
+  return numbers.slice(0, count);
+}
+
+function numericInputs(values, labels) {
+  const grid = document.createElement('div');
+  grid.className = 'field-grid';
+  const inputs = labels.map((label, index) => {
+    const field = document.createElement('label');
+    field.className = 'field';
+    const caption = document.createElement('span');
+    caption.textContent = label;
+    const input = document.createElement('input');
+    input.className = 'input';
+    input.type = 'number';
+    input.step = 'any';
+    input.value = String(values[index]);
+    field.appendChild(caption);
+    field.appendChild(input);
+    grid.appendChild(field);
+    return input;
+  });
+  return { grid, inputs };
+}
+
+function readNumberInputs(inputs) {
+  const values = inputs.map((input) => Number(input.value.trim()));
+  return values.every((value) => Number.isFinite(value)) ? values : undefined;
+}
+
+function markInputs(inputs, valid) {
+  for (const input of inputs) input.classList.toggle('invalid', !valid);
+}
+
+function numericControl(key, value, labels, customSend, defaults) {
+  const doSend = customSend || send;
+  const initial = defaults
+    ? numericParts(value, labels.length).map((number, index) =>
+        value === undefined || value === null || value === '' ? defaults[index] : number
+      )
+    : numericParts(value, labels.length);
+  const { grid, inputs } = numericInputs(initial, labels);
+  const commit = () => {
+    const numbers = readNumberInputs(inputs);
+    markInputs(inputs, numbers !== undefined);
+    if (numbers !== undefined) doSend(key, numbers.join(', '));
+  };
+  for (const input of inputs) {
+    input.onchange = commit;
+    input.onkeydown = (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+        input.blur();
+      }
+    };
+  }
+  return grid;
+}
+
+function physicalPropertiesControl(key, value, customSend) {
+  const doSend = customSend || send;
+  const wrap = document.createElement('div');
+  wrap.className = 'compound-control';
+  const mode = document.createElement('select');
+  for (const optionValue of ['Default', 'Custom']) {
+    const option = document.createElement('option');
+    option.value = optionValue;
+    option.textContent = optionValue;
+    mode.appendChild(option);
+  }
+  const isDefault =
+    value === undefined ||
+    value === null ||
+    value === '' ||
+    (typeof value === 'string' && value.trim().toLowerCase() === 'default');
+  mode.value = isDefault ? 'Default' : 'Custom';
+
+  const defaults = [0.7, 0.3, 0.5, 1, 1, 1];
+  const numbers = numericParts(value, 6).map((number, index) =>
+    isDefault ? defaults[index] : number
+  );
+  const { grid, inputs } = numericInputs(numbers, [
+    'Density',
+    'Friction',
+    'Elasticity',
+    'Friction Weight',
+    'Elasticity Weight',
+    'Acoustic Absorption',
+  ]);
+  grid.hidden = isDefault;
+
+  const commitCustom = () => {
+    const values = readNumberInputs(inputs);
+    markInputs(inputs, values !== undefined);
+    if (values !== undefined) doSend(key, values.join(', '));
+  };
+  for (const input of inputs) {
+    input.onchange = commitCustom;
+    input.onkeydown = (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commitCustom();
+        input.blur();
+      }
+    };
+  }
+
+  mode.onchange = () => {
+    grid.hidden = mode.value === 'Default';
+    if (mode.value === 'Default') doSend(key, 'Default');
+    else commitCustom();
+  };
+
+  wrap.appendChild(mode);
+  wrap.appendChild(grid);
+  return wrap;
+}
+
+function parseFlagSet(value) {
+  const tokens = Array.isArray(value)
+    ? value.map(String)
+    : String(value === undefined || value === null ? '' : value).split(',');
+  return new Set(tokens.map((token) => token.trim().toLowerCase()).filter(Boolean));
+}
+
+function flagsControl(key, value, labels, customSend) {
+  const doSend = customSend || send;
+  const selected = parseFlagSet(value);
+  const grid = document.createElement('div');
+  grid.className = 'flags-grid';
+  const boxes = labels.map((label) => {
+    const wrap = document.createElement('label');
+    wrap.className = 'flag';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = selected.has(label.toLowerCase());
+    input.onchange = () => {
+      const chosen = labels.filter((_, index) => boxes[index].checked);
+      doSend(key, chosen.length ? chosen.join(', ') : 'none');
+    };
+    const caption = document.createElement('span');
+    caption.textContent = label;
+    wrap.appendChild(input);
+    wrap.appendChild(caption);
+    grid.appendChild(wrap);
+    return input;
+  });
+  return grid;
+}
+
+function fontControl(key, value, customSend) {
+  const doSend = customSend || send;
+  const parts = String(value === undefined || value === null ? '' : value).split(',');
+  const family = (parts[0] || 'rbxasset://fonts/families/SourceSansPro.json').trim();
+  const weight = (parts[1] || 'Regular').trim();
+  const style = (parts[2] || 'Normal').trim();
+  const weights = Array.isArray(activeSchema.FontWeights) && activeSchema.FontWeights.length
+    ? activeSchema.FontWeights
+    : ['Thin', 'ExtraLight', 'Light', 'Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold', 'Heavy'];
+  const styles = Array.isArray(activeSchema.FontStyles) && activeSchema.FontStyles.length
+    ? activeSchema.FontStyles
+    : ['Normal', 'Italic'];
+
+  const wrap = document.createElement('div');
+  wrap.className = 'compound-control';
+  const familyInput = textControl(key, family, () => commit(), {
+    mono: true,
+    placeholder: 'rbxasset://fonts/families/SourceSansPro.json',
+    title: 'Font family',
+  });
+  const weightSelect = selectFrom(weights, weight);
+  const styleSelect = selectFrom(styles, style);
+  weightSelect.onchange = commit;
+  styleSelect.onchange = commit;
+
+  const grid = document.createElement('div');
+  grid.className = 'field-grid';
+  grid.appendChild(wrapField('Family', familyInput));
+  grid.appendChild(wrapField('Weight', weightSelect));
+  grid.appendChild(wrapField('Style', styleSelect));
+  wrap.appendChild(grid);
+  return wrap;
+
+  function commit() {
+    doSend(key, `${familyInput.value.trim()}, ${weightSelect.value}, ${styleSelect.value}`);
+  }
+}
+
+function wrapField(label, input) {
+  const field = document.createElement('label');
+  field.className = 'field';
+  const caption = document.createElement('span');
+  caption.textContent = label;
+  field.appendChild(caption);
+  field.appendChild(input);
+  return field;
+}
+
+function selectFrom(options, current) {
+  const select = document.createElement('select');
+  for (const optionValue of options) {
+    const option = document.createElement('option');
+    option.value = optionValue;
+    option.textContent = optionValue;
+    option.selected = String(optionValue).toLowerCase() === String(current).toLowerCase();
+    select.appendChild(option);
+  }
+  return select;
+}
+
+function brickColorControl(key, value, customSend) {
+  const doSend = customSend || send;
+  const options = Array.isArray(activeSchema.BrickColors) ? activeSchema.BrickColors : [];
+  if (!options.length) {
+    return textControl(key, value, doSend, {
+      title: 'BrickColor name or number',
+    });
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'compound-control brick-control';
+  const swatch = document.createElement('span');
+  swatch.className = 'color-swatch brick-swatch';
+  const select = document.createElement('select');
+  select.className = 'input';
+  let current = options[0];
+  let matched = false;
+  for (const option of options) {
+    const item = document.createElement('option');
+    item.value = option.name;
+    item.textContent = option.name;
+    item.selected =
+      String(option.name).toLowerCase() === String(value).toLowerCase() ||
+      String(option.value) === String(value);
+    if (item.selected) {
+      current = option;
+      matched = true;
+    }
+    select.appendChild(item);
+  }
+  if (!matched && value !== undefined && value !== null && value !== '') {
+    const custom = document.createElement('option');
+    custom.value = String(value);
+    custom.textContent = String(value) + ' (not a palette entry)';
+    custom.selected = true;
+    select.appendChild(custom);
+    current = { name: String(value), color: normalizeColor(value) || '#808080' };
+  }
+
+  const paint = () => {
+    swatch.style.background = current.color;
+    swatch.title = current.name + ' · ' + current.color;
+  };
+  paint();
+
+  select.onchange = () => {
+    current = options.find((option) => option.name === select.value) || options[0];
+    paint();
+    doSend(key, select.value);
+  };
+
+  wrap.appendChild(swatch);
+  wrap.appendChild(select);
+  return wrap;
+}
+
+function parseSequence(value, isColor) {
+  const rows = [];
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (Array.isArray(entry)) {
+        rows.push({
+          time: Number(entry[0]),
+          value: isColor ? display(entry[1]) || '#FFFFFF' : Number(entry[1]),
+          envelope: Number(entry[2] === undefined ? 0 : entry[2]),
+        });
+      } else if (entry && typeof entry === 'object') {
+        rows.push({
+          time: Number(entry.time !== undefined ? entry.time : entry.Time),
+          value: isColor
+            ? String(entry.value !== undefined ? entry.value : entry.Value || '#FFFFFF')
+            : Number(entry.value !== undefined ? entry.value : entry.Value),
+          envelope: Number(entry.envelope !== undefined ? entry.envelope : entry.Envelope || 0),
+        });
+      }
+    }
+  } else if (typeof value === 'string' && value.trim()) {
+    for (const segment of value.split(';')) {
+      const parts = segment.trim().split(/\s+/);
+      if (parts.length >= 2) {
+        rows.push({
+          time: Number(parts[0]),
+          value: isColor ? parts[1] : Number(parts[1]),
+          envelope: Number(parts[2] === undefined ? 0 : parts[2]),
+        });
+      }
+    }
+  }
+  const fallback = (time) => ({ time, value: isColor ? '#FFFFFF' : time, envelope: 0 });
+  if (!rows.length) rows.push(fallback(0), fallback(1));
+  return rows;
+}
+
+function sequenceControl(key, value, isColor, customSend) {
+  const doSend = customSend || send;
+  const rows = parseSequence(value, isColor);
+  const wrap = document.createElement('div');
+  wrap.className = 'compound-control sequence-control';
+  const list = document.createElement('div');
+  list.className = 'keypoints';
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'btn btn-secondary';
+  add.textContent = '+ Keypoint';
+
+  const commit = () => {
+    if (rows.length < 2) return;
+    const ordered = [...rows].sort((left, right) => left.time - right.time);
+    const serialized = ordered.map((row) =>
+      isColor
+        ? `${row.time} ${normalizeColor(row.value) || '#FFFFFF'}`
+        : `${row.time} ${row.value} ${row.envelope}`
+    );
+    doSend(key, serialized.join('; '));
+  };
+
+  const render = () => {
+    list.innerHTML = '';
+    rows.forEach((row, index) => {
+      const line = document.createElement('div');
+      line.className = 'keypoint-row';
+      const time = numberField(row.time, (next) => {
+        row.time = next;
+        commit();
+      });
+      const valueField = isColor
+        ? colorField(row.value, (next) => {
+            row.value = next;
+            commit();
+          })
+        : numberField(row.value, (next) => {
+            row.value = next;
+            commit();
+          });
+      line.appendChild(wrapField('Time', time));
+      line.appendChild(wrapField(isColor ? 'Color' : 'Value', valueField));
+      if (!isColor) {
+        const envelope = numberField(row.envelope, (next) => {
+          row.envelope = next;
+          commit();
+        });
+        line.appendChild(wrapField('Envelope', envelope));
+      }
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn-icon-danger';
+      remove.title = 'Remove keypoint';
+      remove.textContent = '×';
+      remove.disabled = rows.length <= 2;
+      remove.onclick = () => {
+        rows.splice(index, 1);
+        render();
+        commit();
+      };
+      line.appendChild(remove);
+      list.appendChild(line);
+    });
+  };
+
+  add.onclick = () => {
+    const last = rows[rows.length - 1] || { time: 1, value: isColor ? '#FFFFFF' : 1, envelope: 0 };
+    rows.push({ ...last, time: Math.min(1, last.time + 0.1) });
+    render();
+    commit();
+  };
+
+  render();
+  wrap.appendChild(list);
+  wrap.appendChild(add);
+  return wrap;
+}
+
+function numberField(value, onChange) {
+  const input = document.createElement('input');
+  input.className = 'input';
+  input.type = 'number';
+  input.step = 'any';
+  input.value = String(value);
+  input.onchange = () => {
+    const next = Number(input.value.trim());
+    if (Number.isFinite(next)) {
+      input.classList.remove('invalid');
+      onChange(next);
+    } else {
+      input.classList.add('invalid');
+    }
+  };
+  return input;
+}
+
+function colorField(value, onChange) {
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.className = 'input color-field';
+  input.value = normalizeColor(value) || '#FFFFFF';
+  input.onchange = () => onChange(input.value);
+  return input;
+}
+
+function tweenInfoControl(key, value, customSend) {
+  const doSend = customSend || send;
+  const parts = String(value === undefined || value === null ? '' : value).split(',');
+  const numbers = [Number(parts[0] || 1), Number(parts[1] || 0), Number(parts[4] || 0)];
+  const easingStyle = (parts[2] || 'Quad').trim();
+  const easingDirection = (parts[3] || 'Out').trim();
+  const reverses = String(parts[5] || 'false').trim().toLowerCase() === 'true';
+
+  const styles = Array.isArray(activeSchema.EasingStyles) && activeSchema.EasingStyles.length
+    ? activeSchema.EasingStyles
+    : ['Linear', 'Sine', 'Back', 'Quad', 'Quart', 'Quint', 'Bounce', 'Elastic', 'Exponential', 'Circular', 'Cubic'];
+  const directions = Array.isArray(activeSchema.EasingDirections) && activeSchema.EasingDirections.length
+    ? activeSchema.EasingDirections
+    : ['In', 'Out', 'InOut'];
+
+  const { grid, inputs } = numericInputs(numbers, ['Time', 'Delay', 'Repeat']);
+  const styleSelect = selectFrom(styles, easingStyle);
+  const directionSelect = selectFrom(directions, easingDirection);
+  const reverseWrap = document.createElement('label');
+  reverseWrap.className = 'flag';
+  const reverseInput = document.createElement('input');
+  reverseInput.type = 'checkbox';
+  reverseInput.checked = reverses;
+  reverseWrap.appendChild(reverseInput);
+  const reverseLabel = document.createElement('span');
+  reverseLabel.textContent = 'Reverses';
+  reverseWrap.appendChild(reverseLabel);
+
+  const commit = () => {
+    const values = readNumberInputs(inputs);
+    markInputs(inputs, values !== undefined);
+    if (values === undefined) return;
+    doSend(
+      key,
+      `${values[0]}, ${values[1]}, ${styleSelect.value}, ${directionSelect.value}, ${values[2]}, ${reverseInput.checked}`
+    );
+  };
+  for (const input of inputs) input.onchange = commit;
+  styleSelect.onchange = commit;
+  directionSelect.onchange = commit;
+  reverseInput.onchange = commit;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'compound-control';
+  grid.appendChild(wrapField('Style', styleSelect));
+  grid.appendChild(wrapField('Direction', directionSelect));
+  grid.appendChild(reverseWrap);
+  wrap.appendChild(grid);
+  return wrap;
 }
 
 function cframeControl(key, value, customSend) {
@@ -653,63 +1212,6 @@ function cframeControl(key, value, customSend) {
   input.value = formatCFrame(value);
   input.placeholder = '{0, 0, 0}, {0, 0, 0}';
   input.title = 'CFrame Position & Orientation: {X, Y, Z}, {RX, RY, RZ}';
-  input.onchange = () => doSend(key, input.value.trim());
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      doSend(key, input.value.trim());
-      input.blur();
-    }
-  };
-  return input;
-}
-
-function udim2Control(key, value, customSend) {
-  const doSend = customSend || send;
-  const input = document.createElement('input');
-  input.className = 'input';
-  input.type = 'text';
-  input.value = formatUDim2(value);
-  input.placeholder = '{0, 0}, {0, 0}';
-  input.title = 'UDim2: {XScale, XOffset}, {YScale, YOffset}';
-  input.onchange = () => doSend(key, input.value.trim());
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      doSend(key, input.value.trim());
-      input.blur();
-    }
-  };
-  return input;
-}
-
-function udimControl(key, value, customSend) {
-  const doSend = customSend || send;
-  const input = document.createElement('input');
-  input.className = 'input';
-  input.type = 'text';
-  input.value = formatUDim(value);
-  input.placeholder = '{0, 0}';
-  input.title = 'UDim: {Scale, Offset}';
-  input.onchange = () => doSend(key, input.value.trim());
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      doSend(key, input.value.trim());
-      input.blur();
-    }
-  };
-  return input;
-}
-
-function vectorControl(key, value, dim, customSend) {
-  const doSend = customSend || send;
-  const input = document.createElement('input');
-  input.className = 'input';
-  input.type = 'text';
-  input.value = formatVector(value, dim);
-  input.placeholder = dim === 3 ? '0, 0, 0' : '0, 0';
-  input.title = dim === 3 ? 'Vector3: X, Y, Z' : 'Vector2: X, Y';
   input.onchange = () => doSend(key, input.value.trim());
   input.onkeydown = (e) => {
     if (e.key === 'Enter') {
@@ -783,41 +1285,6 @@ function formatCFrame(val) {
   return String(val);
 }
 
-function formatUDim2(val) {
-  if (val === undefined || val === null || val === '') return '{0, 0}, {0, 0}';
-  let nums = [];
-  if (Array.isArray(val)) {
-    nums = val.map(Number);
-  } else if (typeof val === 'string') {
-    nums = val.replace(/[{}\[\]()]/g, '').split(/[, ]+/).filter(Boolean).map(Number);
-  }
-  if (nums.length >= 4) {
-    return '{' + nums[0] + ', ' + nums[1] + '}, {' + nums[2] + ', ' + nums[3] + '}';
-  }
-  return String(val);
-}
-
-function formatUDim(val) {
-  if (val === undefined || val === null || val === '') return '{0, 0}';
-  let nums = [];
-  if (Array.isArray(val)) {
-    nums = val.map(Number);
-  } else if (typeof val === 'string') {
-    nums = val.replace(/[{}\[\]()]/g, '').split(/[, ]+/).filter(Boolean).map(Number);
-  }
-  if (nums.length >= 2) {
-    return '{' + nums[0] + ', ' + nums[1] + '}';
-  }
-  return String(val);
-}
-
-function formatVector(val, dim) {
-  if (val === undefined || val === null || val === '') return dim === 3 ? '0, 0, 0' : '0, 0';
-  if (Array.isArray(val)) return val.join(', ');
-  if (typeof val === 'string') return val.replace(/[{}\[\]()]/g, '').trim();
-  return String(val);
-}
-
 function instanceDisplay(value) {
   const text = display(value).replace(/[\\/]$/, '');
   if (!text) return '';
@@ -842,7 +1309,7 @@ function instanceControl(key, value, parentName) {
 
 function readOnlyControl(value, reason) {
   const input = document.createElement('input');
-  input.className = 'input';
+  input.className = 'input readonly-value';
   input.value = display(value);
   input.disabled = true;
   input.title = reason;
@@ -851,9 +1318,16 @@ function readOnlyControl(value, reason) {
 
 function enumControl(key, desc, value, customSend) {
   const doSend = customSend || send;
-  const select = document.createElement('select');
   const options = Array.isArray(desc.options) ? desc.options : [];
-  for (const optionValue of options.length ? options : [value]) {
+  if (!options.length) {
+    // An engine-only enum the bundled database does not know: a one-option
+    // dropdown would be a dead end, so fall back to the canonical name.
+    return textControl(key, value, doSend, {
+      title: 'Enum item name (the bundled database has no option list)',
+    });
+  }
+  const select = document.createElement('select');
+  for (const optionValue of options) {
     const option = document.createElement('option');
     option.textContent = optionValue;
     option.value = optionValue;
@@ -934,8 +1408,19 @@ function send(key, value) {
 
 function display(value) {
   if (value === undefined || value === null) return '';
-  if (Array.isArray(value)) return value.map(display).join(', ');
-  if (typeof value === 'object') return Object.values(value).map(display).join(', ');
+  if (Array.isArray(value)) {
+    if (value.length && Array.isArray(value[0])) {
+      return value.map((row) => row.map(display).join(' ')).join('; ');
+    }
+    return value.map(display).join(', ');
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
   return String(value).replace(/[{}]/g, '');
 }
 

@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+use crate::studio_catalog::{ValueKind, FONT_STYLES, FONT_WEIGHTS};
+
 pub struct ReflectionEngine;
 
 /// Which Studio tab a schema describes.
@@ -78,24 +80,6 @@ fn enum_options_for(
     Some(options)
 }
 
-/// The catalogue's script type when rbx-dom has no descriptor for the
-/// property. `EnumItem` is a value, not a type, so the editor still needs
-/// `Enum` to offer a dropdown.
-fn fallback_type_name(script_type: &str, engine_type: &str) -> String {
-    match script_type {
-        "EnumItem" => "Enum".to_string(),
-        // rbx-dom's name for this value; the catalogue says `Content`.
-        "Content" => "ContentId".to_string(),
-        "" | "nil" => match engine_type {
-            "Enum" => "Enum".to_string(),
-            "Content" => "ContentId".to_string(),
-            "" | "nil" => "string".to_string(),
-            other => other.to_string(),
-        },
-        other => other.to_string(),
-    }
-}
-
 /// Cap on the conflict rows the audit carries; `defaultConflictsTotal` still
 /// reports how many there really are, so the JSON stays bounded.
 const DEFAULT_CONFLICT_CAP: usize = 500;
@@ -116,27 +100,37 @@ fn editor_for_type(type_name: &str) -> &'static str {
     match type_name {
         "boolean" => "boolean",
         "number" => "number",
-        "Color3" => "color",
+        "string" => "text",
+        "Color3" | "Color3uint8" => "color",
+        "BrickColor" => "brick-color",
         "Enum" => "enum",
-        "ContentId" => "content",
+        "ContentId" | "NetAssetRef" => "content",
         "Vector2" | "Vector2int16" => "vector2",
         "Vector3" | "Vector3int16" => "vector3",
         "UDim" => "udim",
         "UDim2" => "udim2",
         "CFrame" | "OptionalCFrame" => "cframe",
         "Region3" | "Region3int16" => "region3",
-        "NetAssetRef" => "content",
-        "MaterialColors" | "SecurityCapabilities" | "UniqueId" => "opaque",
+        "MaterialColors"
+        | "SecurityCapabilities"
+        | "UniqueId"
+        | "Path2DControlPoint"
+        | "SystemAddress"
+        | "BinaryString"
+        | "SharedString"
+        | "AssetContentMap" => "opaque",
         "NumberRange" => "number-range",
         "NumberSequence" => "number-sequence",
         "ColorSequence" => "color-sequence",
         "Rect" => "rect",
         "Ray" => "ray",
-        "Faces" | "Axes" => "flags",
+        "Faces" => "faces",
+        "Axes" => "axes",
         "Font" => "font",
         "PhysicalProperties" => "physical-properties",
         "Instance" => "instance",
-        "BinaryString" | "SharedString" => "opaque",
+        "DateTime" => "date-time",
+        "TweenInfo" => "tween-info",
         _ => "text",
     }
 }
@@ -713,6 +707,8 @@ impl ReflectionEngine {
                 .rows
                 .iter()
                 .filter(|row| row.visible)
+                .filter(|row| !row.denied)
+                .filter(|row| row.kind().round_trippable())
                 .filter(|row| !FILTERED_PROPERTIES.contains(&row.name.as_str()))
                 .filter(|row| !matches!(row.name.as_str(), "Parent" | "Name" | "ClassName"))
                 .filter(|row| !Self::is_shadowed_property(class_name, &row.name))
@@ -736,9 +732,17 @@ impl ReflectionEngine {
     /// same test Studio's own editor uses — not from the 0.728-era tag table
     /// that also called settable properties like `Position` read-only.
     pub fn is_writable_property(class_name: &str, property_name: &str) -> bool {
+        if crate::studio_catalog::is_denied(class_name, property_name) {
+            return false;
+        }
         let catalog = crate::studio_catalog::StudioCatalog::active();
         if let Some(row) = catalog.row(class_name, property_name) {
-            return row.writable;
+            // `denied` is the panel's own removal list (security capabilities,
+            // script source): Studio cannot edit those rows and neither can a
+            // project. `round_trippable` keeps out families the export path
+            // has no representation for, so a diff never writes a value that
+            // would vanish on the next build.
+            return row.writable && !row.denied && row.kind().round_trippable();
         }
 
         // A class the catalogue does not describe: keep the rbx-dom answer.
@@ -1179,6 +1183,21 @@ impl ReflectionEngine {
     ) -> crate::Result<String> {
         let canonical_key = Self::validate_and_canonicalize_property(class_name, key, force)?;
 
+        // Studio's BrickColor row is an editable view of `Color`: choosing a
+        // palette entry writes RGB to the same property. Mirroring that keeps a
+        // `set --BrickColor` from silently disappearing behind the canonical
+        // shadow rule.
+        if Self::is_basepart_subclass(class_name)
+            && canonical_key.eq_ignore_ascii_case("BrickColor")
+        {
+            if let Some(color) = brick_color_hex(&value) {
+                properties.remove("BrickColor");
+                properties.remove("Color3uint8");
+                properties.insert("Color".to_string(), serde_yaml::Value::String(color));
+                return Ok("Color".to_string());
+            }
+        }
+
         if Self::is_shadowed_property(class_name, &canonical_key) {
             properties.remove(&canonical_key);
             return Ok(canonical_key);
@@ -1257,7 +1276,7 @@ impl ReflectionEngine {
         let catalog = crate::studio_catalog::StudioCatalog::active();
         catalog
             .row(class_name, prop_name)
-            .map(|row| fallback_type_name(&row.script_type, &row.engine_type))
+            .map(|row| row.kind().type_name().to_string())
     }
 
     /// The default value of one property, or `None` when nobody has told us what
@@ -1552,12 +1571,25 @@ impl ReflectionEngine {
         };
         use rbx_reflection::DataType;
 
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        if let Some(row) = catalog.row(class_name, prop_name) {
+            // A family the export path cannot represent must never become the
+            // string fallback below: writing `"2026-11-12T…"` into a DateTime
+            // property would produce a value of the wrong type. Dropping it is
+            // the honest answer, and the schema marks the row read-only.
+            if !row.kind().round_trippable() {
+                return None;
+            }
+        }
+        let mut found_descriptor = false;
+
         if let Ok(db) = get_database() {
             let mut current_class = Some(class_name);
             while let Some(c_name) = current_class {
                 if let Some(class_descriptor) = db.classes.get(c_name) {
                     for (p_name, prop_descriptor) in &class_descriptor.properties {
                         if p_name.eq_ignore_ascii_case(prop_name) {
+                            found_descriptor = true;
                             match &prop_descriptor.data_type {
                                 DataType::Value(ptype) => match format!("{:?}", ptype).as_str() {
                                     "Float32" => {
@@ -1876,6 +1908,12 @@ impl ReflectionEngine {
             }
         }
 
+        if !found_descriptor {
+            if let Some(row) = catalog.row(class_name, prop_name) {
+                return catalogue_variant(row.kind(), val);
+            }
+        }
+
         yaml_value_to_variant_fallback(val)
     }
 
@@ -1968,10 +2006,12 @@ impl ReflectionEngine {
 
             let descriptor =
                 db_opt.and_then(|db| Self::find_property_descriptor(db, class_name, &row.name));
+            let kind = row.kind();
+            let round_trippable = kind.round_trippable();
             let datatype_str = descriptor
                 .map(|descriptor| clean_type_name(&descriptor.data_type))
-                .unwrap_or_else(|| fallback_type_name(&row.script_type, &row.engine_type));
-            let is_locked = !row.writable;
+                .unwrap_or_else(|| kind.type_name().to_string());
+            let is_locked = !row.writable || row.denied || !round_trippable;
             let is_edited = set_props.contains_key(&row.name);
             let default_value = if is_edited {
                 None
@@ -1991,6 +2031,16 @@ impl ReflectionEngine {
                 Value::String(auto_parent.clone().unwrap())
             } else if row.name == "Source" && auto_source.is_some() {
                 Value::String(auto_source.clone().unwrap())
+            } else if row.name == "BrickColor" && Self::is_basepart_subclass(class_name) {
+                // Studio treats BrickColor as an editable view of Color. The
+                // project stores Color, so show the palette entry that matches
+                // it (or the raw hex when the colour is not in the palette).
+                match set_props.get("Color").and_then(|value| value.as_str()) {
+                    Some(hex) => Value::String(
+                        brick_color_name_for_hex(hex).unwrap_or_else(|| hex.to_string()),
+                    ),
+                    None => default_value.clone().unwrap_or(Value::Null),
+                }
             } else {
                 default_value.unwrap_or(Value::Null)
             };
@@ -2006,7 +2056,7 @@ impl ReflectionEngine {
                     .unwrap_or_default(),
             };
 
-            let editor = editor_for_type(&datatype_str);
+            let editor = kind.editor();
             let mut tags_vec: Vec<String> = descriptor
                 .map(|descriptor| {
                     descriptor
@@ -2042,7 +2092,9 @@ impl ReflectionEngine {
                 "editor": editor,
                 "defaultKnown": default_known,
                 "editable": !is_locked && editor != "opaque",
-                "readOnlyReason": if is_locked {
+                "readOnlyReason": if !round_trippable {
+                    Some("Rovue cannot store this type in a project file")
+                } else if is_locked {
                     Some("Studio does not let you edit this property")
                 } else if editor == "opaque" {
                     Some("Opaque Roblox value is preserved but not edited")
@@ -2054,6 +2106,7 @@ impl ReflectionEngine {
                 "owner": row.owner.clone(),
                 "order": order,
                 "readOnly": is_locked,
+                "roundTrippable": round_trippable,
                 "visible": row.visible,
                 "provenance": provenance,
                 "value": prop_value,
@@ -2186,14 +2239,43 @@ impl ReflectionEngine {
             SchemaTab::All => "All",
         };
 
-        json!({
+        let needs = |editor: &str| {
+            properties_map
+                .values()
+                .any(|info| info.get("editor").and_then(Value::as_str) == Some(editor))
+        };
+
+        let mut output = json!({
             "ClassName": class_name,
             "Tab": tab,
             "StudioVersion": catalog.studio_version.clone(),
             "Provenance": provenance,
             "Sections": sections,
             "Properties": properties_map
-        })
+        });
+
+        // Static option sets are emitted once per schema, not repeated on every
+        // row: a `Part` has one BrickColor row but a class can have dozens.
+        if needs("brick-color") {
+            output["BrickColors"] = json!(crate::studio_catalog::brick_color_options()
+                .into_iter()
+                .map(|(name, color, value)| json!({
+                    "name": name,
+                    "color": color,
+                    "value": value,
+                }))
+                .collect::<Vec<Value>>());
+        }
+        if needs("font") {
+            output["FontWeights"] = json!(FONT_WEIGHTS);
+            output["FontStyles"] = json!(FONT_STYLES);
+        }
+        if needs("tween-info") {
+            output["EasingStyles"] = json!(crate::studio_catalog::EASING_STYLES);
+            output["EasingDirections"] = json!(crate::studio_catalog::EASING_DIRECTIONS);
+        }
+
+        output
     }
 
     /// The most-derived declaration of `property_name` for a class.
@@ -2252,6 +2334,192 @@ pub fn yaml_value_to_variant_fallback(
             } else {
                 None
             }
+        }
+        _ => None,
+    }
+}
+
+/// Convert a value for a catalogue-only property (one the bundled rbx-dom
+/// database predates) using the same family model the schema publishes.
+fn catalogue_variant(
+    kind: ValueKind,
+    val: &serde_yaml::Value,
+) -> Option<rbx_dom_weak::types::Variant> {
+    use rbx_dom_weak::types::{
+        CFrame, Color3, Color3uint8, Content, CustomPhysicalProperties, Matrix3, NumberRange,
+        PhysicalProperties, Ray, Region3, Region3int16, UDim, UDim2, Variant, Vector2,
+        Vector2int16, Vector3, Vector3int16,
+    };
+
+    let string_value = |val: &serde_yaml::Value| match val {
+        serde_yaml::Value::String(value) => Some(value.clone()),
+        _ => serde_json::to_string(val).ok(),
+    };
+
+    match kind {
+        ValueKind::Boolean => Some(Variant::Bool(match val {
+            serde_yaml::Value::Bool(value) => *value,
+            serde_yaml::Value::String(value) => value.eq_ignore_ascii_case("true") || value == "1",
+            _ => return None,
+        })),
+        ValueKind::Number => match val {
+            serde_yaml::Value::Number(number) => number
+                .as_i64()
+                .map(Variant::Int64)
+                .or_else(|| number.as_f64().map(Variant::Float64)),
+            serde_yaml::Value::String(value) => value
+                .parse::<i64>()
+                .map(Variant::Int64)
+                .or_else(|_| value.parse::<f64>().map(Variant::Float64))
+                .ok(),
+            _ => None,
+        },
+        ValueKind::String | ValueKind::ProtectedString => Some(Variant::String(string_value(val)?)),
+        ValueKind::Content => Some(Variant::Content(Content::from(string_value(val)?))),
+        ValueKind::Color3 => {
+            let value = val.as_str()?;
+            let (red, green, blue) = parse_color3_components(value).ok()?;
+            Some(Variant::Color3(Color3::new(red, green, blue)))
+        }
+        ValueKind::Color3uint8 => {
+            let value = val.as_str()?;
+            let (red, green, blue) = parse_color3_bytes(value).ok()?;
+            Some(Variant::Color3uint8(Color3uint8::new(red, green, blue)))
+        }
+        ValueKind::BrickColor => parse_brick_color_variant(val).map(Variant::BrickColor),
+        ValueKind::Vector2 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 2).then(|| Variant::Vector2(Vector2::new(nums[0], nums[1])))
+        }
+        ValueKind::Vector2int16 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 2)
+                .then(|| Variant::Vector2int16(Vector2int16::new(nums[0] as i16, nums[1] as i16)))
+        }
+        ValueKind::Vector3 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 3).then(|| Variant::Vector3(Vector3::new(nums[0], nums[1], nums[2])))
+        }
+        ValueKind::Vector3int16 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 3).then(|| {
+                Variant::Vector3int16(Vector3int16::new(
+                    nums[0] as i16,
+                    nums[1] as i16,
+                    nums[2] as i16,
+                ))
+            })
+        }
+        ValueKind::UDim => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 2).then(|| Variant::UDim(UDim::new(nums[0], nums[1] as i32)))
+        }
+        ValueKind::UDim2 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 4).then(|| {
+                Variant::UDim2(UDim2::new(
+                    UDim::new(nums[0], nums[1] as i32),
+                    UDim::new(nums[2], nums[3] as i32),
+                ))
+            })
+        }
+        ValueKind::CFrame | ValueKind::OptionalCFrame => {
+            let is_optional = kind == ValueKind::OptionalCFrame;
+            if is_optional && matches!(val, serde_yaml::Value::Null) {
+                return Some(Variant::OptionalCFrame(None));
+            }
+            let nums = parse_number_seq(val)?;
+            let cframe = match nums.len() {
+                3 => CFrame::new(
+                    Vector3::new(nums[0], nums[1], nums[2]),
+                    Matrix3::new(
+                        Vector3::new(1.0, 0.0, 0.0),
+                        Vector3::new(0.0, 1.0, 0.0),
+                        Vector3::new(0.0, 0.0, 1.0),
+                    ),
+                ),
+                12 => CFrame::new(
+                    Vector3::new(nums[0], nums[1], nums[2]),
+                    Matrix3::new(
+                        Vector3::new(nums[3], nums[4], nums[5]),
+                        Vector3::new(nums[6], nums[7], nums[8]),
+                        Vector3::new(nums[9], nums[10], nums[11]),
+                    ),
+                ),
+                _ => return None,
+            };
+            Some(if is_optional {
+                Variant::OptionalCFrame(Some(cframe))
+            } else {
+                Variant::CFrame(cframe)
+            })
+        }
+        ValueKind::Rect => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 4).then(|| {
+                Variant::Rect(rbx_dom_weak::types::Rect::new(
+                    Vector2::new(nums[0], nums[1]),
+                    Vector2::new(nums[2], nums[3]),
+                ))
+            })
+        }
+        ValueKind::Ray => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 6).then(|| {
+                Variant::Ray(Ray::new(
+                    Vector3::new(nums[0], nums[1], nums[2]),
+                    Vector3::new(nums[3], nums[4], nums[5]),
+                ))
+            })
+        }
+        ValueKind::Region3 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 6).then(|| {
+                Variant::Region3(Region3::new(
+                    Vector3::new(nums[0], nums[1], nums[2]),
+                    Vector3::new(nums[3], nums[4], nums[5]),
+                ))
+            })
+        }
+        ValueKind::Region3int16 => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 6).then(|| {
+                Variant::Region3int16(Region3int16::new(
+                    Vector3int16::new(nums[0] as i16, nums[1] as i16, nums[2] as i16),
+                    Vector3int16::new(nums[3] as i16, nums[4] as i16, nums[5] as i16),
+                ))
+            })
+        }
+        ValueKind::NumberRange => {
+            let nums = parse_number_seq(val)?;
+            (nums.len() == 2).then(|| Variant::NumberRange(NumberRange::new(nums[0], nums[1])))
+        }
+        ValueKind::NumberSequence => {
+            parse_number_sequence_variant(val).map(Variant::NumberSequence)
+        }
+        ValueKind::ColorSequence => parse_color_sequence_variant(val).map(Variant::ColorSequence),
+        ValueKind::Faces => parse_faces_variant(val).map(Variant::Faces),
+        ValueKind::Axes => parse_axes_variant(val).map(Variant::Axes),
+        ValueKind::Font => parse_font_variant(val).map(Variant::Font),
+        ValueKind::PhysicalProperties => {
+            if let serde_yaml::Value::String(value) = val {
+                if value.eq_ignore_ascii_case("default") {
+                    return Some(Variant::PhysicalProperties(PhysicalProperties::Default));
+                }
+            }
+            let nums = parse_number_seq(val)?;
+            (nums.len() >= 5).then(|| {
+                Variant::PhysicalProperties(
+                    CustomPhysicalProperties {
+                        density: nums[0],
+                        friction: nums[1],
+                        elasticity: nums[2],
+                        friction_weight: nums[3],
+                        elasticity_weight: nums[4],
+                    }
+                    .into(),
+                )
+            })
         }
         _ => None,
     }
@@ -2334,6 +2602,23 @@ fn parse_brick_color_variant(val: &serde_yaml::Value) -> Option<rbx_dom_weak::ty
             .or_else(|| BrickColor::from_name(name.trim())),
         _ => None,
     }
+}
+
+/// The `#RRGGBB` spelling of a BrickColor value, for classes whose canonical
+/// colour is `Color`.
+fn brick_color_hex(val: &serde_yaml::Value) -> Option<String> {
+    let color = parse_brick_color_variant(val)?.to_color3uint8();
+    Some(format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b))
+}
+
+/// The palette name whose RGB exactly matches `hex`, if any. This is how the
+/// panel keeps Studio's BrickColor row in sync with the canonical `Color`.
+fn brick_color_name_for_hex(hex: &str) -> Option<String> {
+    let wanted = hex.trim().trim_start_matches('#');
+    crate::studio_catalog::brick_color_options()
+        .into_iter()
+        .find(|(_, color, _)| color.trim_start_matches('#').eq_ignore_ascii_case(wanted))
+        .map(|(name, _, _)| name)
 }
 
 fn parse_flags_value(val: &serde_yaml::Value) -> Vec<String> {
@@ -2679,6 +2964,132 @@ mod tests {
         let part = ReflectionEngine::get_full_schema("Part", &BTreeMap::new(), false);
         assert_eq!(part["Properties"]["Mass"]["readOnly"], true);
         assert_eq!(part["Properties"]["Position"]["readOnly"], false);
+    }
+
+    #[test]
+    fn every_catalogue_type_maps_to_a_real_editor() {
+        // Spot-check one row per family that used to fall back to a plain text
+        // box. If a new Studio type appears, the catalogue test above fails
+        // first; this one proves the schema actually forwards the editor.
+        let cases = [
+            ("Beam", "Transparency", "number-sequence"),
+            ("Beam", "Color", "color-sequence"),
+            ("ImageLabel", "SliceCenter", "rect"),
+            ("RayValue", "Value", "ray"),
+            ("Part", "BrickColor", "brick-color"),
+            ("BubbleChatConfiguration", "FontFace", "font"),
+            ("ArcHandles", "Axes", "axes"),
+            ("Handles", "Faces", "faces"),
+            (
+                "BasePart",
+                "CustomPhysicalProperties",
+                "physical-properties",
+            ),
+            ("AudioEmitter", "DistanceAttenuationBounds", "number-range"),
+            ("UICorner", "CornerRadius", "udim"),
+            ("TextChatMessage", "Timestamp", "date-time"),
+            ("Tween", "TweenInfo", "tween-info"),
+        ];
+
+        for (class_name, property_name, editor) in cases {
+            let schema = ReflectionEngine::get_full_schema(class_name, &BTreeMap::new(), false);
+            let descriptor = &schema["Properties"][property_name];
+            assert_eq!(
+                descriptor["editor"], editor,
+                "{class_name}.{property_name} should use the {editor} editor: {descriptor}"
+            );
+        }
+    }
+
+    #[test]
+    fn families_without_a_disk_representation_are_read_only() {
+        for (class_name, property_name, kind_name) in [
+            ("TextChatMessage", "Timestamp", "DateTime"),
+            ("Tween", "TweenInfo", "TweenInfo"),
+            ("Path2D", "SelectedControlPointData", "Path2DControlPoint"),
+            ("PackageLink", "SerializedDefaultAttributes", "BinaryString"),
+        ] {
+            let schema = ReflectionEngine::get_full_schema(class_name, &BTreeMap::new(), false);
+            let descriptor = &schema["Properties"][property_name];
+            assert_eq!(descriptor["type"], kind_name);
+            assert_eq!(
+                descriptor["readOnly"], true,
+                "{class_name}.{property_name} must not look editable"
+            );
+            assert_eq!(descriptor["roundTrippable"], false);
+            assert!(
+                descriptor["readOnlyReason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("cannot store")),
+                "the reason should say why: {descriptor}"
+            );
+            assert!(
+                !ReflectionEngine::serializable_properties_map()
+                    .get(class_name)
+                    .is_some_and(|properties| properties.iter().any(|name| name == property_name)),
+                "{class_name}.{property_name} must not be captured"
+            );
+        }
+    }
+
+    #[test]
+    fn brick_color_palette_is_emitted_once_per_schema() {
+        let schema = ReflectionEngine::get_full_schema("Part", &BTreeMap::new(), false);
+        let colors = schema["BrickColors"]
+            .as_array()
+            .expect("Part has a BrickColor row");
+        assert!(colors.len() > 100);
+        assert!(colors
+            .iter()
+            .any(|entry| entry["name"] == "Medium stone grey"));
+        assert!(colors.iter().all(|entry| entry["color"]
+            .as_str()
+            .is_some_and(|color| color.starts_with('#'))));
+
+        // A class without a BrickColor row does not pay for the palette.
+        let folder = ReflectionEngine::get_full_schema("Folder", &BTreeMap::new(), false);
+        assert!(folder.get("BrickColors").is_none());
+    }
+
+    #[test]
+    fn blacklisted_rows_are_not_writable() {
+        assert!(!ReflectionEngine::is_writable_property(
+            "Instance",
+            "SecurityCapabilities"
+        ));
+        assert!(!ReflectionEngine::is_writable_property("Script", "Source"));
+        assert!(!ReflectionEngine::is_writable_property("Part", "Mass"));
+        assert!(ReflectionEngine::is_writable_property("Part", "Color"));
+    }
+
+    #[test]
+    fn brick_color_row_follows_the_canonical_color() {
+        let mut properties = BTreeMap::new();
+        properties.insert(
+            "Color".to_string(),
+            serde_yaml::Value::String("#FF0000".to_string()),
+        );
+        let schema = ReflectionEngine::get_full_schema("Part", &properties, false);
+        assert_eq!(schema["Properties"]["BrickColor"]["value"], "Really red");
+    }
+
+    #[test]
+    fn brick_color_writes_the_canonical_color_on_a_basepart() {
+        let mut properties = BTreeMap::new();
+        let key = ReflectionEngine::upsert_property(
+            "Part",
+            &mut properties,
+            "BrickColor",
+            serde_yaml::Value::String("Really red".to_string()),
+            false,
+        )
+        .expect("BrickColor is a valid Part property");
+        assert_eq!(key, "Color");
+        assert_eq!(
+            properties.get("Color").and_then(|v| v.as_str()),
+            Some("#FF0000")
+        );
+        assert!(!properties.contains_key("BrickColor"));
     }
 
     #[test]

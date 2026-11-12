@@ -443,3 +443,111 @@ body {
   flex: 1;
   min-width: 0;
 }
+
+/* Composite value editors -------------------------------------------------
+   Studio draws a datatype as the control that fits it, not as one text box.
+   These grids keep the same two-column row rhythm while giving a Vector3,
+   a keypoint sequence, or a font three or more labelled fields. */
+.compound-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.field > span {
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.field > input,
+.field > select {
+  width: 100%;
+  min-width: 0;
+}
+
+.flags-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(62px, 1fr));
+  gap: 2px 6px;
+}
+
+.flag {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.flag input {
+  margin: 0;
+}
+
+.keypoints {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.keypoint-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(58px, 1fr)) auto;
+  gap: 4px;
+  align-items: end;
+}
+
+.brick-control {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.brick-control > select {
+  flex: 1;
+  min-width: 0;
+}
+
+.brick-swatch {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--vscode-input-border);
+}
+
+.color-field {
+  height: 24px;
+  padding: 1px;
+}
+
+.mono {
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.readonly-value {
+  opacity: 0.75;
+}
+
+.invalid {
+  border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)) !important;
+}

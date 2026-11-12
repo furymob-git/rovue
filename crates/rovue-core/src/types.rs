@@ -20,8 +20,22 @@ impl RobloxTypeParser {
             "UDim" => Self::parse_udim(trimmed),
             "UDim2" => Self::parse_udim2(trimmed),
             "CFrame" => Self::parse_cframe(trimmed),
+            "OptionalCFrame" => {
+                if trimmed.is_empty()
+                    || trimmed.eq_ignore_ascii_case("none")
+                    || trimmed.eq_ignore_ascii_case("null")
+                {
+                    Ok(YamlValue::Null)
+                } else {
+                    Self::parse_cframe(trimmed)
+                }
+            }
             "Rect" => Self::parse_rect(trimmed),
             "Ray" => Self::parse_ray(trimmed),
+            "Region3" | "Region3int16" | "Region3Int16" => Self::parse_region3(trimmed),
+            "DateTime" => Self::parse_date_time(trimmed),
+            "TweenInfo" => Self::parse_tween_info(trimmed),
+            "Path2DControlPoint" => Self::parse_path2d_control_point(trimmed),
             "Faces" => Self::parse_faces(trimmed),
             "Axes" => Self::parse_axes(trimmed),
             "BrickColor" => Self::parse_brick_color(trimmed),
@@ -553,7 +567,135 @@ impl RobloxTypeParser {
         )))
     }
 
+    fn parse_region3(input: &str) -> Result<YamlValue> {
+        let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.len() == 6 {
+            let parsed_nums: std::result::Result<Vec<f64>, _> =
+                parts.iter().map(|s| s.parse::<f64>()).collect();
+            if let Ok(nums) = parsed_nums {
+                let seq = nums
+                    .into_iter()
+                    .map(|n| {
+                        if n.fract() == 0.0 {
+                            YamlValue::Number((n as i64).into())
+                        } else {
+                            serde_yaml::from_str(&n.to_string())
+                                .unwrap_or_else(|_| YamlValue::Number(n.into()))
+                        }
+                    })
+                    .collect();
+                return Ok(YamlValue::Sequence(seq));
+            }
+        }
+        Err(RovueError::Generic(format!(
+            "Invalid Region3 value '{}'. Expected format: MinX, MinY, MinZ, MaxX, MaxY, MaxZ",
+            input
+        )))
+    }
+
+    /// `DateTime` is stored as the ISO-8601 string `ToIsoDate` publishes.
+    ///
+    /// The plugin validates it with `DateTime.fromIsoDate` when applying; here
+    /// a shape check catches the common mistake of passing a free-form label.
+    fn parse_date_time(input: &str) -> Result<YamlValue> {
+        let trimmed = input.trim();
+        let bytes = trimmed.as_bytes();
+        let looks_iso = trimmed.len() >= 10
+            && bytes.get(4) == Some(&b'-')
+            && bytes.get(7) == Some(&b'-')
+            && trimmed
+                .get(10..)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('T'));
+        let looks_unix = trimmed.parse::<i64>().is_ok();
+        if looks_iso || looks_unix {
+            return Ok(YamlValue::String(trimmed.to_string()));
+        }
+        Err(RovueError::Generic(format!(
+            "Invalid DateTime value '{}'. Expected an ISO-8601 timestamp or Unix seconds",
+            input
+        )))
+    }
+
+    /// `time, delayTime, easingStyle, easingDirection, repeatCount, reverses`.
+    fn parse_tween_info(input: &str) -> Result<YamlValue> {
+        let parts: Vec<&str> = input.split(',').map(str::trim).collect();
+        if parts.len() != 6 {
+            return Err(RovueError::Generic(format!(
+                "Invalid TweenInfo value '{}'. Expected time, delayTime, easingStyle, easingDirection, repeatCount, reverses",
+                input
+            )));
+        }
+        let time = parts[0]
+            .parse::<f64>()
+            .map_err(|_| RovueError::Generic(format!("Invalid TweenInfo time '{}'", parts[0])))?;
+        let delay = parts[1]
+            .parse::<f64>()
+            .map_err(|_| RovueError::Generic(format!("Invalid TweenInfo delay '{}'", parts[1])))?;
+        let style =
+            resolve_name(crate::studio_catalog::EASING_STYLES, parts[2]).ok_or_else(|| {
+                RovueError::Generic(format!(
+                    "Invalid TweenInfo easing style '{}' (expected one of {})",
+                    parts[2],
+                    crate::studio_catalog::EASING_STYLES.join(", ")
+                ))
+            })?;
+        let direction = resolve_name(crate::studio_catalog::EASING_DIRECTIONS, parts[3])
+            .ok_or_else(|| {
+                RovueError::Generic(format!(
+                    "Invalid TweenInfo easing direction '{}' (expected one of {})",
+                    parts[3],
+                    crate::studio_catalog::EASING_DIRECTIONS.join(", ")
+                ))
+            })?;
+        let repeat = parts[4].parse::<i64>().map_err(|_| {
+            RovueError::Generic(format!("Invalid TweenInfo repeat count '{}'", parts[4]))
+        })?;
+        let reverses = match parts[5].to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => true,
+            "false" | "0" | "no" => false,
+            _ => {
+                return Err(RovueError::Generic(format!(
+                    "Invalid TweenInfo reverses value '{}'",
+                    parts[5]
+                )))
+            }
+        };
+        Ok(YamlValue::String(format!(
+            "{time}, {delay}, {style}, {direction}, {repeat}, {reverses}"
+        )))
+    }
+
+    /// Path control points are three `Vector2`s: position, left tangent, right
+    /// tangent. They are display-only until rbx-dom grows the type.
+    fn parse_path2d_control_point(input: &str) -> Result<YamlValue> {
+        let cleaned = input.replace(&['[', ']', '(', ')', '{', '}'][..], "");
+        let parts: Vec<&str> = cleaned
+            .split(&[',', ' '][..])
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.len() == 6 && parts.iter().all(|part| part.parse::<f64>().is_ok()) {
+            return Ok(YamlValue::String(
+                parts
+                    .iter()
+                    .map(|part| part.trim())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ));
+        }
+        Err(RovueError::Generic(format!(
+            "Invalid Path2DControlPoint value '{}'. Expected six numbers",
+            input
+        )))
+    }
+
     fn parse_faces(input: &str) -> Result<YamlValue> {
+        if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("none") {
+            return Ok(YamlValue::Sequence(Vec::new()));
+        }
         let parts: Vec<YamlValue> = input
             .split(&[',', ' '][..])
             .map(|s| s.trim())
@@ -571,6 +713,9 @@ impl RobloxTypeParser {
     }
 
     fn parse_axes(input: &str) -> Result<YamlValue> {
+        if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("none") {
+            return Ok(YamlValue::Sequence(Vec::new()));
+        }
         let parts: Vec<YamlValue> = input
             .split(&[',', ' '][..])
             .map(|s| s.trim())
@@ -629,6 +774,25 @@ impl RobloxTypeParser {
             input
         )))
     }
+}
+
+/// Match an enum-like name case- and punctuation-insensitively (`semi bold`,
+/// `SemiBold`, and `semi_bold` all name the same value).
+fn resolve_name<'a>(options: &'a [&'a str], input: &str) -> Option<&'a str> {
+    let normalize = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|character| {
+                !character.is_whitespace() && *character != '_' && *character != '-'
+            })
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = normalize(input);
+    options
+        .iter()
+        .copied()
+        .find(|option| normalize(option) == wanted)
 }
 
 #[cfg(test)]
@@ -762,6 +926,69 @@ mod tests {
                 YamlValue::Number(0.into()),
                 YamlValue::Number(1.into()),
             ])
+        );
+    }
+
+    #[test]
+    fn region3_and_region3int16_parse_six_components() {
+        for type_name in ["Region3", "Region3int16"] {
+            assert_eq!(
+                RobloxTypeParser::parse_value(type_name, "0, 1, 2, 3, 4, 5").unwrap(),
+                YamlValue::Sequence(vec![
+                    YamlValue::Number(0.into()),
+                    YamlValue::Number(1.into()),
+                    YamlValue::Number(2.into()),
+                    YamlValue::Number(3.into()),
+                    YamlValue::Number(4.into()),
+                    YamlValue::Number(5.into()),
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn optional_cframe_accepts_none() {
+        assert_eq!(
+            RobloxTypeParser::parse_value("OptionalCFrame", "none").unwrap(),
+            YamlValue::Null
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value("OptionalCFrame", "0, 1, 2").unwrap(),
+            RobloxTypeParser::parse_value("CFrame", "0, 1, 2").unwrap()
+        );
+    }
+
+    #[test]
+    fn date_time_requires_an_iso_shape_or_unix_seconds() {
+        assert_eq!(
+            RobloxTypeParser::parse_value("DateTime", "2026-11-12T08:30:00Z").unwrap(),
+            YamlValue::String("2026-11-12T08:30:00Z".to_string())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value("DateTime", "1762936200").unwrap(),
+            YamlValue::String("1762936200".to_string())
+        );
+        assert!(RobloxTypeParser::parse_value("DateTime", "yesterday").is_err());
+    }
+
+    #[test]
+    fn tween_info_normalizes_easing_names() {
+        assert_eq!(
+            RobloxTypeParser::parse_value("TweenInfo", "1, 0.5, quad, in out, 3, true").unwrap(),
+            YamlValue::String("1, 0.5, Quad, InOut, 3, true".to_string())
+        );
+        assert!(RobloxTypeParser::parse_value("TweenInfo", "1, 0, Nope, Out, 0, false").is_err());
+    }
+
+    #[test]
+    fn empty_faces_and_axes_are_representable() {
+        assert_eq!(
+            RobloxTypeParser::parse_value("Faces", "none").unwrap(),
+            YamlValue::Sequence(Vec::new())
+        );
+        assert_eq!(
+            RobloxTypeParser::parse_value("Axes", "").unwrap(),
+            YamlValue::Sequence(Vec::new())
         );
     }
 }

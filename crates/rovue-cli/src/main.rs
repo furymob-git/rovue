@@ -228,6 +228,12 @@ pub enum Commands {
 
         #[arg(
             long,
+            help = "List every property type in the Studio catalogue and the editor used for it"
+        )]
+        types: bool,
+
+        #[arg(
+            long,
             help = "Audit default-value normalization and editor coverage for every reflected property"
         )]
         value_compatibility: bool,
@@ -716,11 +722,12 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             version,
             classes,
             explorer_orders,
+            types,
             value_compatibility,
         } => {
-            if !version && !classes && !explorer_orders && !value_compatibility {
+            if !version && !classes && !explorer_orders && !types && !value_compatibility {
                 return Err(anyhow::anyhow!(
-                    "info requires at least one flag: --version, --classes, --explorer-orders, or --value-compatibility"
+                    "info requires at least one flag: --version, --classes, --explorer-orders, --types, or --value-compatibility"
                 ));
             }
 
@@ -735,6 +742,12 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 response.insert(
                     "valueCompatibility".to_string(),
                     rovue_core::reflection::ReflectionEngine::audit_value_compatibility()?,
+                );
+            }
+            if types {
+                response.insert(
+                    "types".to_string(),
+                    rovue_core::studio_catalog::StudioCatalog::active().type_inventory(),
                 );
             }
             if classes {
@@ -757,15 +770,23 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             if json {
                 println!("{}", serde_json::Value::Object(response));
             } else {
-                let only_version = version && !classes && !explorer_orders && !value_compatibility;
-                let only_classes = classes && !explorer_orders && !value_compatibility;
-                let only_explorer_orders = explorer_orders && !classes && !value_compatibility;
+                let only_version =
+                    version && !classes && !explorer_orders && !types && !value_compatibility;
+                let only_classes = classes && !explorer_orders && !types && !value_compatibility;
+                let only_explorer_orders =
+                    explorer_orders && !classes && !types && !value_compatibility;
+                let only_types = types && !classes && !explorer_orders && !value_compatibility;
 
                 if only_version {
                     println!("rovue {}", env!("CARGO_PKG_VERSION"));
                 }
                 if version && !only_version {
                     println!("Version: {}", env!("CARGO_PKG_VERSION"));
+                }
+                if types && !only_types {
+                    if let Some(items) = response["types"].as_array() {
+                        println!("Property types: {}", items.len());
+                    }
                 }
                 if classes && !only_classes {
                     if let Some(items) = response["classes"].as_array() {
@@ -811,6 +832,31 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                         for (class_name, order) in orders {
                             println!("{class_name} {order}");
                         }
+                    }
+                } else if only_types {
+                    for entry in response["types"].as_array().into_iter().flatten() {
+                        println!(
+                            "{}/{} -> {} [{}]{} ({}/{} visible, {})",
+                            entry["scriptType"].as_str().unwrap_or("nil"),
+                            entry["engineType"].as_str().unwrap_or("nil"),
+                            entry["type"].as_str().unwrap_or("?"),
+                            entry["editor"].as_str().unwrap_or("?"),
+                            if entry["roundTrippable"].as_bool() == Some(false) {
+                                " read-only"
+                            } else {
+                                ""
+                            },
+                            entry["visible"].as_u64().unwrap_or(0),
+                            entry["rows"].as_u64().unwrap_or(0),
+                            entry["examples"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|example| example.as_str())
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
                     }
                 }
             }

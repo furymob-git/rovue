@@ -939,6 +939,10 @@ function SyncClient.queuePropertyChange(inst: Instance, propName: string)
 
 	local canonicalName, val = Serializer.PropertyRegistry.readCanonical(inst, propName)
 	if not canonicalName or val == nil then return end
+	-- A family Rovue cannot write back (a unique id, a security bitset, a
+	-- binary handle, path editing state) is session data, not project data.
+	-- Sending it would put a string of the wrong type into meta.yaml.
+	if not Serializer.isRoundTrippable(val) then return end
 
 	local key = inst:GetDebugId()
 	local item = SyncClient.Buffer[key] or {
