@@ -163,23 +163,12 @@ pub fn execute(
         // A value Rovue cannot write back is not a project value. Refusing it
         // here is clearer than accepting it into `meta.yaml` and silently
         // dropping it during the next build.
-        if rovue_core::studio_catalog::is_denied(&meta.class_name, &canonical_key) {
+        if let Some(reason) = ReflectionEngine::storage_refusal(&meta.class_name, &canonical_key) {
             anyhow::bail!(
-                "{} is removed from Studio's Properties panel and cannot be set",
-                format!("{}.{}", meta.class_name, canonical_key).yellow()
+                "{} {}",
+                format!("{}.{}", meta.class_name, canonical_key).yellow(),
+                reason
             );
-        }
-        if let Some(row) = rovue_core::studio_catalog::StudioCatalog::active()
-            .row(&meta.class_name, &canonical_key)
-        {
-            let kind = row.kind();
-            if !kind.round_trippable() {
-                anyhow::bail!(
-                    "{} is a {} property, which Rovue cannot store in a project file",
-                    format!("{}.{}", meta.class_name, canonical_key).yellow(),
-                    kind.type_name()
-                );
-            }
         }
 
         let val = if raw {

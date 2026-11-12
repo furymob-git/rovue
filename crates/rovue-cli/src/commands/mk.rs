@@ -72,6 +72,39 @@ pub fn execute(
     }
 
     let final_name = instance_name.unwrap_or_else(|| class_name.clone());
+
+    // Resolve every property before touching the disk: a rejected value must
+    // not leave an empty instance directory behind.
+    let mut properties: std::collections::BTreeMap<String, serde_yaml::Value> =
+        std::collections::BTreeMap::new();
+    for (k, v) in extra_properties {
+        let canonical_key =
+            ReflectionEngine::validate_and_canonicalize_property(&class_name, &k, false)?;
+        // The same contract as `rovue set`: a family the build cannot export
+        // never enters meta.yaml, so an instance cannot be created holding a
+        // value that disappears on the next build.
+        if let Some(reason) = ReflectionEngine::storage_refusal(&class_name, &canonical_key) {
+            anyhow::bail!("{}.{} {}", class_name, canonical_key, reason);
+        }
+        let yaml_val = if let Some(expected_type) =
+            ReflectionEngine::get_property_type(&class_name, &canonical_key)
+        {
+            RobloxTypeParser::parse_value(&expected_type, &v)?
+        } else {
+            serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v))
+        };
+        // Sharing `upsert_property` with `rovue set` keeps the canonical rules
+        // identical: `--BrickColor` writes `Color` on a BasePart, and a
+        // shadowed alias never lands in the file.
+        ReflectionEngine::upsert_property(
+            &class_name,
+            &mut properties,
+            &canonical_key,
+            yaml_val,
+            false,
+        )?;
+    }
+
     // Two Roblox siblings may share a name, but one directory cannot. The
     // directory gets a unique alias; meta.yaml keeps the actual name.
     let mut used = directory_entries(&parent_path);
@@ -83,19 +116,7 @@ pub fn execute(
     let meta_path = target_dir.join("meta.yaml");
     let mut meta = MetaFile::new(&class_name);
     meta.name = name_override(&final_name, &directory_name);
-
-    for (k, v) in extra_properties {
-        let canonical_key =
-            ReflectionEngine::validate_and_canonicalize_property(&class_name, &k, false)?;
-        let yaml_val = if let Some(expected_type) =
-            ReflectionEngine::get_property_type(&class_name, &canonical_key)
-        {
-            RobloxTypeParser::parse_value(&expected_type, &v)?
-        } else {
-            serde_yaml::from_str(&v).unwrap_or(serde_yaml::Value::String(v))
-        };
-        meta.properties.insert(canonical_key, yaml_val);
-    }
+    meta.properties = properties;
 
     meta.save_atomic(&meta_path)?;
 

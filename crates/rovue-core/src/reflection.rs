@@ -725,6 +725,29 @@ impl ReflectionEngine {
 
     /// Whether the engine accepts a value for this property at all.
     ///
+    /// Why a property cannot live in a project file, or `None` when it can.
+    ///
+    /// Two reasons exist, and they are not the same message: Studio removed the
+    /// row entirely (security capabilities, script source), or the row is real
+    /// but its value family has no rbx-dom representation, so a stored value
+    /// would vanish on the next build. Callers that accept a value from a user
+    /// use this to explain the refusal instead of accepting it silently.
+    pub fn storage_refusal(class_name: &str, property_name: &str) -> Option<String> {
+        if crate::studio_catalog::is_denied(class_name, property_name) {
+            return Some("is removed from Studio's Properties panel and cannot be set".to_string());
+        }
+        let catalog = crate::studio_catalog::StudioCatalog::active();
+        catalog.row(class_name, property_name).and_then(|row| {
+            let kind = row.kind();
+            (!kind.round_trippable()).then(|| {
+                format!(
+                    "is a {} property, which Rovue cannot store in a project file",
+                    kind.type_name()
+                )
+            })
+        })
+    }
+
     /// A snapshot serializes what an instance holds, so a value the engine
     /// refuses to store must never reach a `meta.yaml`: `Mass` is computed from
     /// the assembly and `part.Mass = 5` raises "Property is read only". The
@@ -3049,6 +3072,23 @@ mod tests {
         // A class without a BrickColor row does not pay for the palette.
         let folder = ReflectionEngine::get_full_schema("Folder", &BTreeMap::new(), false);
         assert!(folder.get("BrickColors").is_none());
+    }
+
+    #[test]
+    fn storage_refusal_explains_both_kinds_of_exclusion() {
+        assert_eq!(ReflectionEngine::storage_refusal("Part", "Color"), None);
+
+        let denied = ReflectionEngine::storage_refusal("Script", "Source")
+            .expect("Studio removes the Source row");
+        assert!(denied.contains("removed"), "{denied}");
+
+        let unrepresentable = ReflectionEngine::storage_refusal("Tween", "TweenInfo")
+            .expect("TweenInfo has no rbx-dom representation");
+        assert!(unrepresentable.contains("TweenInfo"), "{unrepresentable}");
+        assert!(
+            unrepresentable.contains("cannot store"),
+            "{unrepresentable}"
+        );
     }
 
     #[test]
