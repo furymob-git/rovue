@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 - 2026-11-12
 
 ### Added
 
 - The Properties panel now shows exactly the rows Studio's General tab shows, in
-  Studio's order, plus the All tab's flat alphabetical list.
+  Studio's order.
 - Every reflected Roblox property type has a dedicated editor, including
   `Rect`, `Ray`, `Region3`, `NumberRange`, `PhysicalProperties`, `Faces`,
   `Axes`, `Font`, `BrickColor`, number/color sequences, `TweenInfo` and
@@ -21,6 +21,9 @@
 
 ### Changed
 
+- Duplicate storage folders now use `Tower-1` / `Tower-2` instead of
+  `Tower (1)` / `Tower (2)`. Projects written by an older version migrate on the
+  next edit, rename, copy, delete or import.
 - The two reveal actions are grouped under a single **Reveal** submenu, and the
   export submenu is now simply **Export**.
 - The catalogue provenance line ("Studio … · bundled") no longer occupies the
