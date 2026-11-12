@@ -91,10 +91,16 @@ release.
 `rovue info --json --version` reports the CLI version in a machine-readable
 form, which is what the extension uses to compare the two.
 
-Only the newest connected Studio plugin is allowed to sync. When two copies
-(a Creator Store plugin and a local build, for example) connect to the same
-server, the older one receives `STUDIO_SUPERSEDED` and stops; at equal versions
-the first connection keeps the session.
+Only one Studio plugin runs at all. Each copy claims a lock in Studio’s shared
+table before requiring a module or creating a toolbar, so the first copy to load
+wins and every other copy returns immediately — no duplicate button, no second
+panel, regardless of load order or version. The claim is released when that
+plugin unloads.
+
+On the server, version arbitration remains the fallback for copies older than
+0.1.7 that do not have the load guard: the newest connected plugin wins, the
+older one receives `STUDIO_SUPERSEDED`, and at equal versions the first
+connection keeps the session.
 
 ### 2. Import the Studio plugin
 
@@ -413,7 +419,7 @@ A tag such as `v0.1.0-alpha.1` is published as a pre-release. The plugin asset a
 - `rovue-manifest.json` — the newest tag, its version and every asset checksum,
   read by the extension from `/releases/latest/download/rovue-manifest.json`.
 
-For example, `v0.1.6` publishes `rovue-v0.1.6-cli-windows-x64.zip` and `rovue-v0.1.6-cli-windows-x64.exe`. The VS Code extension can install and update a CLI it owns (see *Install from a release*), while still preferring a separate `rovue` on `PATH` or a configured `rovue.executablePath`. The extension is published to the VS Code Marketplace and Open VSX when the `VSCE_PAT` / `OVSX_PAT` repository secrets are set, which is what enables its automatic update. Future editor integrations should add their own `package-<editor>` job and publish a separate editor-specific asset.
+For example, `v0.1.7` publishes `rovue-v0.1.7-cli-windows-x64.zip` and `rovue-v0.1.7-cli-windows-x64.exe`. The VS Code extension can install and update a CLI it owns (see *Install from a release*), while still preferring a separate `rovue` on `PATH` or a configured `rovue.executablePath`. The extension is published to the VS Code Marketplace and Open VSX when the `VSCE_PAT` / `OVSX_PAT` repository secrets are set, which is what enables its automatic update. Future editor integrations should add their own `package-<editor>` job and publish a separate editor-specific asset.
 
 ## <img src="assets/icons/flag.svg" width="28" height="28" align="top" /> Project status
 

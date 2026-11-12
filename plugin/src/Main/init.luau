@@ -13,6 +13,32 @@ if not plugin then
 	return
 end
 
+--[[
+	Single-instance guard.
+
+	A Creator Store copy and a local build of Rovue are two separate plugins in
+	the same Studio session. Both would create their own toolbar button, panel and
+	network client, and both would write to the place. `shared` (the `_G` table)
+	is shared across plugins, and this check-and-claim never yields, so exactly
+	one copy passes no matter which one Studio starts first. Every other copy
+	returns here, before it requires a module or touches the toolbar.
+
+	The claim is released on unload so a copy loaded later in the same session
+	can take over instead of finding a stale lock.
+]]
+local registry = shared :: any
+if registry.__ROVUE_PLUGIN_INSTANCE ~= nil then
+	return
+end
+local instanceToken = {}
+registry.__ROVUE_PLUGIN_INSTANCE = instanceToken
+
+plugin.Unloading:Connect(function()
+	if registry.__ROVUE_PLUGIN_INSTANCE == instanceToken then
+		registry.__ROVUE_PLUGIN_INSTANCE = nil
+	end
+end)
+
 local Packages = script.Parent.Packages
 local Trove = require(Packages.Trove)
 local mainTrove = Trove.new()
