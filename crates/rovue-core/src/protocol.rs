@@ -112,4 +112,43 @@ mod tests {
         );
         assert!(payload.is_err());
     }
+
+    /// The plugin is shipped from this repository, so a protocol bump that only
+    /// updates one side would make every sync fail at handshake. Checked here
+    /// (rather than only by `rovue doctor` on a user's machine) so CI catches
+    /// the drift before a release tag.
+    #[test]
+    fn plugin_protocol_version_matches_the_cli() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("plugin")
+            .join("src")
+            .join("Network")
+            .join("init.luau");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+        let plugin_version = source
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("Network.PROTOCOL_VERSION")?;
+                let rest = rest.trim_start().strip_prefix('=')?.trim();
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<u16>().ok()
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no `Network.PROTOCOL_VERSION = <number>` line in {}",
+                    path.display()
+                )
+            });
+        assert_eq!(
+            plugin_version,
+            CURRENT_PROTOCOL_VERSION,
+            "{} advertises protocol {}, but the CLI is on {}. Update both sides together.",
+            path.display(),
+            plugin_version,
+            CURRENT_PROTOCOL_VERSION
+        );
+    }
 }
