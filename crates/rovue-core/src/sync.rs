@@ -64,6 +64,27 @@ impl SyncEngine {
         }
     }
 
+    /// Guard a path that is about to be removed (or was just removed).
+    ///
+    /// The regular lock records the file's current fingerprint, which no longer
+    /// matches once the file is gone, so a watcher removal event would drop the
+    /// guard and be reported back as a user edit. A removal lock deliberately
+    /// records no fingerprint: it covers the delete itself, and it must be
+    /// taken *before* the removal so an event delivered immediately cannot
+    /// slip through the gap.
+    pub fn lock_removal(&self, path: &Path) {
+        if let Ok(mut map) = self.echo_suppression.lock() {
+            map.insert(
+                Self::echo_key(path),
+                EchoGuard {
+                    expires_at: Instant::now() + ECHO_GUARD_DURATION,
+                    _transaction_id: None,
+                    expected_fingerprint: None,
+                },
+            );
+        }
+    }
+
     pub fn is_locked(&self, path: &Path) -> bool {
         if let Ok(mut map) = self.echo_suppression.lock() {
             let now = Instant::now();
@@ -1029,6 +1050,24 @@ mod tests {
             ),
             "Workspace"
         );
+    }
+
+    #[test]
+    fn a_removal_lock_still_matches_the_path_once_it_is_gone() {
+        let engine = SyncEngine::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meta.yaml");
+        std::fs::write(&path, "ClassName: Part\n").unwrap();
+
+        engine.lock_removal(&path);
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(
+            engine.is_locked(&path),
+            "the delete's own watcher event must be suppressed"
+        );
+        engine.unlock_path(&path);
+        assert!(!engine.is_locked(&path));
     }
 
     #[cfg(windows)]

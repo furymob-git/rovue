@@ -497,21 +497,27 @@ fn remove_instances_missing_from_snapshot(
     stale.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     let mut had_failure = false;
     for path in stale {
+        // A removal lock is taken before the delete so a watcher event that
+        // arrives immediately cannot slip through the gap; it records no
+        // fingerprint, so it still matches the files that are now gone. A push
+        // must never delete from Studio what it just deleted from the disk.
+        if let Some(engine) = sync_engine {
+            engine.lock_removal(&path);
+            engine.lock_removal(&path.join("meta.yaml"));
+            engine.lock_removal(&path.join("init.luau"));
+        }
         if let Err(error) = fs::remove_dir_all(&path) {
             warn!("Failed to remove stale disk instance {:?}: {}", path, error);
             had_failure = true;
             continue;
         }
-        // The guard is taken after the removal, not before it. Taken before,
-        // it still holds the fingerprint of the file that is now gone, so the
-        // watcher's removal event does not match it: the guard is dropped and
-        // the removal is reported back to Studio as if the user had deleted
-        // the instance there. A push must never delete from Studio what it
-        // just deleted from the disk.
+        // Sliding the window after the delete covers the watcher's delivery
+        // latency on a busy machine, without relying on the remove itself
+        // being instantaneous.
         if let Some(engine) = sync_engine {
-            engine.lock_path(&path);
-            engine.lock_path(&path.join("meta.yaml"));
-            engine.lock_path(&path.join("init.luau"));
+            engine.lock_removal(&path);
+            engine.lock_removal(&path.join("meta.yaml"));
+            engine.lock_removal(&path.join("init.luau"));
         }
         info!(
             "Removed disk instance {:?} that no longer exists in Studio",

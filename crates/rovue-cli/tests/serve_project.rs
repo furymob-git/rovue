@@ -8,16 +8,23 @@ use tempfile::TempDir;
 /// its short spelling while the CLI reports the canonical one, so a raw string
 /// comparison fails only on that platform.
 fn canonical(path: &Path) -> PathBuf {
-    match std::fs::canonicalize(path) {
-        Ok(resolved) => resolved,
-        Err(_) => match (
-            path.parent()
-                .and_then(|parent| std::fs::canonicalize(parent).ok()),
-            path.file_name(),
-        ) {
-            (Some(parent), Some(name)) => parent.join(name),
-            _ => path.to_path_buf(),
-        },
+    let mut existing = path.to_path_buf();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(&existing) {
+            let mut result = resolved;
+            for part in suffix.iter().rev() {
+                result.push(part);
+            }
+            return result;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                suffix.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
     }
 }
 

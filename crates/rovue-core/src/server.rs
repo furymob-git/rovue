@@ -2678,6 +2678,11 @@ fn handle_incoming_payload(
                 sync_engine.lock_path_with_transaction(&dir_path, &payload.transaction_id);
                 sync_engine.lock_path_with_transaction(&meta_path, &payload.transaction_id);
                 sync_engine.lock_path_with_transaction(&script_path, &payload.transaction_id);
+                // A deletion event can arrive before the post-removal locks run;
+                // a removal lock holds no fingerprint and covers that gap.
+                sync_engine.lock_removal(&dir_path);
+                sync_engine.lock_removal(&meta_path);
+                sync_engine.lock_removal(&script_path);
                 if dir_path.exists() {
                     rewrite_instance_references(
                         sync_engine,
