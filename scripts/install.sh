@@ -407,9 +407,19 @@ fi
 # Step 5
 echo ""
 VSIX=""
-for f in "$ROOT"/build/rovue-vscode-*.vsix; do
-  if [ -f "$f" ]; then VSIX="$f"; break; fi
-done
+# The package to install is the one this extension is currently built at, not
+# whichever .vsix sorts first: "rovue-vscode-0.1.5.vsix" sorts before
+# "rovue-vscode-0.2.1.vsix", so a stale package left in build/ used to win and
+# the freshly built one was never installed.
+VSCODE_VERSION="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/editors/vscode/package.json" 2>/dev/null | head -n1 || true)"
+if [ -n "$VSCODE_VERSION" ] && [ -f "$ROOT/build/rovue-vscode-$VSCODE_VERSION.vsix" ]; then
+  VSIX="$ROOT/build/rovue-vscode-$VSCODE_VERSION.vsix"
+else
+  # Fallback: the newest package, never the first one alphabetically.
+  for f in "$ROOT"/build/rovue-vscode-*.vsix; do
+    if [ -f "$f" ] && { [ -z "$VSIX" ] || [ "$f" -nt "$VSIX" ]; }; then VSIX="$f"; fi
+  done
+fi
 if [ -z "$VSIX" ]; then
   echo "    failed  vsix not found"
   S5="failed"; D5="vsix not found"

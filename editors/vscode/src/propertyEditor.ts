@@ -200,6 +200,21 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
     }
 
     try {
+      const settings = {
+        // The panel follows the same rule as Studio's General tab: a read-only
+        // row with nothing in it (Mass, ExtentsSize, ...) is noise, not
+        // information. The schema still lists those rows, so the decision is
+        // made here where the setting lives.
+        hideEmptyLockedProperties: vscode.workspace
+          .getConfiguration('rovue')
+          .get<boolean>('hideEmptyLockedProperties', true),
+        // Studio's General tab omits rows it considers hidden (`FormFactor`).
+        // Rovue stores them so a push stays lossless, but the panel hides them
+        // too unless the user asks to see them.
+        showHiddenProperties: vscode.workspace
+          .getConfiguration('rovue')
+          .get<boolean>('showHiddenProperties', false)
+      };
       if (nodes.length === 1) {
         const node = nodes[0];
         const nodePath = this.explorer.fsPath(node);
@@ -211,7 +226,7 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
         // The selection can change while the CLI is running; never overwrite a
         // newer selection's panel with this older answer.
         if (!this.selectionIs(nodes)) return;
-        await this.view.webview.postMessage({ type: 'data', node: toWebviewNode(node), schema, meta, components });
+        await this.view.webview.postMessage({ type: 'data', node: toWebviewNode(node), schema, meta, components, settings });
         return;
       }
 
@@ -235,7 +250,8 @@ export class RovuePropertyEditor implements vscode.WebviewViewProvider {
         selectionLabel: selectionLabel(entries),
         schema: combined.schema,
         meta: combined.meta,
-        components: []
+        components: [],
+        settings
       });
     } catch (error) {
       await this.view.webview.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

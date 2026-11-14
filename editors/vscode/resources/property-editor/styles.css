@@ -547,7 +547,7 @@ body {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .brick-control > select {
@@ -555,11 +555,12 @@ body {
   min-width: 0;
 }
 
+/* The BrickColor swatch is the same square as the Color swatch: Studio draws
+   both at the input height, so the two rows line up. */
 .brick-swatch {
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--vscode-input-border);
+  flex: 0 0 23px;
+  width: 23px;
+  height: 23px;
 }
 
 .color-field {

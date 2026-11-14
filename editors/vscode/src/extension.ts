@@ -508,6 +508,8 @@ async function initializeRovueProject(
     explorer.onDidChangeTreeData(() => propertyEditor.refresh()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('rovue.showClassNames')) explorer.refresh();
+      if (event.affectsConfiguration('rovue.hideEmptyLockedProperties')) propertyEditor.refresh();
+      if (event.affectsConfiguration('rovue.showHiddenProperties')) propertyEditor.refresh();
       if (event.affectsConfiguration('rovue.serverPort')) {
         serverManager.updateStatusBar();
         void serverManager.checkHealth();

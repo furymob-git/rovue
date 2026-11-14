@@ -322,7 +322,12 @@ set "DETAIL4=%RC%"
 :step4_done
 echo.
 set "VSIX="
-for /f "delims=" %%F in ('dir /b "%ROOT%\build\rovue-vscode-*.vsix" 2^>nul') do if not defined VSIX set "VSIX=%ROOT%\build\%%F"
+rem Install the package this version builds, not whichever .vsix sorts first:
+rem "rovue-vscode-0.1.5.vsix" sorts before "rovue-vscode-0.2.1.vsix", so a
+rem stale package left in build\ used to win and the freshly built one was
+rem never installed. The glob is only a fallback.
+if defined VSCODE_VERSION if exist "%ROOT%\build\rovue-vscode-%VSCODE_VERSION%.vsix" set "VSIX=%ROOT%\build\rovue-vscode-%VSCODE_VERSION%.vsix"
+if not defined VSIX for /f "delims=" %%F in ('dir /b "%ROOT%\build\rovue-vscode-*.vsix" 2^>nul') do if not defined VSIX set "VSIX=%ROOT%\build\%%F"
 if not defined VSIX (
 echo     failed  vsix not found
 set "STATUS5=failed"

@@ -65,6 +65,16 @@
           "default": false,
           "description": "Show Roblox ClassName next to instances in the Rovue Explorer."
         },
+        "rovue.hideEmptyLockedProperties": {
+          "type": "boolean",
+          "default": true,
+          "description": "Hide read-only properties that have no value (for example Mass or ExtentsSize on a Part) from the Properties panel."
+        },
+        "rovue.showHiddenProperties": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show properties Studio's General tab hides, such as FormFactor on a Part. Rovue keeps them so the project stays lossless."
+        },
         "rovue.serverPort": {
           "type": "integer",
           "default": 7683,

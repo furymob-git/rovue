@@ -2162,6 +2162,39 @@ impl ReflectionEngine {
             selected.sort_by(|a, b| a.name.cmp(&b.name));
         }
 
+        // A project can store a property Studio's General tab hides, because
+        // the importer captured it or an older Rovue wrote it (`FormFactor` on
+        // a Part). The custom-properties pass below would turn such a row into
+        // a generic `Default` text field, so adopt the catalogue's real row
+        // instead. It stays hidden through its `Hidden` tag; the panel decides
+        // whether to show hidden rows.
+        if !options.include_hidden {
+            let mut adopted = false;
+            for key in set_props.keys() {
+                if selected
+                    .iter()
+                    .any(|row| row.name.eq_ignore_ascii_case(key))
+                {
+                    continue;
+                }
+                if let Some(row) = catalog
+                    .rows_for(class_name)
+                    .into_iter()
+                    .find(|row| row.name.eq_ignore_ascii_case(key))
+                {
+                    selected.push(row);
+                    adopted = true;
+                }
+            }
+            if adopted {
+                if options.tab == SchemaTab::All {
+                    selected.sort_by(|a, b| a.name.cmp(&b.name));
+                } else {
+                    crate::studio_catalog::sort_rows(&mut selected);
+                }
+            }
+        }
+
         let provenance = catalog.provenance.as_str();
         let mut order = 0usize;
         // Keyed by lowercase name: the catalogue knows both `Archivable` and
@@ -3346,6 +3379,33 @@ mod tests {
         assert_eq!(icon["editor"], "content");
         assert_eq!(icon["visible"], true);
         assert_eq!(icon["category"], "Appearance");
+    }
+
+    #[test]
+    fn stored_hidden_rows_keep_their_catalogue_identity() {
+        // `FormFactor` is stored by the importer but Studio's General tab
+        // hides it. It must come back as Studio's real row (Part category,
+        // enum editor, Hidden tag), not as a generic custom `Default` textbox.
+        let mut props = BTreeMap::new();
+        props.insert(
+            "FormFactor".to_string(),
+            serde_yaml::Value::String("Symmetric".to_string()),
+        );
+        let schema = ReflectionEngine::get_full_schema("Part", &props, false);
+        let row = &schema["Properties"]["FormFactor"];
+        assert_eq!(row["category"], "Part");
+        assert_eq!(row["editor"], "enum");
+        assert_eq!(row["visible"], false);
+        assert!(
+            row.get("custom").is_none(),
+            "a known catalogue row must not become a custom row: {row}"
+        );
+        let tags = row["tags"].as_array().expect("tags array");
+        assert!(
+            tags.iter().any(|tag| tag == "Hidden"),
+            "the row is still hidden: {tags:?}"
+        );
+        assert_eq!(row["value"], "Symmetric");
     }
 
     #[test]

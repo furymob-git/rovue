@@ -75,6 +75,13 @@ function render(m) {
   const attributes = (m.meta && m.meta.Attributes) || {};
   const selectionCount = typeof m.selectionCount === 'number' ? m.selectionCount : 1;
   const single = selectionCount === 1;
+  const settings = m.settings || {};
+  // Studio does not list a locked row that has no value to show; the schema
+  // lists it because the class declares it. The setting lets the row come back.
+  const hideEmptyLocked = settings.hideEmptyLockedProperties !== false;
+  // Studio keeps some stored properties out of its General tab (`FormFactor`).
+  // The schema marks them with a Hidden tag; show them only when asked.
+  const showHidden = settings.showHiddenProperties === true;
   activeSchema = schema;
   activePicker = null;
   activeMenu = null;
@@ -222,6 +229,9 @@ function render(m) {
     });
 
     for (const [key, desc] of items) {
+      if (!showHidden && Array.isArray(desc.tags) && desc.tags.includes('Hidden')) continue;
+      const value = saved[key] !== undefined ? saved[key] : desc.value;
+      if (hideEmptyLocked && isEmptyLockedRow(desc, value)) continue;
       const row = document.createElement('div');
       row.className = 'row';
       const readOnly =
@@ -240,7 +250,7 @@ function render(m) {
       const fieldControl = control(
         key,
         desc,
-        saved[key] !== undefined ? saved[key] : desc.value,
+        value,
         m.node.parentName
       );
       row.appendChild(label);
@@ -252,6 +262,8 @@ function render(m) {
         text: (key + ' ' + (desc.type || '') + ' ' + (desc.editor || '') + ' ' + category).toLowerCase(),
       });
     }
+    // A category whose every row was hidden has no header either.
+    if (sectionRows.length === 0) continue;
     app.appendChild(section);
     filterSections.push({ element: section, rows: sectionRows });
   }
@@ -278,6 +290,22 @@ function render(m) {
   applyFilter();
 }
 
+/**
+ * A read-only row Studio leaves blank: the class declares the property, but it
+ * has no value and cannot be edited, so it is pure noise in the panel (Mass,
+ * ExtentsSize, ResizeableFaces, ...). A multi-selection row that differs is kept
+ * on purpose: "Mixed" is information.
+ */
+function isEmptyLockedRow(desc, value) {
+  if (desc.mixed === true) return false;
+  const readOnly = desc.locked === true || desc.readOnly === true || desc.editable === false;
+  if (!readOnly) return false;
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
 /** Show only rows whose name, type or editor contains the filter text. */
 function applyFilter() {
   const query = filterInput ? filterInput.value.trim().toLowerCase() : '';
@@ -288,7 +316,7 @@ function applyFilter() {
     if (match) visible++;
   }
   for (const section of filterSections) {
-    section.element.hidden = !section.rows.some((row) => !row.element.hidden);
+    section.element.hidden = !section.rows.some((row) => !row.hidden);
   }
   // Tags/attributes are not property rows, so a filter hides them entirely.
   for (const extra of filterExtras) extra.hidden = query.length > 0;
@@ -732,33 +760,37 @@ function control(key, desc, value, parentName, customSend) {
     case 'content':
       return contentControl(key, value, doSend);
     case 'vector2':
-      return numericControl(key, value, ['X', 'Y'], doSend);
+      return compactControl(key, value, '0, 0', 'X, Y', doSend, '0, 0');
     case 'vector3':
-      return numericControl(key, value, ['X', 'Y', 'Z'], doSend);
+      return compactControl(key, value, '0, 0, 0', 'X, Y, Z', doSend, '0, 0, 0');
     case 'udim':
-      return numericControl(key, value, ['Scale', 'Offset'], doSend);
+      return compactControl(key, value, '0, 0', 'Scale, Offset', doSend, '0, 0');
     case 'udim2':
-      return numericControl(key, value, ['X Scale', 'X Offset', 'Y Scale', 'Y Offset'], doSend);
+      return compactControl(key, value, '{0, 0}, {0, 0}', 'X Scale, X Offset, Y Scale, Y Offset', doSend, '{0, 0}, {0, 0}');
     case 'cframe':
       return cframeControl(key, value, doSend);
     case 'rect':
-      return numericControl(key, value, ['Min X', 'Min Y', 'Max X', 'Max Y'], doSend);
+      return compactControl(key, value, '0, 0, 0, 0', 'Min X, Min Y, Max X, Max Y', doSend, '0, 0, 0, 0');
     case 'ray':
-      return numericControl(
+      return compactControl(
         key,
         value,
-        ['Origin X', 'Origin Y', 'Origin Z', 'Dir X', 'Dir Y', 'Dir Z'],
-        doSend
+        '0, 0, 0, 0, 0, 0',
+        'Origin X, Origin Y, Origin Z, Direction X, Direction Y, Direction Z',
+        doSend,
+        '0, 0, 0, 0, 0, 0'
       );
     case 'region3':
-      return numericControl(
+      return compactControl(
         key,
         value,
-        ['Min X', 'Min Y', 'Min Z', 'Max X', 'Max Y', 'Max Z'],
-        doSend
+        '0, 0, 0, 0, 0, 0',
+        'Min X, Min Y, Min Z, Max X, Max Y, Max Z',
+        doSend,
+        '0, 0, 0, 0, 0, 0'
       );
     case 'number-range':
-      return numericControl(key, value, ['Min', 'Max'], doSend, [0, 1]);
+      return compactControl(key, value, '0, 1', 'Min, Max', doSend, '0, 1');
     case 'physical-properties':
       return physicalPropertiesControl(key, value, doSend);
     case 'faces':
@@ -791,10 +823,12 @@ function control(key, desc, value, parentName, customSend) {
   if (type === 'Color3' || type === 'Color3uint8') return colorControl(key, value, doSend);
   if (type === 'Enum') return enumControl(key, desc, value, doSend);
   if (type === 'CFrame' || type === 'OptionalCFrame') return cframeControl(key, value, doSend);
-  if (type === 'UDim2') return numericControl(key, value, ['X Scale', 'X Offset', 'Y Scale', 'Y Offset'], doSend);
-  if (type === 'UDim') return numericControl(key, value, ['Scale', 'Offset'], doSend);
-  if (type === 'Vector3' || type === 'Vector3int16') return numericControl(key, value, ['X', 'Y', 'Z'], doSend);
-  if (type === 'Vector2' || type === 'Vector2int16') return numericControl(key, value, ['X', 'Y'], doSend);
+  if (type === 'UDim2') return compactControl(key, value, '{0, 0}, {0, 0}', 'X Scale, X Offset, Y Scale, Y Offset', doSend, '{0, 0}, {0, 0}');
+  if (type === 'UDim') return compactControl(key, value, '0, 0', 'Scale, Offset', doSend, '0, 0');
+  if (type === 'Vector3' || type === 'Vector3int16') return compactControl(key, value, '0, 0, 0', 'X, Y, Z', doSend, '0, 0, 0');
+  if (type === 'Vector2' || type === 'Vector2int16') return compactControl(key, value, '0, 0', 'X, Y', doSend, '0, 0');
+  if (type === 'Rect' || type === 'Rect2D') return compactControl(key, value, '0, 0, 0, 0', 'Min X, Min Y, Max X, Max Y', doSend, '0, 0, 0, 0');
+  if (type === 'NumberRange') return compactControl(key, value, '0, 1', 'Min, Max', doSend, '0, 1');
   if (type === 'number' || type === 'float' || type === 'double' || type === 'int' || type === 'int64') {
     return numberControl(key, value, doSend);
   }
@@ -838,78 +872,16 @@ function contentControl(key, value, customSend) {
   });
 }
 
-function numericParts(value, count) {
-  let numbers = [];
-  if (Array.isArray(value)) {
-    numbers = value.map(Number);
-  } else if (typeof value === 'number') {
-    numbers = [value];
-  } else if (value !== undefined && value !== null && value !== '') {
-    numbers = String(value)
-      .replace(/[{}\[\]()]/g, '')
-      .split(/[,; ]+/)
-      .filter(Boolean)
-      .map(Number);
-  }
-  numbers = numbers.filter((number) => Number.isFinite(number));
-  while (numbers.length < count) numbers.push(0);
-  return numbers.slice(0, count);
-}
-
-function numericInputs(values, labels) {
-  const grid = document.createElement('div');
-  grid.className = 'field-grid';
-  const inputs = labels.map((label, index) => {
-    const field = document.createElement('label');
-    field.className = 'field';
-    const caption = document.createElement('span');
-    caption.textContent = label;
-    const input = document.createElement('input');
-    input.className = 'input';
-    input.type = 'number';
-    input.step = 'any';
-    input.value = String(values[index]);
-    field.appendChild(caption);
-    field.appendChild(input);
-    grid.appendChild(field);
-    return input;
+function compactControl(key, value, placeholder, fieldHint, customSend, fallback) {
+  // A Vector3 is one value, not three: Studio shows it as a single field that
+  // takes `0, 0, 0`, so the panel does the same instead of drawing a column of
+  // one-number boxes that is unusable in a side bar.
+  const empty = value === undefined || value === null || value === '';
+  return textControl(key, empty && fallback ? fallback : value, customSend, {
+    mono: true,
+    placeholder,
+    title: fieldHint + ' (for example ' + placeholder + ')',
   });
-  return { grid, inputs };
-}
-
-function readNumberInputs(inputs) {
-  const values = inputs.map((input) => Number(input.value.trim()));
-  return values.every((value) => Number.isFinite(value)) ? values : undefined;
-}
-
-function markInputs(inputs, valid) {
-  for (const input of inputs) input.classList.toggle('invalid', !valid);
-}
-
-function numericControl(key, value, labels, customSend, defaults) {
-  const doSend = customSend || send;
-  const initial = defaults
-    ? numericParts(value, labels.length).map((number, index) =>
-        value === undefined || value === null || value === '' ? defaults[index] : number
-      )
-    : numericParts(value, labels.length);
-  const { grid, inputs } = numericInputs(initial, labels);
-  const commit = () => {
-    const numbers = readNumberInputs(inputs);
-    markInputs(inputs, numbers !== undefined);
-    if (numbers !== undefined) doSend(key, numbers.join(', '));
-  };
-  for (const input of inputs) {
-    input.onchange = commit;
-    input.onkeydown = (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        commit();
-        input.blur();
-      }
-    };
-  }
-  return grid;
 }
 
 function physicalPropertiesControl(key, value, customSend) {
@@ -930,44 +902,22 @@ function physicalPropertiesControl(key, value, customSend) {
     (typeof value === 'string' && value.trim().toLowerCase() === 'default');
   mode.value = isDefault ? 'Default' : 'Custom';
 
-  const defaults = [0.7, 0.3, 0.5, 1, 1, 1];
-  const numbers = numericParts(value, 6).map((number, index) =>
-    isDefault ? defaults[index] : number
-  );
-  const { grid, inputs } = numericInputs(numbers, [
-    'Density',
-    'Friction',
-    'Elasticity',
-    'Friction Weight',
-    'Elasticity Weight',
-    'Acoustic Absorption',
-  ]);
-  grid.hidden = isDefault;
-
-  const commitCustom = () => {
-    const values = readNumberInputs(inputs);
-    markInputs(inputs, values !== undefined);
-    if (values !== undefined) doSend(key, values.join(', '));
-  };
-  for (const input of inputs) {
-    input.onchange = commitCustom;
-    input.onkeydown = (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        commitCustom();
-        input.blur();
-      }
-    };
-  }
+  const defaults = '0.7, 0.3, 0.5, 1, 1, 1';
+  const custom = textControl(key, isDefault ? defaults : value, doSend, {
+    mono: true,
+    placeholder: defaults,
+    title: 'Density, Friction, Elasticity, Friction Weight, Elasticity Weight, Acoustic Absorption',
+  });
+  custom.hidden = isDefault;
 
   mode.onchange = () => {
-    grid.hidden = mode.value === 'Default';
+    custom.hidden = mode.value === 'Default';
     if (mode.value === 'Default') doSend(key, 'Default');
-    else commitCustom();
+    else doSend(key, custom.value.trim() || defaults);
   };
 
   wrap.appendChild(mode);
-  wrap.appendChild(grid);
+  wrap.appendChild(custom);
   return wrap;
 }
 
@@ -1264,53 +1214,15 @@ function colorField(value, onChange) {
 
 function tweenInfoControl(key, value, customSend) {
   const doSend = customSend || send;
-  const parts = String(value === undefined || value === null ? '' : value).split(',');
-  const numbers = [Number(parts[0] || 1), Number(parts[1] || 0), Number(parts[4] || 0)];
-  const easingStyle = (parts[2] || 'Quad').trim();
-  const easingDirection = (parts[3] || 'Out').trim();
-  const reverses = String(parts[5] || 'false').trim().toLowerCase() === 'true';
-
-  const styles = Array.isArray(activeSchema.EasingStyles) && activeSchema.EasingStyles.length
-    ? activeSchema.EasingStyles
-    : ['Linear', 'Sine', 'Back', 'Quad', 'Quart', 'Quint', 'Bounce', 'Elastic', 'Exponential', 'Circular', 'Cubic'];
-  const directions = Array.isArray(activeSchema.EasingDirections) && activeSchema.EasingDirections.length
-    ? activeSchema.EasingDirections
-    : ['In', 'Out', 'InOut'];
-
-  const { grid, inputs } = numericInputs(numbers, ['Time', 'Delay', 'Repeat']);
-  const styleSelect = selectFrom(styles, easingStyle);
-  const directionSelect = selectFrom(directions, easingDirection);
-  const reverseWrap = document.createElement('label');
-  reverseWrap.className = 'flag';
-  const reverseInput = document.createElement('input');
-  reverseInput.type = 'checkbox';
-  reverseInput.checked = reverses;
-  reverseWrap.appendChild(reverseInput);
-  const reverseLabel = document.createElement('span');
-  reverseLabel.textContent = 'Reverses';
-  reverseWrap.appendChild(reverseLabel);
-
-  const commit = () => {
-    const values = readNumberInputs(inputs);
-    markInputs(inputs, values !== undefined);
-    if (values === undefined) return;
-    doSend(
-      key,
-      `${values[0]}, ${values[1]}, ${styleSelect.value}, ${directionSelect.value}, ${values[2]}, ${reverseInput.checked}`
-    );
-  };
-  for (const input of inputs) input.onchange = commit;
-  styleSelect.onchange = commit;
-  directionSelect.onchange = commit;
-  reverseInput.onchange = commit;
-
-  const wrap = document.createElement('div');
-  wrap.className = 'compound-control';
-  grid.appendChild(wrapField('Style', styleSelect));
-  grid.appendChild(wrapField('Direction', directionSelect));
-  grid.appendChild(reverseWrap);
-  wrap.appendChild(grid);
-  return wrap;
+  // One row in the whole engine database uses TweenInfo. Six controls for one
+  // value the CLI already writes as a single string is not worth the space:
+  // the accepted syntax stays in the tooltip.
+  const defaults = '1, 0, Quad, Out, 0, false';
+  return textControl(key, value === undefined || value === null || value === '' ? defaults : value, doSend, {
+    mono: true,
+    placeholder: defaults,
+    title: 'Time, Delay, Easing Style, Easing Direction, Repeat Count, Reverses',
+  });
 }
 
 function cframeControl(key, value, customSend) {
