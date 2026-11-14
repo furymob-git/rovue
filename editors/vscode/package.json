@@ -2,7 +2,7 @@
   "name": "rovue-vscode",
   "displayName": "Rovue",
   "description": "A Rust-powered Roblox project workflow for VS Code.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "furymob-git",
   "repository": {
     "type": "git",

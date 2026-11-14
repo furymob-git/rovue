@@ -14,6 +14,27 @@ if not plugin then
 end
 
 --[[
+	Never start during a playtest.
+
+	Studio's "Load user plugins in test mode" setting loads a fresh copy of every
+	user plugin inside the running playtest. That copy would create its own
+	toolbar button, dock widget and network client while the place is running,
+	where Rovue has nothing to sync. Returning here keeps the test-mode copy
+	completely inert: no toolbar icon, no panel, no socket.
+
+	The check runs before the single-instance claim and before any module is
+	required, so even the registry is left untouched.
+
+	`IsEdit` is the catch-all: it is false while a playtest runs, and also
+	while one is paused (where `IsRunning` is false too). Edit mode is the only
+	context where Rovue is allowed to start.
+]]
+local RunService = game:GetService("RunService")
+if RunService:IsRunning() or RunService:IsRunMode() or not RunService:IsEdit() then
+	return
+end
+
+--[[
 	Single-instance guard.
 
 	A Creator Store copy and a local build of Rovue are two separate plugins in

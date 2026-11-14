@@ -317,7 +317,7 @@ end
 local ICON_IDS: { [string]: number } = {
 	caret = 0,
 	back = 7072983528,
-	check = 0,
+	check = 5107143552,
 	close = 0,
 	gear = 7072721682,
 }
@@ -730,9 +730,10 @@ function Components.input(props: any): TextBox
 end
 
 --[[
-	A Studio-style checkbox row: `Check`, `CheckBorder` and `CheckIndicator`
-	style guide colors, exactly like Studio's own checkbox, with the tick drawn
-	as its own glyph instead of the "✓" character.
+	A Studio-style checkbox row: `Check` and `CheckBorder` style guide colors,
+	exactly like Studio's own checkbox, with the tick drawn as its own glyph
+	instead of the "✓" character. The tick is tinted with `Primary`, the same
+	blue as the Connect button.
 
 	The row grows with its label: "Connect automatically when Studio opens this
 	place" wraps to two lines at 340px, and a fixed height used to make it
@@ -766,7 +767,7 @@ function Components.toggle(props: any)
 		Name = "Check",
 		kind = "check",
 		size = 12,
-		token = "CheckIndicator",
+		token = "Primary",
 		Position = UDim2.fromOffset(2, 2),
 	})
 	check.frame.Visible = state.checked

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.2 - 2026-11-14
+
+### Added
+
+- `rovue.showHiddenProperties` (default `false`) reveals properties Studio's
+  General tab hides, such as `FormFactor` on a Part, without moving them into
+  a fake `Default` section.
+
+### Fixed
+
+- The Properties panel now follows Studio's General tab: empty read-only rows
+  are hidden by default (`rovue.hideEmptyLockedProperties`), empty categories
+  lose their header, and stored hidden engine rows keep their real category,
+  editor and options instead of becoming custom text fields.
+- Numeric composites (Vector2/3, UDim, UDim2, Rect, Ray, Region3,
+  NumberRange) use a single Roblox-syntax text field, and
+  `PhysicalProperties`/`TweenInfo` are reduced to their useful controls.
+- The Studio plugin does not start during a playtest, Run mode or a paused
+  test: no toolbar icon, panel or socket is created once `RunService` reports
+  a running game.
+- The BrickColor swatch matches the Color swatch, and the checkbox tick uses
+  the same blue as the Connect button.
+- The install scripts install the `.vsix` matching `package.json` instead of
+  the first package found alphabetically.
+
 ## 0.2.1 - 2026-11-12
 
 ### Fixed

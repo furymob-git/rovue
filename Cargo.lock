@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "rovue-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "rovue-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "colored",
  "futures-util",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "rovue-dev"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",

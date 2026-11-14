@@ -30,7 +30,7 @@ From a release, extract the archive into a package directory:
 
 ```bash
 mkdir -p ~/.local/share/nvim/site/pack/rovue/start
-tar -xzf rovue-v0.2.1-nvim.tar.gz \
+tar -xzf rovue-v0.2.2-nvim.tar.gz \
   -C ~/.local/share/nvim/site/pack/rovue/start
 ```
 
