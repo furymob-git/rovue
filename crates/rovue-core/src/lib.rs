@@ -7,6 +7,7 @@ pub mod dom;
 pub mod export_rojo;
 pub mod glob;
 pub mod import;
+pub mod json_model;
 pub mod meta_check;
 pub mod model_import;
 pub mod naming;

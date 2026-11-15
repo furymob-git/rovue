@@ -54,6 +54,7 @@ struct NodeSpec {
     name: String,
     class_name: String,
     properties: BTreeMap<String, YamlValue>,
+    attributes: Option<BTreeMap<String, YamlValue>>,
     tags: Option<Vec<String>>,
     explicit_class: bool,
 }
@@ -290,6 +291,7 @@ fn node_from_json(name: &str, value: &JsonValue, relative_path: &Path) -> Result
         name: name.to_string(),
         class_name,
         properties,
+        attributes: None,
         tags,
         explicit_class,
     })
@@ -341,8 +343,12 @@ fn fill_node(
                 None => import_source_directory(&source, relative_path, node, state)?,
             }
         } else if source.is_file() {
-            let sidecar = sidecar_for_file(&source);
-            import_source_file(&source, relative_path, node, sidecar.as_deref(), state)?;
+            if crate::json_model::is_json_model(&source) {
+                apply_json_model(&source, relative_path, node, state)?;
+            } else {
+                let sidecar = sidecar_for_file(&source);
+                import_source_file(&source, relative_path, node, sidecar.as_deref(), state)?;
+            }
         } else {
             return Err(RovueError::Generic(format!(
                 "Rojo source path '{}' at '{}' does not exist",
@@ -446,6 +452,7 @@ fn import_source_directory(
                 name: name.clone(),
                 class_name: "Folder".to_string(),
                 properties: BTreeMap::new(),
+                attributes: None,
                 tags: None,
                 explicit_class: false,
             };
@@ -514,6 +521,7 @@ fn import_node_from_source_directory(
                 name: name.clone(),
                 class_name: "Folder".to_string(),
                 properties: BTreeMap::new(),
+                attributes: None,
                 tags: None,
                 explicit_class: false,
             };
@@ -562,6 +570,65 @@ fn script_stem(name: &str) -> &str {
         .unwrap_or(name)
 }
 
+/// Copy a `*.model.json` onto `node` and its children into directories.
+///
+/// A model file describes a whole subtree, so the node that mounts it keeps
+/// the name the Rojo tree gives it while taking the file's class, properties,
+/// attributes and children. Rojo applies the tree's `$properties` after the
+/// file snapshot, so those override the model's values.
+fn apply_json_model(
+    model_path: &Path,
+    relative_path: &Path,
+    node: &mut NodeSpec,
+    state: &mut ImportState,
+) -> Result<()> {
+    let model = crate::json_model::read_json_model(model_path)?;
+    apply_json_model_node(&model, node);
+    import_json_model_children(&model, relative_path, state)
+}
+
+fn apply_json_model_node(model: &crate::json_model::JsonModelNode, node: &mut NodeSpec) {
+    if !node.explicit_class {
+        node.class_name = model.class_name.clone();
+    }
+
+    let mut properties = model.properties.clone();
+    properties.extend(std::mem::take(&mut node.properties));
+    node.properties = properties;
+
+    if !model.attributes.is_empty() {
+        let mut attributes = node.attributes.take().unwrap_or_default();
+        for (key, value) in &model.attributes {
+            attributes.insert(key.clone(), value.clone());
+        }
+        node.attributes = Some(attributes);
+    }
+}
+
+fn import_json_model_children(
+    model: &crate::json_model::JsonModelNode,
+    relative_path: &Path,
+    state: &mut ImportState,
+) -> Result<()> {
+    for child in &model.children {
+        let name = child.effective_name().to_string();
+        let child_path = relative_path.join(&name);
+        let mut child_node = NodeSpec {
+            name,
+            class_name: "Folder".to_string(),
+            properties: BTreeMap::new(),
+            attributes: None,
+            tags: None,
+            explicit_class: false,
+        };
+        apply_json_model_node(child, &mut child_node);
+        add_meta_file(state, &child_path, &child_node)?;
+        state.converted_instances += 1;
+        import_json_model_children(child, &child_path, state)?;
+    }
+    Ok(())
+}
+
 /// A `$path` pointing straight at a file still has a sidecar next to it.
 fn sidecar_for_file(source: &Path) -> Option<PathBuf> {
     let name = source.file_name()?.to_str()?;
@@ -606,6 +673,25 @@ fn import_source_file(
         .and_then(|name| name.to_str())
         .unwrap_or_default();
 
+    if crate::json_model::is_json_model(source_file) {
+        // A model file next to its siblings is an instance named after the
+        // file, exactly like `rovue build` reads it.
+        let instance_name = crate::json_model::instance_name(source_file);
+        let child_path = parent_relative_path.join(&instance_name);
+        let mut child = NodeSpec {
+            name: instance_name.clone(),
+            class_name: "Folder".to_string(),
+            properties: BTreeMap::new(),
+            attributes: None,
+            tags: None,
+            explicit_class: false,
+        };
+        apply_json_model(source_file, &child_path, &mut child, state)?;
+        add_meta_file(state, &child_path, &child)?;
+        state.converted_instances += 1;
+        return Ok(());
+    }
+
     if let Some(kind) = crate::script_files::init_script_kind(name) {
         apply_script_kind(parent, kind);
         add_file(
@@ -623,6 +709,7 @@ fn import_source_file(
             name: instance_name.to_string(),
             class_name: kind.class_name().to_string(),
             properties: BTreeMap::new(),
+            attributes: None,
             tags: None,
             explicit_class: true,
         };
@@ -696,7 +783,7 @@ fn add_meta_file(state: &mut ImportState, relative_path: &Path, node: &NodeSpec)
         class_name: node.class_name.clone(),
         name: None,
         properties: node.properties.clone(),
-        attributes: None,
+        attributes: node.attributes.clone(),
         tags: node.tags.clone(),
     };
     add_file(
@@ -1067,5 +1154,86 @@ mod tests {
         let meta = fs::read_to_string(output.join("src/ReplicatedStorage/Util/meta.yaml")).unwrap();
         assert!(meta.contains("ClassName: ModuleScript"), "{meta}");
         assert!(meta.contains("Archivable: false"), "{meta}");
+    }
+
+    #[test]
+    fn a_json_model_file_becomes_a_child_instance_named_after_the_file() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ReplicatedStorage":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("src/Widget.model.json"),
+            r#"{
+              "ClassName": "Part",
+              "Properties": { "Size": [4, 2, 1] },
+              "attributes": { "Rarity": "Rare" },
+              "Children": [
+                { "Name": "Handle", "ClassName": "Part" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("a json model is a supported source asset");
+
+        assert!(report.unsupported_files.is_empty());
+        let meta =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Widget/meta.yaml")).unwrap();
+        assert!(meta.contains("ClassName: Part"), "{meta}");
+        assert!(meta.contains("Rarity: Rare"), "{meta}");
+        let handle =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Widget/Handle/meta.yaml"))
+                .unwrap();
+        assert!(handle.contains("ClassName: Part"), "{handle}");
+    }
+
+    #[test]
+    fn a_path_pointing_at_a_json_model_keeps_the_tree_name() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("assets")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ReplicatedStorage":{"Mounted":{"$path":"assets/Widget.model.json"}}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("assets/Widget.model.json"),
+            r#"{
+              "ClassName": "Model",
+              "Children": [
+                { "Name": "Handle", "ClassName": "Part" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("a `$path` model is imported");
+
+        // The tree key wins over the file name, exactly like a script `$path`.
+        let meta =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Mounted/meta.yaml")).unwrap();
+        assert!(meta.contains("ClassName: Model"), "{meta}");
+        assert!(output
+            .join("src/ReplicatedStorage/Mounted/Handle/meta.yaml")
+            .is_file());
+        assert!(!output.join("src/ReplicatedStorage/Widget").exists());
     }
 }

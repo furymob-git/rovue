@@ -709,12 +709,19 @@ impl ProjectBuilder {
                 .flatten()
                 .filter_map(|entry| entry.ok())
                 .map(|entry| entry.path())
-                .filter(|path| path.is_file() && Self::is_model_file(path))
+                .filter(|path| {
+                    path.is_file()
+                        && (Self::is_model_file(path) || crate::json_model::is_json_model(path))
+                })
                 .collect();
             models.sort();
 
             for model in models {
-                Self::insert_model_file(weak_dom, &model, instance_parent)?;
+                if crate::json_model::is_json_model(&model) {
+                    Self::insert_json_model(weak_dom, &model, instance_parent)?;
+                } else {
+                    Self::insert_model_file(weak_dom, &model, instance_parent)?;
+                }
             }
         }
         Ok(())
@@ -726,6 +733,39 @@ impl ProjectBuilder {
             .is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("rbxm") || extension.eq_ignore_ascii_case("rbxmx")
             })
+    }
+
+    /// Insert a `*.model.json` as an instance named after the file.
+    fn insert_json_model(weak_dom: &mut WeakDom, path: &Path, parent_ref: Ref) -> Result<()> {
+        let node = crate::json_model::read_json_model(path)?;
+        let name = crate::json_model::instance_name(path);
+        Self::insert_json_model_node(weak_dom, &node, name.as_str(), parent_ref)
+    }
+
+    fn insert_json_model_node(
+        weak_dom: &mut WeakDom,
+        node: &crate::json_model::JsonModelNode,
+        name: &str,
+        parent_ref: Ref,
+    ) -> Result<()> {
+        let mut builder = InstanceBuilder::new(&node.class_name).with_name(name);
+        for (property, value) in &node.properties {
+            if let Some(variant) =
+                ReflectionEngine::property_to_variant(&node.class_name, property, value)
+            {
+                builder = builder.with_property(property.as_str(), variant);
+            }
+        }
+        if !node.attributes.is_empty() {
+            builder =
+                builder.with_property(ATTRIBUTES_PROPERTY, attributes_variant(&node.attributes));
+        }
+
+        let new_ref = weak_dom.insert(parent_ref, builder);
+        for child in &node.children {
+            Self::insert_json_model_node(weak_dom, child, child.effective_name(), new_ref)?;
+        }
+        Ok(())
     }
 
     /// Insert a `.rbxm`/`.rbxmx` file as an instance named after the file.
@@ -1098,6 +1138,64 @@ mod tests {
             .find(|instance| instance.name == "Brick")
             .expect("model contents");
         assert_eq!(child.class, "Part");
+    }
+
+    #[test]
+    fn a_json_model_file_builds_its_class_properties_and_children() {
+        let temp = tempdir().unwrap();
+        let src = temp.path().join("src");
+        let storage = src.join("ReplicatedStorage");
+        fs::create_dir_all(&storage).unwrap();
+        fs::write(storage.join("meta.yaml"), "ClassName: ReplicatedStorage\n").unwrap();
+        fs::write(
+            storage.join("Widget.model.json"),
+            r#"{
+              "ClassName": "Part",
+              "Properties": { "Size": [4, 2, 1] },
+              "Children": [
+                { "Name": "Handle", "ClassName": "Part" },
+                { "ClassName": "Folder" }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let parsed_dom = ProjectParser::parse_directory(&src).unwrap();
+        let (weak_dom, _roots) = ProjectBuilder::build_place_dom(&parsed_dom, &src).unwrap();
+
+        let data_model = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let storage = data_model
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "ReplicatedStorage")
+            .expect("ReplicatedStorage");
+        let widget = storage
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "Widget")
+            .expect("Widget.model.json becomes Widget");
+
+        assert_eq!(widget.class, "Part");
+        assert_eq!(
+            widget.properties.get("Size"),
+            Some(&Variant::Vector3(rbx_dom_weak::types::Vector3::new(
+                4.0, 2.0, 1.0
+            )))
+        );
+
+        let children: Vec<(&str, &str)> = widget
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .map(|instance| (instance.name.as_str(), instance.class.as_str()))
+            .collect();
+        assert!(children.contains(&("Handle", "Part")), "{children:?}");
+        assert!(
+            children.contains(&("Folder", "Folder")),
+            "a child name defaults to its class: {children:?}"
+        );
     }
 
     #[test]

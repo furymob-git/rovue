@@ -26,8 +26,9 @@ the protocol, or CLI flags.
 - **Builds** `.rbxl`, `.rbxlx`, `.rbxm` and `.rbxmx` files from the project,
   with `--watch` for repeated builds. Builds follow `tree:` rules, so they put
   instances exactly where Studio receives them.
-- **Builds model files**: a `.rbxm`/`.rbxmx` in the tree becomes an instance
-  named after the file, which is how Tarmac output reaches a place.
+- **Builds model files**: a `.rbxm`, `.rbxmx` or Rojo `*.model.json` in the tree
+  becomes an instance named after the file, which is how Tarmac output reaches a
+  place.
 - **Imports** Rojo projects (including nested `default.project.json` files from
   Wally packages) and binary or XML models into a new Rovue project.
 - **Speaks Rojo to the rest of the ecosystem**: `rovue sourcemap` emits the
@@ -295,7 +296,8 @@ rovue export rojo --check       # CI: fail when the projection drifted
   file. `rovue import rojo` follows a package's nested `default.project.json`,
   so `Packages/<pkg>` stays `Packages.<pkg>`.
 - **Tarmac** output (`.rbxm`) is picked up by `rovue build` as an instance named
-  after the file. Live sync of model files is not supported yet: build them.
+  after the file, and so is a hand-written Rojo `*.model.json`. Live sync of
+  model files is not supported yet: build them.
 - **CI / Rokit**: `rokit add furymob-git/rovue` installs the CLI,
   `rovue plugin install` replaces `rojo plugin install`, and `rovue upload`
   replaces `rojo upload` (`place_id:` in `rovue.yaml`, `ROVUE_API_KEY` or
