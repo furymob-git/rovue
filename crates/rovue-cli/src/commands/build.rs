@@ -262,13 +262,29 @@ pub fn build_once(
         model_root_name(config_opt.as_ref(), &path)
     };
 
-    ProjectBuilder::build_with_root_name(
-        &path,
-        &output_file,
-        is_place,
-        format_xml,
-        root_name.as_deref(),
-    )?;
+    // A project that spells out `tree:` expects its rules to decide where
+    // instances land, exactly like `rovue serve`. Projects without rules keep
+    // the pre-v1 directory convention.
+    match config_opt
+        .as_ref()
+        .filter(|config| config.has_explicit_tree())
+    {
+        Some(config) => ProjectBuilder::build_with_config(
+            config,
+            &project_dir,
+            &output_file,
+            is_place,
+            format_xml,
+            root_name.as_deref(),
+        )?,
+        None => ProjectBuilder::build_with_root_name(
+            &path,
+            &output_file,
+            is_place,
+            format_xml,
+            root_name.as_deref(),
+        )?,
+    }
 
     let format_str = if format_xml { "XML" } else { "Binary" };
 

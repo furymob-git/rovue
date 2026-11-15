@@ -107,6 +107,322 @@ impl ProjectBuilder {
             Self::build_model_dom(&parsed_dom, source_dir, output_file, root_name)?
         };
 
+        Self::write_dom(&weak_dom, &root_refs, output_file, use_xml)
+    }
+
+    /// Build from a project's `tree:` rules instead of from directory names.
+    ///
+    /// Rojo mounts a directory wherever the project says, so `rovue build` has
+    /// to read the same rules the sync engine reads. Without that, a project
+    /// whose `src` maps to `game.ReplicatedStorage.Shared` would build a
+    /// `src` instance in `ReplicatedStorage` and disagree with Studio.
+    ///
+    /// Callers keep using [`Self::build_with_root_name`] for projects without
+    /// explicit rules, so the pre-v1 directory convention is untouched.
+    pub fn build_with_config(
+        config: &crate::config::RovueConfig,
+        project_dir: &Path,
+        output_file: &Path,
+        is_place: bool,
+        use_xml: bool,
+        root_name: Option<&str>,
+    ) -> Result<()> {
+        let rules: Vec<crate::config::TreeRule> = config
+            .effective_tree_rules()
+            .into_iter()
+            // `ignore: true` means "not part of the project": building it would
+            // produce instances Studio can never receive.
+            .filter(|rule| !rule.ignore.is_excluded())
+            .collect();
+
+        let mut sources: Vec<std::path::PathBuf> = rules
+            .iter()
+            .map(|rule| project_dir.join(&rule.src))
+            .filter(|dir| dir.is_dir())
+            .collect();
+        sources.sort();
+        sources.dedup();
+
+        let parsed_dom = ProjectParser::parse_sync_sources(&sources)?;
+        let mut path_refs = HashMap::new();
+
+        let (mut weak_dom, root_refs) = if is_place {
+            let (mut weak_dom, mut service_refs, data_model_ref, _) = Self::create_place_skeleton();
+
+            for rule in &rules {
+                let dir = project_dir.join(&rule.src);
+                if !dir.is_dir() {
+                    continue;
+                }
+                Self::mount_rule(
+                    &parsed_dom,
+                    &dir,
+                    &rule.target,
+                    &mut weak_dom,
+                    data_model_ref,
+                    true,
+                    &mut service_refs,
+                    &mut path_refs,
+                )?;
+            }
+
+            let children = weak_dom
+                .get_by_ref(data_model_ref)
+                .map(|instance| instance.children().to_vec())
+                .unwrap_or_default();
+            (weak_dom, children)
+        } else if rules.len() == 1 {
+            let rule = &rules[0];
+            let dir = project_dir.join(&rule.src);
+            let container_name = Self::model_container_name(root_name, rule, &dir, output_file);
+
+            let mut weak_dom =
+                WeakDom::new(InstanceBuilder::new("Folder").with_name(container_name.as_str()));
+            let root_ref = weak_dom.root_ref();
+
+            if dir.is_dir() {
+                Self::populate_dom_children(
+                    &parsed_dom,
+                    &dir,
+                    &mut weak_dom,
+                    root_ref,
+                    &HashMap::new(),
+                    root_ref,
+                    &mut path_refs,
+                )?;
+            }
+
+            let children = weak_dom
+                .get_by_ref(root_ref)
+                .map(|instance| instance.children().to_vec())
+                .unwrap_or_default();
+            let roots = if children.len() == 1 {
+                vec![children[0]]
+            } else {
+                vec![root_ref]
+            };
+            (weak_dom, roots)
+        } else {
+            let container_name = root_name
+                .map(str::to_string)
+                .unwrap_or_else(|| config.project_name(project_dir));
+            let mut weak_dom =
+                WeakDom::new(InstanceBuilder::new("Folder").with_name(container_name.as_str()));
+            let root_ref = weak_dom.root_ref();
+            let mut services = HashMap::new();
+
+            for rule in &rules {
+                let dir = project_dir.join(&rule.src);
+                if !dir.is_dir() {
+                    continue;
+                }
+                Self::mount_rule(
+                    &parsed_dom,
+                    &dir,
+                    &rule.target,
+                    &mut weak_dom,
+                    root_ref,
+                    false,
+                    &mut services,
+                    &mut path_refs,
+                )?;
+            }
+
+            let children = weak_dom
+                .get_by_ref(root_ref)
+                .map(|instance| instance.children().to_vec())
+                .unwrap_or_default();
+            let roots = if children.len() == 1 {
+                vec![children[0]]
+            } else {
+                vec![root_ref]
+            };
+            (weak_dom, roots)
+        };
+
+        if !is_place {
+            Self::apply_instance_references(&parsed_dom, project_dir, &mut weak_dom, &path_refs)?;
+        }
+
+        Self::write_dom(&weak_dom, &root_refs, output_file, use_xml)
+    }
+
+    fn model_container_name(
+        root_name: Option<&str>,
+        rule: &crate::config::TreeRule,
+        dir: &Path,
+        output_file: &Path,
+    ) -> String {
+        root_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                rule.name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                crate::config::normalize_roblox_path(&rule.target)
+                    .rsplit('/')
+                    .find(|segment| !segment.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                dir.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+            })
+            .or_else(|| {
+                output_file
+                    .file_stem()
+                    .map(|name| name.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| "Model".to_string())
+    }
+
+    /// Mount one rule source at its target, creating the containers in between.
+    #[allow(clippy::too_many_arguments)]
+    fn mount_rule(
+        parsed_dom: &RovueDom,
+        dir: &Path,
+        target: &str,
+        weak_dom: &mut WeakDom,
+        root_ref: Ref,
+        is_place: bool,
+        services: &mut HashMap<String, Ref>,
+        path_refs: &mut HashMap<std::path::PathBuf, Ref>,
+    ) -> Result<()> {
+        let segments = Self::target_segments(target);
+
+        // `target: game` puts the source's children directly under the root.
+        if segments.is_empty() {
+            return Self::populate_dom_children(
+                parsed_dom, dir, weak_dom, root_ref, services, root_ref, path_refs,
+            );
+        }
+
+        let mut parent = root_ref;
+        for (index, segment) in segments[..segments.len() - 1].iter().enumerate() {
+            let class_name = if is_place && index == 0 {
+                segment.clone()
+            } else {
+                "Folder".to_string()
+            };
+            parent = Self::ensure_child(weak_dom, parent, segment, &class_name);
+        }
+
+        let leaf = segments.last().expect("segments is not empty").clone();
+        let existing = Self::find_child(weak_dom, parent, &leaf);
+
+        let leaf_ref = match existing {
+            // The mirror layout mounts each service onto the service the
+            // skeleton already created; creating a second `Workspace` would
+            // produce an unreachable duplicate.
+            Some(existing_ref) => {
+                if let Some(node) = parsed_dom.get_node(dir) {
+                    if let Some(instance) = weak_dom.get_by_ref_mut(existing_ref) {
+                        for (property, value) in &node.properties {
+                            if property.eq_ignore_ascii_case("Name")
+                                || property.eq_ignore_ascii_case("ClassName")
+                            {
+                                continue;
+                            }
+                            if let Some(variant) = ReflectionEngine::property_to_variant(
+                                &instance.class,
+                                property,
+                                value,
+                            ) {
+                                instance
+                                    .properties
+                                    .insert(property.as_str().into(), variant);
+                            }
+                        }
+                        apply_attributes_and_tags(instance, node);
+                    }
+                }
+                path_refs.insert(Self::canonical_path(dir), existing_ref);
+                existing_ref
+            }
+            None => {
+                let node = parsed_dom.get_node(dir);
+                let class_name = node
+                    .map(|node| node.class_name.clone())
+                    .unwrap_or_else(|| "Folder".to_string());
+                let mut builder = InstanceBuilder::new(&class_name).with_name(leaf.as_str());
+
+                if let Some(node) = node {
+                    if let Some(source) = node.script_content.as_ref() {
+                        builder = builder.with_property("Source", Variant::String(source.clone()));
+                    }
+                    for (property, value) in &node.properties {
+                        if property.eq_ignore_ascii_case("Name")
+                            || property.eq_ignore_ascii_case("ClassName")
+                        {
+                            continue;
+                        }
+                        if let Some(variant) =
+                            ReflectionEngine::property_to_variant(&node.class_name, property, value)
+                        {
+                            builder = builder.with_property(property, variant);
+                        }
+                    }
+                    builder = with_attributes_and_tags(builder, node);
+                }
+
+                let new_ref = weak_dom.insert(parent, builder);
+                path_refs.insert(Self::canonical_path(dir), new_ref);
+                new_ref
+            }
+        };
+
+        Self::populate_dom_children(
+            parsed_dom, dir, weak_dom, leaf_ref, services, leaf_ref, path_refs,
+        )
+    }
+
+    fn target_segments(target: &str) -> Vec<String> {
+        let normalized = crate::config::normalize_roblox_path(target);
+        if normalized.is_empty()
+            || normalized.eq_ignore_ascii_case("game")
+            || normalized.eq_ignore_ascii_case("DataModel")
+        {
+            return Vec::new();
+        }
+        normalized
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn find_child(weak_dom: &WeakDom, parent: Ref, name: &str) -> Option<Ref> {
+        let instance = weak_dom.get_by_ref(parent)?;
+        instance
+            .children()
+            .iter()
+            .find(|child| {
+                weak_dom
+                    .get_by_ref(**child)
+                    .is_some_and(|child| child.name == name)
+            })
+            .copied()
+    }
+
+    fn ensure_child(weak_dom: &mut WeakDom, parent: Ref, name: &str, class_name: &str) -> Ref {
+        if let Some(existing) = Self::find_child(weak_dom, parent, name) {
+            return existing;
+        }
+        weak_dom.insert(parent, InstanceBuilder::new(class_name).with_name(name))
+    }
+
+    fn write_dom(
+        weak_dom: &WeakDom,
+        root_refs: &[Ref],
+        output_file: &Path,
+        use_xml: bool,
+    ) -> Result<()> {
         if let Some(parent) = output_file.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 std::fs::create_dir_all(parent)?;
@@ -125,10 +441,10 @@ impl ProjectBuilder {
             use_xml || ext.eq_ignore_ascii_case("rbxlx") || ext.eq_ignore_ascii_case("rbxmx");
 
         if format_xml {
-            rbx_xml::to_writer_default(&mut writer, &weak_dom, &root_refs)
+            rbx_xml::to_writer_default(&mut writer, weak_dom, root_refs)
                 .map_err(|e| RovueError::BuildError(format!("XML export error: {:?}", e)))?;
         } else {
-            rbx_binary::to_writer(&mut writer, &weak_dom, &root_refs)
+            rbx_binary::to_writer(&mut writer, weak_dom, root_refs)
                 .map_err(|e| RovueError::BuildError(format!("Binary export error: {:?}", e)))?;
         }
 
@@ -139,6 +455,35 @@ impl ProjectBuilder {
         parsed_dom: &RovueDom,
         source_dir: &Path,
     ) -> Result<(WeakDom, Vec<rbx_dom_weak::types::Ref>)> {
+        let (mut weak_dom, service_refs, data_model_ref, default_target) =
+            Self::create_place_skeleton();
+        let mut path_refs = HashMap::new();
+
+        Self::populate_dom_children(
+            parsed_dom,
+            source_dir,
+            &mut weak_dom,
+            data_model_ref,
+            &service_refs,
+            default_target,
+            &mut path_refs,
+        )?;
+        Self::apply_instance_references(parsed_dom, source_dir, &mut weak_dom, &path_refs)?;
+
+        let children = weak_dom
+            .get_by_ref(data_model_ref)
+            .map(|inst| inst.children().to_vec())
+            .unwrap_or_default();
+
+        Ok((weak_dom, children))
+    }
+
+    /// A DataModel with the standard services every place has.
+    ///
+    /// Split out of [`Self::build_place_dom`] so the tree-aware build can mount
+    /// rule sources onto the same services instead of creating a second set.
+    #[allow(clippy::type_complexity)]
+    fn create_place_skeleton() -> (WeakDom, HashMap<String, Ref>, Ref, Ref) {
         let root_builder = InstanceBuilder::new("DataModel");
         let mut weak_dom = WeakDom::new(root_builder);
         let data_model_ref = weak_dom.root_ref();
@@ -189,25 +534,8 @@ impl ProjectBuilder {
             .get("ReplicatedStorage")
             .copied()
             .unwrap_or(data_model_ref);
-        let mut path_refs = HashMap::new();
 
-        Self::populate_dom_children(
-            parsed_dom,
-            source_dir,
-            &mut weak_dom,
-            data_model_ref,
-            &service_refs,
-            default_target,
-            &mut path_refs,
-        )?;
-        Self::apply_instance_references(parsed_dom, source_dir, &mut weak_dom, &path_refs)?;
-
-        let children = weak_dom
-            .get_by_ref(data_model_ref)
-            .map(|inst| inst.children().to_vec())
-            .unwrap_or_default();
-
-        Ok((weak_dom, children))
+        (weak_dom, service_refs, data_model_ref, default_target)
     }
 
     fn build_model_dom(
@@ -502,5 +830,123 @@ mod tests {
             "There should be exactly 1 Players service in DataModel"
         );
         assert_eq!(players_instances[0].class, "Players");
+    }
+
+    fn tree_project(
+        config: &str,
+        files: &[(&str, &str)],
+    ) -> (tempfile::TempDir, crate::config::RovueConfig) {
+        let temp = tempdir().unwrap();
+        fs::write(temp.path().join("rovue.yaml"), config).unwrap();
+        for (relative, contents) in files {
+            let path = temp.path().join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, contents).unwrap();
+        }
+        let config: crate::config::RovueConfig = serde_yaml::from_str(config).unwrap();
+        (temp, config)
+    }
+
+    #[test]
+    fn a_tree_rule_mounts_the_source_at_its_target_in_a_place() {
+        let (temp, config) = tree_project(
+            "name: Demo\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
+            &[
+                ("src/meta.yaml", "ClassName: Folder\n"),
+                ("src/Thing/meta.yaml", "ClassName: ModuleScript\n"),
+                ("src/Thing/init.luau", "return 1\n"),
+            ],
+        );
+
+        let output = temp.path().join("place.rbxlx");
+        ProjectBuilder::build_with_config(&config, temp.path(), &output, true, true, None)
+            .expect("place builds");
+
+        let weak_dom = rbx_xml::from_reader_default(std::fs::File::open(&output).unwrap())
+            .expect("place reads back");
+        let data_model = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let storage = data_model
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "ReplicatedStorage")
+            .expect("ReplicatedStorage service");
+
+        let shared = storage
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "Shared")
+            .expect("mounted folder");
+        assert_eq!(shared.class, "Folder");
+
+        let thing = shared
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "Thing")
+            .expect("child of the mount");
+        assert_eq!(thing.class, "ModuleScript");
+    }
+
+    #[test]
+    fn a_tree_rule_does_not_duplicate_an_existing_service() {
+        let (temp, config) = tree_project(
+            "name: Demo\ntree:\n  - src: src\n    target: game.Workspace\n",
+            &[
+                ("src/meta.yaml", "ClassName: Workspace\n"),
+                ("src/Baseplate/meta.yaml", "ClassName: Part\n"),
+            ],
+        );
+
+        let output = temp.path().join("place.rbxlx");
+        ProjectBuilder::build_with_config(&config, temp.path(), &output, true, true, None)
+            .expect("place builds");
+
+        let weak_dom = rbx_xml::from_reader_default(std::fs::File::open(&output).unwrap())
+            .expect("place reads back");
+        let data_model = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let workspaces: Vec<_> = data_model
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .filter(|instance| instance.name == "Workspace")
+            .collect();
+        assert_eq!(workspaces.len(), 1, "the service must not be duplicated");
+        assert!(workspaces[0]
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .any(|instance| instance.name == "Baseplate"));
+    }
+
+    #[test]
+    fn a_model_build_honours_the_target_name() {
+        let (temp, config) = tree_project(
+            "name: Demo\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
+            &[
+                ("src/meta.yaml", "ClassName: Folder\n"),
+                ("src/A/meta.yaml", "ClassName: Folder\n"),
+                ("src/B/meta.yaml", "ClassName: Folder\n"),
+            ],
+        );
+
+        let output = temp.path().join("model.rbxmx");
+        ProjectBuilder::build_with_config(&config, temp.path(), &output, false, true, None)
+            .expect("model builds");
+
+        let weak_dom = rbx_xml::from_reader_default(std::fs::File::open(&output).unwrap())
+            .expect("model reads back");
+        let root = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let children: Vec<_> = root
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name, "Shared");
+        assert_eq!(children[0].children().len(), 2);
     }
 }
