@@ -18,8 +18,8 @@ This is the initial compatibility baseline for Rovue. A feature is only marked *
 | Initial sync | N/A | Full | N/A | Full | The server sends the parsed disk tree after connection. |
 | Bidirectional sync | N/A | Partial | Partial | Partial | Echo suppression and buffering exist; conflict policy and end-to-end coverage are still evolving. |
 | Renames and moves | N/A | Full | Full | Partial | A move arrives as a rename rather than a removal plus an addition, so the instance keeps exactly one copy; when the destination already exists (the batch has no order) the two copies are merged instead of failing. The plugin's half still needs a live Studio run. |
-| Binary `.rbxm` / `.rbxl` | Not yet | Full for build output | Not yet | Partial | Rovue can build binary output from its own tree; Rojo binary input is not imported by the initial importer. |
-| XML `.rbxmx` / `.rbxlx` | Not yet | Full for build output | Not yet | Partial | XML output exists; Rojo XML input conversion is planned separately. |
+| Binary `.rbxm` / `.rbxl` | Import: `.rbxm` as a model file; place files not yet | Full for build output | Not yet | Partial | `rovue build` writes binary output, and a `.rbxm`/`.rbxmx` in the tree becomes an instance named after the file. Importing a Rojo project's model assets is still reported as unsupported. |
+| XML `.rbxmx` / `.rbxlx` | Same as binary | Full for build output | Not yet | Partial | XML output exists; Rojo XML input conversion is planned separately. |
 | Terrain / CSG / opaque Studio data | Not yet | Limited | Limited | Unsupported | These require explicit preservation/import strategies rather than lossy conversion. |
 
 ## Initial Rojo importer subset
@@ -38,12 +38,28 @@ Supported by:
 
 The importer currently rejects unsupported files by default. With explicit `--allow-lossy`, unsupported files are copied under `unconverted/` and listed in `.rovue-import-report.json`; they are not presented as synchronized Roblox instances.
 
+A directory that carries its own `default.project.json` (a Wally package, for
+instance) is imported through that nested project, so `Packages/<pkg>` stays the
+module container Rojo gives it instead of gaining a `src` segment.
+
 Not yet converted:
 
 - per-file Rojo meta sidecars such as `foo.meta.json`;
-- `.rbxm`, `.rbxmx` and `.model.json` source assets;
+- `.rbxm`, `.rbxmx` and `.model.json` source assets, which are reported and not
+  copied (the builder reads `.rbxm`/`.rbxmx` already in a Rovue tree);
 - localization and arbitrary data files;
 - opaque Roblox data such as Terrain and CSG.
+
+## Rojo ecosystem interoperability
+
+| Surface | Rovue | Notes |
+|---|---|---|
+| `sourcemap.json` | `rovue sourcemap`, kept fresh by `rovue serve` | Rooted at `DataModel` (`game`), honours `tree:`, paths relative to the project. Read by luau-lsp and `wally-package-types`. |
+| `default.project.json` | `rovue export rojo` (`--check` for CI) | Generated projection, not source. Read by roblox-ts and `wally publish`. |
+| Plugin installation | `rovue plugin install` | Builds the plugin and copies it to Studio's Plugins folder. |
+| Publishing | `rovue upload` | Open Cloud, `place_id:` + `ROVUE_API_KEY`. |
+| `servePlaceIds` | `place_id:` | A pinned server refuses a Studio session opened on another place. |
+| `rojo syncback` | not yet | `rovue pull` covers a live Studio session, not a `.rbxl` file. |
 
 ## Property type support
 

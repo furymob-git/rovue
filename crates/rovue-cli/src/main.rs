@@ -110,6 +110,12 @@ pub enum ExportFormat {
 
         #[arg(long, help = "Write compact JSON instead of indented JSON")]
         compact: bool,
+
+        #[arg(
+            long,
+            help = "Exit non-zero when the file on disk no longer matches the project"
+        )]
+        check: bool,
     },
 }
 
@@ -831,7 +837,8 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 project,
                 watch,
                 compact,
-            } => commands::export::execute_rojo(output, project, watch, !compact, json)?,
+                check,
+            } => commands::export::execute_rojo(output, project, watch, !compact, check, json)?,
         },
 
         Commands::Plugin { action } => match action {

@@ -568,6 +568,12 @@ pub struct RovueServer {
     pub port: u16,
     pub watch_dir: PathBuf,
     pub mode_override: Option<SyncMode>,
+    /// Whether `sourcemap.json` should be generated for this session.
+    ///
+    /// Generation itself lives in the CLI `serve` command: the server only
+    /// carries the flag so callers and tests can assert it. Keeping the field
+    /// (rather than dropping it) preserves the constructor signature used
+    /// throughout the workspace.
     pub enable_sourcemap: bool,
     pub verbose: bool,
     /// When false, the server never asks Studio to reconcile conflicts. This is

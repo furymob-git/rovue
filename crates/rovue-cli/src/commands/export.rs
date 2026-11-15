@@ -19,6 +19,7 @@ pub fn execute_rojo(
     project: Option<PathBuf>,
     watch: bool,
     pretty: bool,
+    check: bool,
     json_mode: bool,
 ) -> Result<()> {
     let current_dir = std::env::current_dir()?;
@@ -32,6 +33,10 @@ pub fn execute_rojo(
         Some(path) => current_dir.join(path),
         None => project_dir.join("default.project.json"),
     };
+
+    if check {
+        return check_once(&config, &project_dir, &output, pretty, json_mode);
+    }
 
     write_once(&config, &project_dir, &output, pretty, json_mode)?;
 
@@ -137,6 +142,54 @@ fn write_once(
     }
 
     Ok(export)
+}
+
+/// Fail when the projection on disk no longer matches the project.
+///
+/// This is the CI guard for the generated file: a hand-edited or stale
+/// `default.project.json` silently changes what roblox-ts and Wally see.
+fn check_once(
+    config: &RovueConfig,
+    project_dir: &Path,
+    output: &Path,
+    pretty: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let export = RojoProjectExporter::export(config, project_dir)?;
+    let expected = RojoProjectExporter::to_json_string(&export, pretty)?;
+
+    let actual = match std::fs::read_to_string(output) {
+        Ok(actual) => actual,
+        Err(_) => {
+            anyhow::bail!("{} is missing; run `rovue export rojo`", output.display());
+        }
+    };
+
+    if actual != expected {
+        anyhow::bail!(
+            "{} is out of date; run `rovue export rojo`",
+            output.display()
+        );
+    }
+
+    if json_mode {
+        println!(
+            "{}",
+            json!({
+                "status": "up-to-date",
+                "format": "rojo",
+                "output": output.display().to_string(),
+            })
+        );
+    } else {
+        println!(
+            "{} {} is up to date",
+            "✓".green().bold(),
+            output.display().to_string().bold()
+        );
+    }
+
+    Ok(())
 }
 
 fn is_own_output(event: &Event, output: &Path) -> bool {

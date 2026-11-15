@@ -24,10 +24,20 @@ the protocol, or CLI flags.
 - **Attributes, tags, scripts and instance references** are preserved in both
   directions.
 - **Builds** `.rbxl`, `.rbxlx`, `.rbxm` and `.rbxmx` files from the project,
-  with `--watch` for repeated builds.
-- **Imports** Rojo projects and binary or XML models into a new Rovue project.
+  with `--watch` for repeated builds. Builds follow `tree:` rules, so they put
+  instances exactly where Studio receives them.
+- **Builds model files**: a `.rbxm`/`.rbxmx` in the tree becomes an instance
+  named after the file, which is how Tarmac output reaches a place.
+- **Imports** Rojo projects (including nested `default.project.json` files from
+  Wally packages) and binary or XML models into a new Rovue project.
+- **Speaks Rojo to the rest of the ecosystem**: `rovue sourcemap` emits the
+  `DataModel`-rooted sourcemap luau-lsp and `wally-package-types` expect, and
+  `rovue export rojo` writes a `default.project.json` projection for
+  `roblox-ts` and `wally publish`.
 - **Studio plugin** with a panel, push/pull, a diff window, theme support and a
-  guard that keeps only one copy running.
+  guard that keeps only one copy running. `rovue plugin install` builds it and
+  drops it in Studio's Plugins folder.
+- **Publishes** a built place with `rovue upload` and the Open Cloud API.
 - **VS Code extension** with an explorer, a property panel for every Studio
   property type, filtering, multi-selection editing, project discovery and
   server lifecycle controls.
@@ -205,6 +215,9 @@ accept `--json` for machine-readable output.
 | `build` | Export `.rbxl`, `.rbxlx`, `.rbxm` or `.rbxmx` (`--target`, `--xml`, `--watch`). |
 | `import rojo` | Convert a Rojo project into a Rovue project. |
 | `import model` | Convert a `.rbxm` or `.rbxmx` model. |
+| `export rojo` | Write the `default.project.json` projection (`--check` for CI). |
+| `plugin install` | Build the Studio plugin into Studio's Plugins folder. |
+| `upload` | Publish a built place with the Open Cloud API. |
 | `mk` | Create an instance folder with `meta.yaml`. |
 | `rm` | Delete an instance folder. |
 | `cp` | Copy an instance folder. |
@@ -220,8 +233,7 @@ accept `--json` for machine-readable output.
 | `schema` | Print the JSON Schema for `rovue.yaml` or a class `meta.yaml`. |
 | `info` | Reflection data, value compatibility and property-type coverage. |
 | `defaults` | Report the captured engine defaults, or import a capture. |
-| `sourcemap` | Generate `sourcemap.json` for Luau LSP. |
-| `completions` | Generate a shell completion script. |
+| `sourcemap` | Generate `sourcemap.json` for Luau LSP. || `completions` | Generate a shell completion script. |
 | `test` | Run the end-to-end suites through the connected Studio plugin. |
 
 Examples:
@@ -243,6 +255,36 @@ General-tab order. Add `--all` for the flat All-tab list, or
 `rovue info --types` lists every property type with its editor and round-trip
 support. `rovue info --value-compatibility` audits reflected defaults against
 the editor.
+
+### Replacing Rojo
+
+Rovue owns the project, and generates the Rojo artifacts other tools still
+expect. Nothing in `default.project.json` or `sourcemap.json` is source: both
+are regenerated and belong in `.gitignore`.
+
+```bash
+rovue serve                     # watches the project and keeps sourcemap.json fresh
+rovue sourcemap --pretty        # or write it once
+rovue export rojo               # default.project.json for roblox-ts and Wally
+rovue export rojo --check       # CI: fail when the projection drifted
+```
+
+- **luau-lsp** reads `sourcemap.json`. The root is a `DataModel`, so `game.*`
+  and the services resolve; `tree:` rules decide where each script lives.
+  `rovue serve --no-sourcemap` disables the automatic file.
+- **roblox-ts** reads `default.project.json` (`tsconfig.rbxts.rojo`). Build the
+  place with `rovue build` instead of `rojo build`; the mounts are identical.
+- **Wally** packages mount with `export rojo`, `wally install` keeps working,
+  and `wally-package-types --sourcemap sourcemap.json Packages/` reads the same
+  file. `rovue import rojo` follows a package's nested `default.project.json`,
+  so `Packages/<pkg>` stays `Packages.<pkg>`.
+- **Tarmac** output (`.rbxm`) is picked up by `rovue build` as an instance named
+  after the file. Live sync of model files is not supported yet: build them.
+- **CI / Rokit**: `rovue plugin install` replaces `rojo plugin install`, and
+  `rovue upload` replaces `rojo upload` (`place_id:` in `rovue.yaml`,
+  `ROVUE_API_KEY` or `~/.rovue/credentials.json`).
+- **`rojo syncback`** has no equivalent yet; `rovue pull` brings a live Studio
+  session to disk, but not a `.rbxl` file.
 
 ### Sync without a running server
 
