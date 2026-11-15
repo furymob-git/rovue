@@ -1213,6 +1213,22 @@ impl ReflectionEngine {
         }
     }
 
+    /// Whether `name` is a class Roblox marks as a service.
+    ///
+    /// Rojo's project format lets a service be declared with its name alone
+    /// (`"ReplicatedStorage": { "$path": "src" }`) because a `DataModel` child
+    /// whose name matches a service class *is* that service. The importer needs
+    /// the same knowledge, otherwise every such mount becomes a `Folder`.
+    pub fn is_service_class(name: &str) -> bool {
+        get_database()
+            .map(|db| {
+                db.classes
+                    .get(name)
+                    .is_some_and(|class| class.tags.contains(&ClassTag::Service))
+            })
+            .unwrap_or(false)
+    }
+
     pub fn get_valid_properties_for_class(class_name: &str) -> std::collections::HashSet<String> {
         let mut valid_props = std::collections::HashSet::new();
 

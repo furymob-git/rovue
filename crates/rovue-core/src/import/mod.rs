@@ -1,11 +1,12 @@
 use crate::config::RovueConfig;
+use crate::naming::name_override;
 use crate::reflection::ReflectionEngine;
 use crate::yaml::MetaFile;
 use crate::{Result, RovueError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use serde_yaml::Value as YamlValue;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
@@ -117,17 +118,88 @@ pub fn import_rojo(options: &RojoImportOptions) -> Result<ImportReport> {
     let mut state = ImportState::default();
     let mut root_children = Vec::new();
 
+    // The tree root *is* the DataModel (Rojo's default when `$className` is
+    // absent), so its `meta.yaml` is never written. A `$path` on the root is
+    // still meaningful: it mirrors that directory's children onto the DataModel,
+    // which is the "AwesomeLibrary" project shape.
+    let tree_class = tree
+        .get("$className")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("DataModel")
+        .to_string();
+    let mut root_node = NodeSpec {
+        name: "game".to_string(),
+        class_name: tree_class,
+        properties: BTreeMap::new(),
+        attributes: None,
+        tags: None,
+        explicit_class: true,
+    };
+
+    if let Some(source_path) = tree.get("$path").and_then(JsonValue::as_str) {
+        let source = safe_source_path(project_root, source_path)?;
+        if source.is_dir() {
+            // The directory is mounted *as* the DataModel, so the instance it
+            // describes (an `init.luau` script, for instance) has nowhere to
+            // live. Say so instead of writing a `src/init.luau` that would make
+            // the whole imported root a `ModuleScript`.
+            if crate::script_files::find_init_script(&source).is_some() {
+                state.warnings.push(ImportIssue {
+                    path: source.clone(),
+                    reason: format!(
+                        "The root `$path` directory '{}' has its own init script; a DataModel cannot be that script, so only its children were imported",
+                        source.display()
+                    ),
+                });
+            }
+            import_source_directory(
+                &source,
+                Path::new(ROVUE_SOURCE_DIR),
+                &mut root_node,
+                &mut state,
+                false,
+            )?;
+        } else if crate::json_model::is_json_model(&source) {
+            // A model file describes a subtree; its root class is ignored
+            // because the tree root is the DataModel, but its children still
+            // belong under `src/`.
+            fill_node(
+                project_root,
+                &JsonValue::Object(tree.clone()),
+                &mut root_node,
+                Path::new(ROVUE_SOURCE_DIR),
+                &mut state,
+                None,
+            )?;
+        } else {
+            state.warnings.push(ImportIssue {
+                path: source.clone(),
+                reason: format!(
+                    "The root `$path` points at '{}', but a DataModel cannot be that file; it was skipped",
+                    source.display()
+                ),
+            });
+        }
+    }
+
     for (name, value) in tree {
         if name.starts_with('$') {
             continue;
         }
-        let node_path = PathBuf::from(ROVUE_SOURCE_DIR).join(name);
-        let node = node_from_json(name, value, &node_path)?;
-        root_children.push(node.name.clone());
-        import_node(project_root, value, node, &node_path, &mut state)?;
+        root_children.push(name.clone());
+        let storage_name = crate::naming::sanitize_storage_name(name, "Folder");
+        let node_path = PathBuf::from(ROVUE_SOURCE_DIR).join(&storage_name);
+        import_child_node(
+            project_root,
+            value,
+            name,
+            &node_path,
+            &mut state,
+            Some("DataModel"),
+        )?;
     }
 
-    if root_children.is_empty() {
+    if root_children.is_empty() && !tree.contains_key("$path") {
         state.warnings.push(ImportIssue {
             path: project_path.clone(),
             reason: "Rojo tree contains no instance children".to_string(),
@@ -167,10 +239,13 @@ pub fn import_rojo(options: &RojoImportOptions) -> Result<ImportReport> {
             .filter(|name| !name.is_empty())
             .map(str::to_string),
         version: "0.1.0".to_string(),
-        root: PathBuf::from("."),
+        // The import writes the tree into `src/`; the project root has to be
+        // that directory, otherwise `src` itself becomes an instance and the
+        // rebuilt place gains a `src` folder around every service.
+        root: PathBuf::from(ROVUE_SOURCE_DIR),
         tree: Some(vec![crate::config::TreeRule {
             name: Some("Rojo imported tree".to_string()),
-            ..crate::config::TreeRule::mapped(".", "game")
+            ..crate::config::TreeRule::mapped(ROVUE_SOURCE_DIR, "game")
         }]),
         ..RovueConfig::default_project(None)
     };
@@ -287,11 +362,22 @@ fn node_from_json(name: &str, value: &JsonValue, relative_path: &Path) -> Result
                 .collect::<Vec<_>>()
         });
 
+    let attributes = object
+        .get("$attributes")
+        .and_then(JsonValue::as_object)
+        .map(|values| {
+            values
+                .iter()
+                .map(|(key, value)| json_to_yaml(value).map(|value| (key.clone(), value)))
+                .collect::<Result<BTreeMap<_, _>>>()
+        })
+        .transpose()?;
+
     Ok(NodeSpec {
         name: name.to_string(),
         class_name,
         properties,
-        attributes: None,
+        attributes,
         tags,
         explicit_class,
     })
@@ -303,8 +389,16 @@ fn import_node(
     mut node: NodeSpec,
     relative_path: &Path,
     state: &mut ImportState,
+    parent_class: Option<&str>,
 ) -> Result<()> {
-    fill_node(project_root, value, &mut node, relative_path, state)?;
+    fill_node(
+        project_root,
+        value,
+        &mut node,
+        relative_path,
+        state,
+        parent_class,
+    )?;
     add_meta_file(state, relative_path, &node)?;
     state.converted_instances += 1;
     Ok(())
@@ -321,6 +415,7 @@ fn fill_node(
     node: &mut NodeSpec,
     relative_path: &Path,
     state: &mut ImportState,
+    parent_class: Option<&str>,
 ) -> Result<()> {
     let object = value.as_object().ok_or_else(|| {
         RovueError::Generic(format!(
@@ -337,14 +432,36 @@ fn fill_node(
             // keeps `Packages/<pkg>` a module container instead of burying the
             // code under `Packages/<pkg>/src`.
             match nested_project_file(&source) {
-                Some(nested) => {
-                    import_nested_project(&nested, &source, relative_path, node, state)?
-                }
-                None => import_source_directory(&source, relative_path, node, state)?,
+                Some(nested) => import_nested_project(
+                    &nested,
+                    &source,
+                    relative_path,
+                    node,
+                    state,
+                    parent_class,
+                )?,
+                None => import_source_directory(&source, relative_path, node, state, true)?,
             }
         } else if source.is_file() {
+            let file_name = source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
             if crate::json_model::is_json_model(&source) {
                 apply_json_model(&source, relative_path, node, state)?;
+            } else if let Some(kind) = crate::script_files::init_script_kind(file_name)
+                .or_else(|| crate::script_files::sibling_script(file_name).map(|(_, kind)| kind))
+            {
+                // A `$path` pointing straight at a script describes *this*
+                // node, not a child: `{"Util": {"$path": "src/Util.luau"}}` is
+                // one `ModuleScript` named `Util`, exactly like Rojo. The tree
+                // key also wins over the file stem.
+                apply_script_kind(node, kind);
+                if let Some(sidecar) = sidecar_for_file(&source) {
+                    apply_rojo_meta_file(&sidecar, node, state, relative_path)?;
+                }
+                add_file(state, relative_path.join("init.luau"), fs::read(&source)?)?;
+                state.converted_scripts += 1;
             } else {
                 let sidecar = sidecar_for_file(&source);
                 import_source_file(&source, relative_path, node, sidecar.as_deref(), state)?;
@@ -358,16 +475,180 @@ fn fill_node(
         }
     }
 
+    // Rojo infers a service (or `StarterPlayerScripts`, `StarterCharacterScripts`,
+    // `Workspace.Terrain`) from the instance name when the snapshot is still a
+    // `Folder` and the project did not name a class itself.
+    if !object.contains_key("$className") && node.class_name.eq_ignore_ascii_case("Folder") {
+        if let Some(inferred) = infer_class_name(&node.name, parent_class) {
+            node.class_name = inferred;
+        }
+    }
+
     for (child_name, child_value) in object {
         if child_name.starts_with('$') {
             continue;
         }
-        let child_path = relative_path.join(child_name);
-        let child_node = node_from_json(child_name, child_value, &child_path)?;
-        import_node(project_root, child_value, child_node, &child_path, state)?;
+        // Roblox names may contain characters a path segment cannot. The
+        // directory is a storage key; `meta.yaml` keeps the real name.
+        let storage_name = crate::naming::sanitize_storage_name(child_name, "Folder");
+        let child_path = relative_path.join(&storage_name);
+        import_child_node(
+            project_root,
+            child_value,
+            child_name,
+            &child_path,
+            state,
+            Some(&node.class_name),
+        )?;
     }
 
     Ok(())
+}
+
+/// Import one tree child, merging it onto an instance the parent's `$path`
+/// already produced when they describe the same node.
+///
+/// Rojo merges a project node's children over the filesystem snapshot by name.
+/// `rovue export rojo` relies on that to pin a child's class (`$className`
+/// without `$path`), which is the only way to make Rojo build a `Script` out of
+/// the Rovue `init.luau` + `meta.yaml` layout. Without the merge, reimporting a
+/// projection would create the child twice.
+fn import_child_node(
+    project_root: &Path,
+    value: &JsonValue,
+    name: &str,
+    relative_path: &Path,
+    state: &mut ImportState,
+    parent_class: Option<&str>,
+) -> Result<()> {
+    let object = value.as_object().ok_or_else(|| {
+        RovueError::Generic(format!(
+            "Rojo node '{}' must be an object",
+            relative_path.display()
+        ))
+    })?;
+
+    let Some(index) = planned_meta_index(state, relative_path) else {
+        let node = node_from_json(name, value, relative_path)?;
+        return import_node(
+            project_root,
+            value,
+            node,
+            relative_path,
+            state,
+            parent_class,
+        );
+    };
+
+    let mut meta = MetaFile::parse(&String::from_utf8_lossy(&state.files[index].content))?;
+    let mut class_name = meta.class_name.clone();
+
+    // The parent `$path` already imported this directory. A second `$path` on
+    // the override describes the same instance from another source; Rojo would
+    // merge two snapshots, which the import cannot reproduce without duplicating
+    // files, so keep the parent's snapshot and say so.
+    if object.contains_key("$path") {
+        state.warnings.push(ImportIssue {
+            path: relative_path.to_path_buf(),
+            reason: "a tree child with `$path` also exists in its parent's `$path` directory; the parent snapshot wins".to_string(),
+        });
+    }
+
+    if let Some(explicit) = object.get("$className").and_then(JsonValue::as_str) {
+        class_name = ReflectionEngine::validate_and_canonicalize_class_name(explicit, false)
+            .map_err(|error| {
+                RovueError::Generic(format!(
+                    "Invalid Roblox class '{}' at '{}': {}",
+                    explicit,
+                    relative_path.display(),
+                    error
+                ))
+            })?;
+    }
+
+    // Only apply the class after its properties have been validated against it.
+    let previous_class = meta.class_name.clone();
+    if class_name != previous_class {
+        meta.class_name = class_name.clone();
+    }
+
+    if let Some(properties) = object.get("$properties").and_then(JsonValue::as_object) {
+        for (key, value) in properties {
+            let canonical =
+                ReflectionEngine::validate_and_canonicalize_property(&class_name, key, false)
+                    .map_err(|error| {
+                        RovueError::Generic(format!(
+                            "Invalid property '{}' for '{}' at '{}': {}",
+                            key,
+                            class_name,
+                            relative_path.display(),
+                            error
+                        ))
+                    })?;
+            meta.properties.insert(canonical, json_to_yaml(value)?);
+        }
+    }
+
+    if let Some(attributes) = object.get("$attributes").and_then(JsonValue::as_object) {
+        let mut merged = meta.attributes.take().unwrap_or_default();
+        for (key, value) in attributes {
+            merged.insert(key.clone(), json_to_yaml(value)?);
+        }
+        meta.attributes = Some(merged);
+    }
+
+    if let Some(tags) = object.get("$tags").and_then(JsonValue::as_array) {
+        meta.tags = Some(
+            tags.iter()
+                .filter_map(JsonValue::as_str)
+                .map(ToString::to_string)
+                .collect(),
+        );
+    }
+
+    state.files[index].content = meta.to_string()?.into_bytes();
+
+    for (child_name, child_value) in object {
+        if child_name.starts_with('$') {
+            continue;
+        }
+        let storage_name = crate::naming::sanitize_storage_name(child_name, "Folder");
+        import_child_node(
+            project_root,
+            child_value,
+            child_name,
+            &relative_path.join(&storage_name),
+            state,
+            Some(&class_name),
+        )?;
+    }
+
+    Ok(())
+}
+
+/// The planned `meta.yaml` for an instance, if the parent's `$path` already
+/// produced it.
+fn planned_meta_index(state: &ImportState, relative_path: &Path) -> Option<usize> {
+    let target = relative_path.join("meta.yaml");
+    state
+        .files
+        .iter()
+        .position(|file| file.relative_path == target)
+}
+
+/// The class Rojo infers from an instance name and its parent.
+///
+/// Kept in sync with Rojo's `infer_class_name`: only these three positions use
+/// the name as a class.
+fn infer_class_name(name: &str, parent_class: Option<&str>) -> Option<String> {
+    match parent_class? {
+        "DataModel" if ReflectionEngine::is_service_class(name) => Some(name.to_string()),
+        "StarterPlayer" if name == "StarterPlayerScripts" || name == "StarterCharacterScripts" => {
+            Some(name.to_string())
+        }
+        "Workspace" if name == "Terrain" => Some(name.to_string()),
+        _ => None,
+    }
 }
 
 fn nested_project_file(dir: &Path) -> Option<PathBuf> {
@@ -382,6 +663,7 @@ fn import_nested_project(
     relative_path: &Path,
     node: &mut NodeSpec,
     state: &mut ImportState,
+    parent_class: Option<&str>,
 ) -> Result<()> {
     let content = fs::read_to_string(project_file)?;
     let project: JsonValue = serde_json::from_str(&content).map_err(|error| {
@@ -407,7 +689,7 @@ fn import_nested_project(
         ),
     });
 
-    fill_node(project_dir, &tree, node, relative_path, state)
+    fill_node(project_dir, &tree, node, relative_path, state, parent_class)
 }
 
 fn import_source_directory(
@@ -415,6 +697,7 @@ fn import_source_directory(
     relative_path: &Path,
     node: &mut NodeSpec,
     state: &mut ImportState,
+    include_own_script: bool,
 ) -> Result<()> {
     let mut entries = fs::read_dir(source_dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
@@ -425,21 +708,26 @@ fn import_source_directory(
         apply_rojo_meta_file(meta_file, node, state, relative_path)?;
     }
 
-    for entry in &entries {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if let Some(kind) = crate::script_files::init_script_kind(&name) {
-            apply_script_kind(node, kind);
+    if include_own_script {
+        for entry in &entries {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if let Some(kind) = crate::script_files::init_script_kind(&name) {
+                apply_script_kind(node, kind);
+            }
         }
     }
 
     for entry in entries {
         let source_path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == "default.project.json" || name == "rovue.yaml" || name.ends_with(".meta.json") {
+        if is_rovue_project_file(&name) {
             continue;
         }
 
         if crate::script_files::init_script_kind(&name).is_some() {
+            if !include_own_script {
+                continue;
+            }
             add_file(
                 state,
                 relative_path.join("init.luau"),
@@ -464,6 +752,7 @@ fn import_source_directory(
                         &child_path,
                         &mut child_node,
                         state,
+                        None,
                     )?;
                     add_meta_file(state, &child_path, &child_node)?;
                     state.converted_instances += 1;
@@ -508,7 +797,7 @@ fn import_node_from_source_directory(
     for entry in entries {
         let source_path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.ends_with(".meta.json") {
+        if is_rovue_project_file(&name) {
             continue;
         }
         if crate::script_files::init_script_kind(&name).is_some() {
@@ -533,6 +822,7 @@ fn import_node_from_source_directory(
                         &child_path,
                         &mut child_node,
                         state,
+                        None,
                     )?;
                     add_meta_file(state, &child_path, &child_node)?;
                     state.converted_instances += 1;
@@ -548,6 +838,18 @@ fn import_node_from_source_directory(
     }
 
     Ok(())
+}
+
+/// Files that belong to a Rovue project rather than to a Rojo one.
+///
+/// `rovue export rojo` only adds `default.project.json` to an existing project;
+/// the source directories keep their `meta.yaml` files. Reimporting that
+/// projection must ignore them instead of copying them to `unconverted/`.
+fn is_rovue_project_file(name: &str) -> bool {
+    name == "meta.yaml"
+        || name == "rovue.yaml"
+        || name == "default.project.json"
+        || name.ends_with(".meta.json")
 }
 
 /// `Foo.meta.json`, `init.meta.json` and friends, keyed by the instance they
@@ -610,9 +912,13 @@ fn import_json_model_children(
     relative_path: &Path,
     state: &mut ImportState,
 ) -> Result<()> {
+    // Two children may share a Roblox name inside a model. Directories cannot,
+    // so the names are made unique and the real name is kept in `meta.yaml`.
+    let mut used = HashSet::new();
     for child in &model.children {
         let name = child.effective_name().to_string();
-        let child_path = relative_path.join(&name);
+        let storage_name = unique_model_name(&name, &child.class_name, &mut used);
+        let child_path = relative_path.join(&storage_name);
         let mut child_node = NodeSpec {
             name,
             class_name: "Folder".to_string(),
@@ -627,6 +933,21 @@ fn import_json_model_children(
         import_json_model_children(child, &child_path, state)?;
     }
     Ok(())
+}
+
+/// Allocate a directory name for a model child whose Roblox name may repeat.
+///
+/// The first copy keeps `Handle`; the next becomes `Handle-1`, matching the
+/// symmetric names [`crate::naming::normalize_siblings`] gives on disk.
+fn unique_model_name(raw_name: &str, fallback: &str, used: &mut HashSet<String>) -> String {
+    let base = crate::naming::sanitize_storage_name(raw_name, fallback);
+    let mut name = base.clone();
+    let mut suffix = 1;
+    while !used.insert(name.to_lowercase()) {
+        name = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    name
 }
 
 /// A `$path` pointing straight at a file still has a sidecar next to it.
@@ -672,6 +993,14 @@ fn import_source_file(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
+
+    // `rovue export rojo` writes a projection next to a Rovue project that
+    // still holds its `meta.yaml`/`rovue.yaml` files. Those describe the very
+    // instances this import is rebuilding, so they are not unsupported Rojo
+    // assets: skipping them makes a projection round-trip losslessly.
+    if is_rovue_project_file(name) {
+        return Ok(());
+    }
 
     if crate::json_model::is_json_model(source_file) {
         // A model file next to its siblings is an instance named after the
@@ -769,6 +1098,15 @@ fn apply_rojo_meta_file(
             node.properties.insert(canonical, json_to_yaml(value)?);
         }
     }
+    // A `*.meta.json` sidecar keeps attributes at the top level (`attributes`),
+    // unlike a project tree node, which uses `$attributes`.
+    if let Some(attributes) = value.get("attributes").and_then(JsonValue::as_object) {
+        let mut merged = node.attributes.take().unwrap_or_default();
+        for (key, value) in attributes {
+            merged.insert(key.clone(), json_to_yaml(value)?);
+        }
+        node.attributes = Some(merged);
+    }
     if value.get("ignoreUnknownInstances").is_some() {
         state.warnings.push(ImportIssue {
             path: relative_path.to_path_buf(),
@@ -779,9 +1117,15 @@ fn apply_rojo_meta_file(
 }
 
 fn add_meta_file(state: &mut ImportState, relative_path: &Path, node: &NodeSpec) -> Result<()> {
+    let directory_name = relative_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let meta = MetaFile {
         class_name: node.class_name.clone(),
-        name: None,
+        // Duplicate siblings live in `Foo`/`Foo-1` but keep the Roblox name in
+        // their meta, which is also how `import model` stores them.
+        name: name_override(&node.name, &directory_name),
         properties: node.properties.clone(),
         attributes: node.attributes.clone(),
         tags: node.tags.clone(),
@@ -921,7 +1265,8 @@ mod tests {
             .join("src/ReplicatedStorage/hello/init.luau")
             .exists());
         let config = RovueConfig::load_from_dir(&output).unwrap();
-        assert_eq!(config.effective_tree_rules()[0].src, PathBuf::from("."));
+        assert_eq!(config.root, PathBuf::from("src"));
+        assert_eq!(config.effective_tree_rules()[0].src, PathBuf::from("src"));
         assert_eq!(config.effective_tree_rules()[0].target, "game");
         assert!(root.path().join("default.project.json").exists());
     }
@@ -1137,7 +1482,7 @@ mod tests {
         fs::write(root.path().join("src/Util.luau"), "return {}").unwrap();
         fs::write(
             root.path().join("src/Util.meta.json"),
-            r#"{ "properties": { "Archivable": false } }"#,
+            r#"{ "properties": { "Archivable": false }, "attributes": { "Rarity": "Rare" } }"#,
         )
         .unwrap();
         let output = root.path().join("out");
@@ -1154,6 +1499,7 @@ mod tests {
         let meta = fs::read_to_string(output.join("src/ReplicatedStorage/Util/meta.yaml")).unwrap();
         assert!(meta.contains("ClassName: ModuleScript"), "{meta}");
         assert!(meta.contains("Archivable: false"), "{meta}");
+        assert!(meta.contains("Rarity: Rare"), "{meta}");
     }
 
     #[test]
@@ -1235,5 +1581,355 @@ mod tests {
             .join("src/ReplicatedStorage/Mounted/Handle/meta.yaml")
             .is_file());
         assert!(!output.join("src/ReplicatedStorage/Widget").exists());
+    }
+
+    #[test]
+    fn a_service_name_alone_is_enough_to_infer_the_class() {
+        let root = tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/rs/Shared")).unwrap();
+        fs::create_dir_all(root.path().join("src/sp")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+              "name": "Services",
+              "tree": {
+                "ReplicatedStorage": { "$path": "src/rs" },
+                "StarterPlayer": {
+                  "StarterPlayerScripts": { "$path": "src/sp" }
+                },
+                "Workspace": {
+                  "Camera": { "$className": "Camera" }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("services are inferred by name");
+
+        // Rojo treats a DataModel child named after a service class as that
+        // service; without inference the mount would be a Folder.
+        let storage = fs::read_to_string(output.join("src/ReplicatedStorage/meta.yaml")).unwrap();
+        assert!(
+            storage.contains("ClassName: ReplicatedStorage"),
+            "{storage}"
+        );
+        let scripts =
+            fs::read_to_string(output.join("src/StarterPlayer/StarterPlayerScripts/meta.yaml"))
+                .unwrap();
+        assert!(
+            scripts.contains("ClassName: StarterPlayerScripts"),
+            "{scripts}"
+        );
+        let camera = fs::read_to_string(output.join("src/Workspace/Camera/meta.yaml")).unwrap();
+        assert!(camera.contains("ClassName: Camera"), "{camera}");
+    }
+
+    #[test]
+    fn a_path_pointing_at_a_script_is_the_node_itself() {
+        let root = tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/Shared")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+              "tree": {
+                "ReplicatedStorage": {
+                  "$className": "ReplicatedStorage",
+                  "Shared": {
+                    "$className": "Folder",
+                    "Utility": { "$path": "src/Shared/Util.luau" },
+                    "Entry": { "$path": "src/Shared/Main.server.luau" }
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/Shared/Util.luau"), "return 1\n").unwrap();
+        fs::write(
+            root.path().join("src/Shared/Main.server.luau"),
+            "print(1)\n",
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("file paths describe their node");
+
+        // One instance per tree key, not a Folder wrapping the file's stem.
+        let utility =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Utility/meta.yaml"))
+                .unwrap();
+        assert!(utility.contains("ClassName: ModuleScript"), "{utility}");
+        assert_eq!(
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Utility/init.luau"))
+                .unwrap(),
+            "return 1\n"
+        );
+        assert!(!output
+            .join("src/ReplicatedStorage/Shared/Utility/Util")
+            .exists());
+
+        let entry = fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Entry/meta.yaml"))
+            .unwrap();
+        assert!(entry.contains("ClassName: Script"), "{entry}");
+        assert_eq!(
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Entry/init.luau"))
+                .unwrap(),
+            "print(1)\n"
+        );
+    }
+
+    #[test]
+    fn duplicate_names_inside_a_model_keep_their_roblox_name() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ReplicatedStorage":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("src/Twins.model.json"),
+            r#"{
+              "ClassName": "Folder",
+              "Children": [
+                { "Name": "Handle", "ClassName": "Part" },
+                { "Name": "Handle", "ClassName": "MeshPart" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("duplicate model children are storage-aliased");
+
+        let first = fs::read_to_string(output.join("src/ReplicatedStorage/Twins/Handle/meta.yaml"))
+            .unwrap();
+        assert!(first.contains("ClassName: Part"), "{first}");
+        // The first copy keeps the directory name, so it needs no override.
+        assert!(!first.contains("Name: Handle"), "{first}");
+        let second =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Twins/Handle-1/meta.yaml"))
+                .unwrap();
+        assert!(second.contains("ClassName: MeshPart"), "{second}");
+        assert!(second.contains("Name: Handle"), "{second}");
+    }
+
+    #[test]
+    fn a_path_on_the_tree_root_mirrors_the_directory_into_src() {
+        let root = tempdir().unwrap();
+        fs::create_dir_all(root.path().join("lib/Shared")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"name":"Library","tree":{"$path":"lib"}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("lib/Shared/init.luau"), "return {}\n").unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("a root `$path` is imported");
+
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let shared = fs::read_to_string(output.join("src/Shared/meta.yaml")).unwrap();
+        assert!(shared.contains("ClassName: ModuleScript"), "{shared}");
+        assert!(
+            !output.join("src/meta.yaml").exists(),
+            "the DataModel is not a directory"
+        );
+    }
+
+    #[test]
+    fn reimporting_a_rovue_generated_projection_is_not_lossy() {
+        let root = tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/ReplicatedStorage/Shared/Util")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+              "name": "Projection",
+              "tree": {
+                "$className": "DataModel",
+                "ReplicatedStorage": {
+                  "$className": "ReplicatedStorage",
+                  "Shared": { "$path": "src/ReplicatedStorage/Shared" }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        // What `rovue export rojo` leaves on disk: the Rovue tree plus the
+        // projection. `meta.yaml` is the source of truth, not a Rojo asset.
+        fs::write(
+            root.path().join("src/ReplicatedStorage/Shared/meta.yaml"),
+            "ClassName: Folder\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path()
+                .join("src/ReplicatedStorage/Shared/Util/meta.yaml"),
+            "ClassName: ModuleScript\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path()
+                .join("src/ReplicatedStorage/Shared/Util/init.luau"),
+            "return {}\n",
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("a projection reimports without --allow-lossy");
+
+        assert!(
+            report.unsupported_files.is_empty(),
+            "{:?}",
+            report.unsupported_files
+        );
+        assert!(output
+            .join("src/ReplicatedStorage/Shared/Util/meta.yaml")
+            .is_file());
+        assert_eq!(
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Util/init.luau")).unwrap(),
+            "return {}\n"
+        );
+    }
+
+    #[test]
+    fn a_project_child_override_refines_the_path_snapshot() {
+        let root = tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/Shared/Hud")).unwrap();
+        fs::create_dir_all(root.path().join("src/Shared/Main")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+              "tree": {
+                "ReplicatedStorage": {
+                  "Shared": {
+                    "$path": "src/Shared",
+                    "Hud": { "$className": "LocalScript" },
+                    "Main": {
+                      "$className": "Script",
+                      "$properties": { "Disabled": true }
+                    }
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("src/Shared/Hud/meta.yaml"),
+            "ClassName: ModuleScript\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("src/Shared/Hud/init.luau"), "print(1)\n").unwrap();
+        fs::write(
+            root.path().join("src/Shared/Main/meta.yaml"),
+            "ClassName: ModuleScript\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("src/Shared/Main/init.luau"), "print(2)\n").unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("project children merge over the `$path` snapshot");
+
+        // Rojo's project children override the snapshot's class instead of
+        // creating a second instance with that name.
+        let hud =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Hud/meta.yaml")).unwrap();
+        assert!(hud.contains("ClassName: LocalScript"), "{hud}");
+        assert_eq!(
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Hud/init.luau")).unwrap(),
+            "print(1)\n"
+        );
+
+        let main =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Shared/Main/meta.yaml")).unwrap();
+        assert!(main.contains("ClassName: Script"), "{main}");
+        assert!(main.contains("Disabled: true"), "{main}");
+    }
+
+    #[test]
+    fn instance_names_that_cannot_be_paths_keep_their_roblox_name() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+              "tree": {
+                "ReplicatedStorage": {
+                  "Bad/Name": { "$className": "Part" },
+                  "Colon:Name": { "$className": "Folder" },
+                  "CON": { "$className": "Folder" },
+                  "Tagged": {
+                    "$className": "Part",
+                    "$attributes": { "Rarity": "Rare" }
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("unsafe names are stored under safe directory names");
+
+        for (directory, name) in [
+            ("Bad_Name", "Bad/Name"),
+            ("Colon_Name", "Colon:Name"),
+            ("CON_", "CON"),
+        ] {
+            let meta = fs::read_to_string(
+                output.join(format!("src/ReplicatedStorage/{directory}/meta.yaml")),
+            )
+            .unwrap_or_else(|_| panic!("missing meta for {directory}"));
+            assert!(meta.contains(&format!("Name: {name}")), "{meta}");
+        }
+
+        let tagged =
+            fs::read_to_string(output.join("src/ReplicatedStorage/Tagged/meta.yaml")).unwrap();
+        assert!(tagged.contains("Rarity: Rare"), "{tagged}");
     }
 }

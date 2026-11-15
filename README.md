@@ -291,10 +291,13 @@ rovue export rojo --check       # CI: fail when the projection drifted
   `rovue serve --no-sourcemap` disables the automatic file.
 - **roblox-ts** reads `default.project.json` (`tsconfig.rbxts.rojo`). Build the
   place with `rovue build` instead of `rojo build`; the mounts are identical.
-- **Wally** packages mount with `export rojo`, `wally install` keeps working,
-  and `wally-package-types --sourcemap sourcemap.json Packages/` reads the same
-  file. `rovue import rojo` follows a package's nested `default.project.json`,
-  so `Packages/<pkg>` stays `Packages.<pkg>`.
+- **Wally** packages mount with `export rojo`, and
+  `wally-package-types --sourcemap sourcemap.json Packages/` reads the same
+  file. `rovue import rojo` follows a package's nested
+  `default.project.json`, so `Packages/<pkg>` stays `Packages.<pkg>`.
+  `rovue build` and sync read the Rovue layout, so a package installed as a
+  nested Rojo project is flattened by the importer rather than resolved at
+  build time.
 - **Tarmac** output (`.rbxm`) is picked up by `rovue build` as an instance named
   after the file, and so is a hand-written Rojo `*.model.json`. Live sync of
   model files is not supported yet: build them.
