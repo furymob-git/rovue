@@ -61,19 +61,51 @@ impl ProjectParser {
 
         for dir_path in node_paths {
             let meta_path = dir_path.join("meta.yaml");
-            let init_path = dir_path.join("init.luau");
 
-            let meta = if meta_path.exists() {
+            let init_script = crate::script_files::find_init_script(&dir_path);
+
+            let mut meta = if meta_path.exists() {
                 MetaFile::load_from_file(&meta_path)?
             } else {
-                MetaFile::new("Folder")
+                // Without a `meta.yaml` the file name is the only description:
+                // an `init.plugin.luau` is a `Script` whose `RunContext` is
+                // `Plugin`, an `init.luau` a `ModuleScript`, and so on. This is
+                // the same inference the sourcemap and the Rojo projection use.
+                let mut meta = MetaFile::new(
+                    init_script
+                        .as_ref()
+                        .map(|(_, kind)| kind.class_name())
+                        .unwrap_or("Folder"),
+                );
+                if let Some((_, kind)) = init_script.as_ref() {
+                    if let Some(context) = kind.run_context() {
+                        meta.properties.insert(
+                            "RunContext".to_string(),
+                            serde_yaml::Value::String(context.to_string()),
+                        );
+                    }
+                }
+                meta
             };
 
-            let script_content = if init_path.exists() {
-                Some(fs::read_to_string(&init_path)?)
-            } else {
-                None
+            let script_content = match &init_script {
+                Some((path, _)) => Some(fs::read_to_string(path)?),
+                None => None,
             };
+
+            // A `meta.yaml` written before plugin scripts were supported may
+            // still say `Script` for an `init.plugin.luau`. Only a missing
+            // context is filled in, and only for a `Script`: an explicit class
+            // or `RunContext` always wins.
+            if meta_path.exists() && meta.class_name.eq_ignore_ascii_case("Script") {
+                if let Some((_, kind)) = init_script.as_ref() {
+                    if let Some(context) = kind.run_context() {
+                        meta.properties
+                            .entry("RunContext".to_string())
+                            .or_insert_with(|| serde_yaml::Value::String(context.to_string()));
+                    }
+                }
+            }
 
             let name = meta.name.clone().unwrap_or_else(|| {
                 dir_path
@@ -146,5 +178,29 @@ mod tests {
             "no node outside the sync source: {:?}",
             dom.nodes.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn without_a_meta_file_the_init_script_name_describes_the_instance() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("Plugin")).unwrap();
+        std::fs::write(root.join("Plugin/init.plugin.luau"), "return nil\n").unwrap();
+        std::fs::create_dir_all(root.join("Module")).unwrap();
+        std::fs::write(root.join("Module/init.luau"), "return {}\n").unwrap();
+
+        let dom = ProjectParser::parse_directory(root).unwrap();
+
+        let plugin = dom.get_node(&root.join("Plugin")).expect("plugin node");
+        assert_eq!(plugin.class_name, "Script");
+        assert_eq!(
+            plugin.properties.get("RunContext"),
+            Some(&serde_yaml::Value::String("Plugin".to_string()))
+        );
+        assert_eq!(plugin.script_content.as_deref(), Some("return nil\n"));
+
+        let module = dom.get_node(&root.join("Module")).expect("module node");
+        assert_eq!(module.class_name, "ModuleScript");
+        assert!(module.properties.is_empty());
     }
 }

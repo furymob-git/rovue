@@ -13,8 +13,9 @@ This is the initial compatibility baseline for Rovue. A feature is only marked *
 | Attributes | Not yet from Rojo sidecars | Full | Full | Partial | Supported by Rovue metadata and the sync payload. |
 | CollectionService tags | `$tags` supported | Full | Full | Full | Imported from Rojo tree metadata when present. |
 | Module scripts | Full | Full | Full | Full | `.lua`, `.luau` and `init.lua` conventions are converted to `init.luau`. |
-| Server scripts | Full | Full | Full | Full | `.server.lua` and `init.server.lua` become `Script`. |
-| Client scripts | Full | Full | Full | Full | `.client.lua` and `init.client.lua` become `LocalScript`. |
+| Server scripts | Full | Full | Full | Full | `.server.lua` and `init.server.lua` (or `.luau`) become `Script`. |
+| Client scripts | Full | Full | Full | Full | `.client.lua` and `init.client.lua` (or `.luau`) become `LocalScript`. |
+| Plugin scripts | Full | Full | Full | Full | `.plugin.lua`/`.plugin.luau` become a `Script` with `RunContext = Plugin`; the sourcemap, the builder and the Rojo projection agree on that. |
 | Initial sync | N/A | Full | N/A | Full | The server sends the parsed disk tree after connection. |
 | Bidirectional sync | N/A | Partial | Partial | Partial | Echo suppression and buffering exist; conflict policy and end-to-end coverage are still evolving. |
 | Renames and moves | N/A | Full | Full | Partial | A move arrives as a rename rather than a removal plus an addition, so the instance keeps exactly one copy; when the destination already exists (the batch has no order) the two copies are merged instead of failing. The plugin's half still needs a live Studio run. |
@@ -33,8 +34,13 @@ Supported by:
 - `$path` pointing to a directory or script;
 - folders;
 - `init.lua`, `init.luau`;
-- `init.server.lua`, `init.client.lua`;
-- `*.lua`, `*.luau`, `*.server.lua`, `*.client.lua`.
+- `init.server.lua`, `init.server.luau`, `init.client.lua`, `init.client.luau`;
+- `init.plugin.lua`, `init.plugin.luau`, and the same suffixes on a file name
+  (`Foo.plugin.luau`), which become a `Script` with `RunContext = Plugin`;
+- `*.lua`, `*.luau`, `*.server.lua`, `*.server.luau`, `*.client.lua`,
+  `*.client.luau`;
+- `init.meta.json` and per-file sidecars such as `Foo.meta.json`, applied to the
+  instance they sit next to.
 
 The importer currently rejects unsupported files by default. With explicit `--allow-lossy`, unsupported files are copied under `unconverted/` and listed in `.rovue-import-report.json`; they are not presented as synchronized Roblox instances.
 
@@ -44,7 +50,6 @@ module container Rojo gives it instead of gaining a `src` segment.
 
 Not yet converted:
 
-- per-file Rojo meta sidecars such as `foo.meta.json`;
 - `.rbxm`, `.rbxmx` and `.model.json` source assets, which are reported and not
   copied (the builder reads `.rbxm`/`.rbxmx` already in a Rovue tree);
 - localization and arbitrary data files;

@@ -64,6 +64,21 @@ folder containing `rovue.yaml`, then use the **Rovue: Setup** view. A `rovue`
 found on `PATH`, a `rovue.executablePath` setting, or a `target/release` build
 always takes precedence over the managed copy.
 
+### With Rokit
+
+[Rokit](https://github.com/rojo-rbx/rokit) can manage the CLI the same way it
+manages Rojo, Wally or Lune:
+
+```bash
+rokit add furymob-git/rovue
+```
+
+The release archives are named `rovue-<tag>-cli-<platform>.<ext>` for
+`windows-x64`, `linux-x64`, `macos-x64` and `macos-arm64`, which is what Rokit's
+GitHub source reads to pick the right download. `rokit install` then restores
+the pinned version on a fresh clone, and Studio tooling sees `rovue` on the
+toolchain `PATH` like any other tool.
+
 ### From source
 
 One script builds the CLI and offers the optional install steps (CLI, Studio
@@ -281,9 +296,10 @@ rovue export rojo --check       # CI: fail when the projection drifted
   so `Packages/<pkg>` stays `Packages.<pkg>`.
 - **Tarmac** output (`.rbxm`) is picked up by `rovue build` as an instance named
   after the file. Live sync of model files is not supported yet: build them.
-- **CI / Rokit**: `rovue plugin install` replaces `rojo plugin install`, and
-  `rovue upload` replaces `rojo upload` (`place_id:` in `rovue.yaml`,
-  `ROVUE_API_KEY` or `~/.rovue/credentials.json`).
+- **CI / Rokit**: `rokit add furymob-git/rovue` installs the CLI,
+  `rovue plugin install` replaces `rojo plugin install`, and `rovue upload`
+  replaces `rojo upload` (`place_id:` in `rovue.yaml`, `ROVUE_API_KEY` or
+  `~/.rovue/credentials.json`).
 - **`rojo syncback`**: `rovue syncback place.rbxl` writes a place file back into
   the project's `tree:` directories (`meta.yaml` + `init.luau`). It refuses to
   overwrite a non-empty target without `--force`, so a mistaken run cannot eat

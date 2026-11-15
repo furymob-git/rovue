@@ -159,6 +159,12 @@ fn mount(
         object.insert("$className".to_string(), Value::String(class_name));
     }
 
+    if let Some(run_context) = explicit_run_context(dir) {
+        let mut properties = Map::new();
+        properties.insert("RunContext".to_string(), run_context);
+        object.insert("$properties".to_string(), Value::Object(properties));
+    }
+
     if let Ok(meta) = MetaFile::load_from_file(&dir.join("meta.yaml")) {
         if let Some(name) = meta.name.as_deref().map(str::trim) {
             if !name.is_empty() && name != last {
@@ -185,16 +191,31 @@ fn explicit_class_name(dir: &Path) -> Option<String> {
 }
 
 fn inferred_class_name(dir: &Path) -> &'static str {
-    let has = |name: &str| dir.join(name).is_file();
-    if has("init.server.luau") || has("init.server.lua") {
-        "Script"
-    } else if has("init.client.luau") || has("init.client.lua") {
-        "LocalScript"
-    } else if has("init.luau") || has("init.lua") {
-        "ModuleScript"
-    } else {
-        "Folder"
+    crate::script_files::find_init_script(dir)
+        .map(|(_, kind)| kind.class_name())
+        .unwrap_or("Folder")
+}
+
+/// `RunContext` is a property, not a class: Rojo only knows it from an
+/// `init.plugin.luau` file name. A project that stores the plugin entry point as
+/// `init.luau` (the Rovue canonical layout) has to say so explicitly or Rojo
+/// would build a `ModuleScript`.
+fn explicit_run_context(dir: &Path) -> Option<serde_json::Value> {
+    let meta = MetaFile::load_from_file(&dir.join("meta.yaml")).ok()?;
+    if !meta.class_name.eq_ignore_ascii_case("Script") {
+        return None;
     }
+    if crate::script_files::find_init_script(dir)
+        .is_some_and(|(_, kind)| kind.run_context().is_some())
+    {
+        return None;
+    }
+    let value = meta.properties.get("RunContext")?;
+    let text = match value {
+        serde_yaml::Value::String(text) => text.clone(),
+        other => serde_yaml::to_string(other).ok()?.trim().to_string(),
+    };
+    (!text.is_empty()).then(|| serde_json::Value::String(text))
 }
 
 fn ensure_containers<'a>(
@@ -470,5 +491,51 @@ mod tests {
             export.project["tree"]["ReplicatedStorage"]["Shared"]["$path"],
             "a"
         );
+    }
+
+    #[test]
+    fn a_plugin_script_file_needs_no_class_or_run_context() {
+        let dir = project(
+            "plugin-file",
+            "tree:\n  - src: src\n    target: game.ServerScriptService\n",
+            &[("src/init.plugin.luau", "return nil\n")],
+        );
+
+        let project = export(
+            &dir,
+            "tree:\n  - src: src\n    target: game.ServerScriptService\n",
+        );
+
+        // Rojo infers `Script` + `RunContext = Plugin` from the file name, so
+        // the mount must not add anything on top.
+        let mount = &project["tree"]["ServerScriptService"];
+        assert!(mount.get("$className").is_none(), "{mount}");
+        assert!(mount.get("$properties").is_none(), "{mount}");
+    }
+
+    #[test]
+    fn a_plugin_script_stored_as_init_luau_says_so_with_properties() {
+        let dir = project(
+            "plugin-meta",
+            "tree:\n  - src: src\n    target: game.ServerScriptService\n",
+            &[
+                ("src/init.luau", "return nil\n"),
+                (
+                    "src/meta.yaml",
+                    "ClassName: Script\nProperties:\n  RunContext: Plugin\n",
+                ),
+            ],
+        );
+
+        let project = export(
+            &dir,
+            "tree:\n  - src: src\n    target: game.ServerScriptService\n",
+        );
+
+        // Without `$properties` Rojo would build a `ModuleScript`, and the
+        // generated place would disagree with `rovue build`.
+        let mount = &project["tree"]["ServerScriptService"];
+        assert_eq!(mount["$className"], "Script");
+        assert_eq!(mount["$properties"]["RunContext"], "Plugin");
     }
 }

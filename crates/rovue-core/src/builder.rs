@@ -1099,4 +1099,43 @@ mod tests {
             .expect("model contents");
         assert_eq!(child.class, "Part");
     }
+
+    #[test]
+    fn a_plugin_script_builds_with_the_plugin_run_context() {
+        let temp = tempdir().unwrap();
+        let src = temp.path().join("src");
+        let entry = src.join("ServerScriptService").join("Entry");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join("init.plugin.luau"), "return nil\n").unwrap();
+
+        let parsed_dom = ProjectParser::parse_directory(&src).unwrap();
+        let (weak_dom, _roots) = ProjectBuilder::build_place_dom(&parsed_dom, &src).unwrap();
+
+        let data_model = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let service = data_model
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "ServerScriptService")
+            .expect("ServerScriptService");
+        let entry = service
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "Entry")
+            .expect("plugin entry point");
+
+        assert_eq!(entry.class, "Script");
+        // `RunContext` is an enum; the builder maps the meta string through the
+        // reflection engine, so assert the observable outcome rather than the
+        // internal key spelling.
+        assert!(
+            entry
+                .properties
+                .keys()
+                .any(|key| key.as_str().eq_ignore_ascii_case("RunContext")),
+            "RunContext must reach the instance: {:?}",
+            entry.properties.keys().collect::<Vec<_>>()
+        );
+    }
 }

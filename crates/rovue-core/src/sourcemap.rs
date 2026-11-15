@@ -161,17 +161,16 @@ impl SourcemapGenerator {
 
     fn parse_dir(dir: &Path, project_dir: &Path) -> Result<SourcemapNode> {
         let meta = MetaFile::load_from_file(&dir.join("meta.yaml")).ok();
-        let has_init = dir.join("init.luau").is_file() || dir.join("init.lua").is_file();
+        let init_script = crate::script_files::find_init_script(dir);
 
         let class_name = meta
             .as_ref()
             .map(|meta| meta.class_name.clone())
             .unwrap_or_else(|| {
-                if has_init {
-                    "ModuleScript".to_string()
-                } else {
-                    "Folder".to_string()
-                }
+                init_script
+                    .as_ref()
+                    .map(|(_, kind)| kind.class_name().to_string())
+                    .unwrap_or_else(|| "Folder".to_string())
             });
 
         let name = meta
@@ -185,13 +184,12 @@ impl SourcemapGenerator {
                     .unwrap_or_else(|| "Root".to_string())
             });
 
-        let mut file_paths = Vec::new();
-        for file in ["init.luau", "init.lua"] {
-            let path = dir.join(file);
-            if path.is_file() {
-                file_paths.push(relative_path_string(&path, project_dir));
-            }
-        }
+        // luau-lsp opens the file that holds the script; `init.plugin.luau` and
+        // friends describe the same node as `init.luau` does.
+        let file_paths = init_script
+            .map(|(path, _)| relative_path_string(&path, project_dir))
+            .into_iter()
+            .collect();
 
         Ok(SourcemapNode {
             name,
@@ -471,6 +469,34 @@ mod tests {
         let service = map.find_child("ServerScriptService").expect("service");
         let node = service.find_child("Bootstrap").expect("renamed node");
         assert_eq!(node.class_name, "Script");
+    }
+
+    #[test]
+    fn a_plugin_script_is_a_script_with_its_file_path() {
+        let dir = project(
+            "plugin",
+            "name: Demo\n",
+            &[
+                (
+                    "src/ServerScriptService/Entry/init.plugin.luau",
+                    "return nil\n",
+                ),
+                (
+                    "src/ServerScriptService/Entry/meta.yaml",
+                    "ClassName: Script\n",
+                ),
+            ],
+        );
+
+        let map = generate(&dir, "name: Demo\n");
+        let entry = map
+            .child_path("ServerScriptService/Entry")
+            .expect("plugin node");
+        assert_eq!(entry.class_name, "Script");
+        assert_eq!(
+            entry.file_paths,
+            vec!["src/ServerScriptService/Entry/init.plugin.luau".to_string()]
+        );
     }
 
     #[test]

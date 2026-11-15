@@ -341,7 +341,8 @@ fn fill_node(
                 None => import_source_directory(&source, relative_path, node, state)?,
             }
         } else if source.is_file() {
-            import_source_file(&source, relative_path, node, state)?;
+            let sidecar = sidecar_for_file(&source);
+            import_source_file(&source, relative_path, node, sidecar.as_deref(), state)?;
         } else {
             return Err(RovueError::Generic(format!(
                 "Rojo source path '{}' at '{}' does not exist",
@@ -411,16 +412,17 @@ fn import_source_directory(
 ) -> Result<()> {
     let mut entries = fs::read_dir(source_dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
+    let sidecars = rojo_sidecars(&entries);
+
+    // `init.meta.json` describes this directory's own instance.
+    if let Some(meta_file) = sidecars.get("init") {
+        apply_rojo_meta_file(meta_file, node, state, relative_path)?;
+    }
 
     for entry in &entries {
-        let source_path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == "init.meta.json" {
-            apply_rojo_meta_file(&source_path, node, state, relative_path)?;
-        } else if name.ends_with(".meta.json") {
-            mark_unsupported_meta_file(&source_path, state);
-        } else if is_init_script(&name) && !node.explicit_class {
-            node.class_name = script_class_name(&name);
+        if let Some(kind) = crate::script_files::init_script_kind(&name) {
+            apply_script_kind(node, kind);
         }
     }
 
@@ -431,7 +433,7 @@ fn import_source_directory(
             continue;
         }
 
-        if is_init_script(&name) {
+        if crate::script_files::init_script_kind(&name).is_some() {
             add_file(
                 state,
                 relative_path.join("init.luau"),
@@ -440,7 +442,7 @@ fn import_source_directory(
             state.converted_scripts += 1;
         } else if source_path.is_dir() {
             let child_path = relative_path.join(&name);
-            let child_node = NodeSpec {
+            let mut child_node = NodeSpec {
                 name: name.clone(),
                 class_name: "Folder".to_string(),
                 properties: BTreeMap::new(),
@@ -449,15 +451,14 @@ fn import_source_directory(
             };
             match nested_project_file(&source_path) {
                 Some(nested) => {
-                    let mut nested_node = child_node;
                     import_nested_project(
                         &nested,
                         &source_path,
                         &child_path,
-                        &mut nested_node,
+                        &mut child_node,
                         state,
                     )?;
-                    add_meta_file(state, &child_path, &nested_node)?;
+                    add_meta_file(state, &child_path, &child_node)?;
                     state.converted_instances += 1;
                 }
                 None => {
@@ -465,7 +466,8 @@ fn import_source_directory(
                 }
             }
         } else {
-            import_source_file(&source_path, relative_path, node, state)?;
+            let sidecar = sidecars.get(script_stem(&name)).map(PathBuf::as_path);
+            import_source_file(&source_path, relative_path, node, sidecar, state)?;
         }
     }
 
@@ -480,34 +482,16 @@ fn import_node_from_source_directory(
 ) -> Result<()> {
     let mut entries = fs::read_dir(source_dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
+    let sidecars = rojo_sidecars(&entries);
 
-    let mut init_script = None;
-    for entry in &entries {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_init_script(&name) {
-            init_script = Some(entry.path());
-            break;
-        }
-    }
-
-    if let Some(script) = init_script {
-        if !node.explicit_class {
-            node.class_name = script_class_name(
-                script
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("init.lua"),
-            );
-        }
+    if let Some(meta_file) = sidecars.get("init") {
+        apply_rojo_meta_file(meta_file, &mut node, state, &relative_path)?;
     }
 
     for entry in &entries {
-        let source_path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == "init.meta.json" {
-            apply_rojo_meta_file(&source_path, &mut node, state, &relative_path)?;
-        } else if name.ends_with(".meta.json") {
-            mark_unsupported_meta_file(&source_path, state);
+        if let Some(kind) = crate::script_files::init_script_kind(&name) {
+            apply_script_kind(&mut node, kind);
         }
     }
 
@@ -520,13 +504,13 @@ fn import_node_from_source_directory(
         if name.ends_with(".meta.json") {
             continue;
         }
-        if is_init_script(&name) {
+        if crate::script_files::init_script_kind(&name).is_some() {
             let content = fs::read(&source_path)?;
             add_file(state, relative_path.join("init.luau"), content)?;
             state.converted_scripts += 1;
         } else if source_path.is_dir() {
             let child_path = relative_path.join(&name);
-            let child_node = NodeSpec {
+            let mut child_node = NodeSpec {
                 name: name.clone(),
                 class_name: "Folder".to_string(),
                 properties: BTreeMap::new(),
@@ -535,15 +519,14 @@ fn import_node_from_source_directory(
             };
             match nested_project_file(&source_path) {
                 Some(nested) => {
-                    let mut nested_node = child_node;
                     import_nested_project(
                         &nested,
                         &source_path,
                         &child_path,
-                        &mut nested_node,
+                        &mut child_node,
                         state,
                     )?;
-                    add_meta_file(state, &child_path, &nested_node)?;
+                    add_meta_file(state, &child_path, &child_node)?;
                     state.converted_instances += 1;
                 }
                 None => {
@@ -551,17 +534,71 @@ fn import_node_from_source_directory(
                 }
             }
         } else {
-            import_source_file(&source_path, &relative_path, &mut node, state)?;
+            let sidecar = sidecars.get(script_stem(&name)).map(PathBuf::as_path);
+            import_source_file(&source_path, &relative_path, &mut node, sidecar, state)?;
         }
     }
 
     Ok(())
 }
 
+/// `Foo.meta.json`, `init.meta.json` and friends, keyed by the instance they
+/// describe. Rojo names them after the file or directory they sit next to.
+fn rojo_sidecars(entries: &[fs::DirEntry]) -> BTreeMap<String, PathBuf> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let stem = name.strip_suffix(".meta.json")?;
+            (!stem.is_empty()).then(|| (stem.to_string(), entry.path()))
+        })
+        .collect()
+}
+
+/// The instance name a script file produces, used to find its sidecar.
+fn script_stem(name: &str) -> &str {
+    crate::script_files::sibling_script(name)
+        .map(|(stem, _)| stem)
+        .unwrap_or(name)
+}
+
+/// A `$path` pointing straight at a file still has a sidecar next to it.
+fn sidecar_for_file(source: &Path) -> Option<PathBuf> {
+    let name = source.file_name()?.to_str()?;
+    let stem = if crate::script_files::init_script_kind(name).is_some() {
+        "init".to_string()
+    } else {
+        crate::script_files::sibling_script(name)
+            .map(|(stem, _)| stem.to_string())
+            .unwrap_or_else(|| {
+                name.rsplit_once('.')
+                    .map(|(stem, _)| stem.to_string())
+                    .unwrap_or_else(|| name.to_string())
+            })
+    };
+    let candidate = source.with_file_name(format!("{stem}.meta.json"));
+    candidate.is_file().then_some(candidate)
+}
+
+/// Apply the class (and plugin `RunContext`) implied by a script file name.
+fn apply_script_kind(node: &mut NodeSpec, kind: crate::script_files::ScriptKind) {
+    if !node.explicit_class {
+        node.class_name = kind.class_name().to_string();
+    }
+    if let Some(context) = kind.run_context() {
+        if node.class_name.eq_ignore_ascii_case("Script") {
+            node.properties
+                .entry("RunContext".to_string())
+                .or_insert_with(|| YamlValue::String(context.to_string()));
+        }
+    }
+}
+
 fn import_source_file(
     source_file: &Path,
     parent_relative_path: &Path,
     parent: &mut NodeSpec,
+    sidecar: Option<&Path>,
     state: &mut ImportState,
 ) -> Result<()> {
     let name = source_file
@@ -569,10 +606,8 @@ fn import_source_file(
         .and_then(|name| name.to_str())
         .unwrap_or_default();
 
-    if is_init_script(name) {
-        if !parent.explicit_class {
-            parent.class_name = script_class_name(name);
-        }
+    if let Some(kind) = crate::script_files::init_script_kind(name) {
+        apply_script_kind(parent, kind);
         add_file(
             state,
             parent_relative_path.join("init.luau"),
@@ -582,16 +617,26 @@ fn import_source_file(
         return Ok(());
     }
 
-    if is_script(name) {
-        let (instance_name, class_name) = script_instance(name);
+    if let Some((instance_name, kind)) = crate::script_files::sibling_script(name) {
         let child_path = parent_relative_path.join(instance_name);
-        let child = NodeSpec {
+        let mut child = NodeSpec {
             name: instance_name.to_string(),
-            class_name,
+            class_name: kind.class_name().to_string(),
             properties: BTreeMap::new(),
             tags: None,
             explicit_class: true,
         };
+        if let Some(context) = kind.run_context() {
+            child.properties.insert(
+                "RunContext".to_string(),
+                YamlValue::String(context.to_string()),
+            );
+        }
+        // A sidecar sits next to the script and may refine the class or add
+        // properties (`Foo.meta.json` for `Foo.luau`).
+        if let Some(sidecar) = sidecar {
+            apply_rojo_meta_file(sidecar, &mut child, state, &child_path)?;
+        }
         add_meta_file(state, &child_path, &child)?;
         add_file(state, child_path.join("init.luau"), fs::read(source_file)?)?;
         state.converted_instances += 1;
@@ -608,14 +653,6 @@ fn import_source_file(
     });
     state.unsupported_sources.push(source_file.to_path_buf());
     Ok(())
-}
-
-fn mark_unsupported_meta_file(path: &Path, state: &mut ImportState) {
-    state.unsupported_files.push(ImportIssue {
-        path: path.to_path_buf(),
-        reason: "Per-file Rojo meta sidecars are not converted yet".to_string(),
-    });
-    state.unsupported_sources.push(path.to_path_buf());
 }
 
 fn apply_rojo_meta_file(
@@ -752,43 +789,6 @@ fn safe_source_path(project_root: &Path, source_path: &str) -> Result<PathBuf> {
 
 fn json_to_yaml(value: &JsonValue) -> Result<YamlValue> {
     serde_yaml::to_value(value).map_err(Into::into)
-}
-
-fn is_script(name: &str) -> bool {
-    [".lua", ".luau", ".server.lua", ".client.lua"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
-}
-
-fn is_init_script(name: &str) -> bool {
-    matches!(
-        name,
-        "init.lua" | "init.luau" | "init.server.lua" | "init.client.lua"
-    )
-}
-
-fn script_class_name(name: &str) -> String {
-    if name.ends_with(".server.lua") {
-        "Script".to_string()
-    } else if name.ends_with(".client.lua") {
-        "LocalScript".to_string()
-    } else {
-        "ModuleScript".to_string()
-    }
-}
-
-fn script_instance(name: &str) -> (&str, String) {
-    if let Some(name) = name.strip_suffix(".server.lua") {
-        (name, "Script".to_string())
-    } else if let Some(name) = name.strip_suffix(".client.lua") {
-        (name, "LocalScript".to_string())
-    } else if let Some(name) = name.strip_suffix(".luau") {
-        (name, "ModuleScript".to_string())
-    } else if let Some(name) = name.strip_suffix(".lua") {
-        (name, "ModuleScript".to_string())
-    } else {
-        (name, "ModuleScript".to_string())
-    }
 }
 
 #[cfg(test)]
@@ -983,5 +983,89 @@ mod tests {
         assert!(package.join("init.luau").exists());
         assert!(package.join("Extra/meta.yaml").exists());
         assert!(!package.join("src").exists());
+    }
+
+    #[test]
+    fn a_plugin_script_becomes_a_script_with_the_plugin_context() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ServerScriptService":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/init.plugin.luau"), "return nil").unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .unwrap();
+
+        let meta = fs::read_to_string(output.join("src/ServerScriptService/meta.yaml")).unwrap();
+        assert!(meta.contains("ClassName: Script"), "{meta}");
+        assert!(meta.contains("RunContext: Plugin"), "{meta}");
+        assert_eq!(
+            fs::read_to_string(output.join("src/ServerScriptService/init.luau")).unwrap(),
+            "return nil"
+        );
+    }
+
+    #[test]
+    fn a_luau_init_script_sets_the_class_like_the_lua_one() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ServerScriptService":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/init.server.luau"), "print('server')").unwrap();
+        let output = root.path().join("out");
+
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .unwrap();
+
+        let meta = fs::read_to_string(output.join("src/ServerScriptService/meta.yaml")).unwrap();
+        assert!(meta.contains("ClassName: Script"), "{meta}");
+    }
+
+    #[test]
+    fn a_per_file_meta_sidecar_refines_the_script_it_belongs_to() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{"tree":{"ReplicatedStorage":{"$path":"src"}}}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("src/Util.luau"), "return {}").unwrap();
+        fs::write(
+            root.path().join("src/Util.meta.json"),
+            r#"{ "properties": { "Archivable": false } }"#,
+        )
+        .unwrap();
+        let output = root.path().join("out");
+
+        let report = import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .expect("a sidecar is not a lossy file any more");
+
+        assert!(report.unsupported_files.is_empty());
+        let meta = fs::read_to_string(output.join("src/ReplicatedStorage/Util/meta.yaml")).unwrap();
+        assert!(meta.contains("ClassName: ModuleScript"), "{meta}");
+        assert!(meta.contains("Archivable: false"), "{meta}");
     }
 }

@@ -14,6 +14,7 @@ pub mod parser;
 pub mod protocol;
 pub mod reflection;
 pub mod schema;
+pub mod script_files;
 pub mod server;
 pub mod sourcemap;
 pub mod studio_catalog;
