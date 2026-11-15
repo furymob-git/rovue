@@ -1247,6 +1247,8 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "ureq",
+ "uuid",
  "walkdir",
 ]
 

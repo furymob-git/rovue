@@ -114,6 +114,37 @@ pub enum ExportFormat {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum PluginCommand {
+    #[command(about = "Build the Studio plugin and copy it into Roblox's Plugins folder")]
+    Install {
+        #[arg(
+            short,
+            long,
+            help = "Plugin project directory (default: ./plugin, then ./plugin/src)"
+        )]
+        source: Option<PathBuf>,
+
+        #[arg(long, value_name = "DIR", help = "Override the Studio Plugins folder")]
+        plugins_dir: Option<PathBuf>,
+
+        #[arg(long, help = "Replace an existing plugin build")]
+        force: bool,
+    },
+
+    #[command(about = "Remove the installed Studio plugin")]
+    Uninstall {
+        #[arg(long, value_name = "DIR", help = "Override the Studio Plugins folder")]
+        plugins_dir: Option<PathBuf>,
+    },
+
+    #[command(about = "Print the Studio Plugins folder Rovue installs into")]
+    Path {
+        #[arg(long, value_name = "DIR", help = "Override the Studio Plugins folder")]
+        plugins_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum Commands {
     #[command(about = "Initialize a new Rovue project")]
     Init {
@@ -209,6 +240,36 @@ pub enum Commands {
     Export {
         #[command(subcommand)]
         format: ExportFormat,
+    },
+
+    #[command(about = "Upload a built place to Roblox with Open Cloud")]
+    Upload {
+        #[arg(
+            short,
+            long,
+            help = "Place file to upload (default: build/<project>.rbxl, then <project>.rbxl)"
+        )]
+        file: Option<PathBuf>,
+
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Place id (default: `place_id` in rovue.yaml)"
+        )]
+        place: Option<u64>,
+
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "Open Cloud API key (default: ROVUE_API_KEY, then ~/.rovue/credentials.json)"
+        )]
+        api_key: Option<String>,
+    },
+
+    #[command(about = "Install or remove the Roblox Studio plugin")]
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
     },
 
     #[command(about = "Generate sourcemap.json for Luau LSP / Rojo extension")]
@@ -637,8 +698,26 @@ pub enum Commands {
     },
 }
 
+fn main() {
+    // clap's derive builds the whole command tree inside one function. In an
+    // unoptimized build that frame is large, and once the CLI grows past ~20
+    // subcommands it no longer fits Windows' 1 MiB main-thread stack: the
+    // process dies with "has overflowed its stack" before it can print `--help`.
+    // Running the CLI on a thread with a comfortable stack keeps `cargo run`
+    // working without forcing an opt-level on everyone.
+    let handle = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .name("rovue".to_string())
+        .spawn(cli_main)
+        .expect("failed to start the Rovue CLI thread");
+
+    if let Err(panic) = handle.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[tokio::main]
-async fn main() {
+async fn cli_main() {
     let subscriber_filter = tracing_subscriber::EnvFilter::try_from_env("RUST_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
     tracing_subscriber::fmt()
@@ -754,6 +833,24 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 compact,
             } => commands::export::execute_rojo(output, project, watch, !compact, json)?,
         },
+
+        Commands::Plugin { action } => match action {
+            PluginCommand::Install {
+                source,
+                plugins_dir,
+                force,
+            } => commands::plugin::install(source, plugins_dir, force, json)?,
+            PluginCommand::Uninstall { plugins_dir } => {
+                commands::plugin::uninstall(plugins_dir, json)?
+            }
+            PluginCommand::Path { plugins_dir } => commands::plugin::print_path(plugins_dir, json)?,
+        },
+
+        Commands::Upload {
+            file,
+            place,
+            api_key,
+        } => commands::upload::execute(file, place, api_key, json)?,
 
         Commands::Sourcemap {
             file,
