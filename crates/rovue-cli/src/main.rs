@@ -278,6 +278,26 @@ pub enum Commands {
         action: PluginCommand,
     },
 
+    #[command(about = "Write a place file back into the project's tree")]
+    Syncback {
+        #[arg(
+            short,
+            long,
+            help = "Place file to read (default: build/<project>.rbxl, then <project>.rbxl)"
+        )]
+        file: Option<PathBuf>,
+
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Directory holding the project's rovue.yaml"
+        )]
+        project: Option<PathBuf>,
+
+        #[arg(long, help = "Replace the files already on disk")]
+        force: bool,
+    },
+
     #[command(about = "Generate sourcemap.json for Luau LSP / Rojo extension")]
     Sourcemap {
         #[arg(help = "Output sourcemap file path")]
@@ -858,6 +878,12 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             place,
             api_key,
         } => commands::upload::execute(file, place, api_key, json)?,
+
+        Commands::Syncback {
+            file,
+            project,
+            force,
+        } => commands::syncback::execute(file, project, force, json)?,
 
         Commands::Sourcemap {
             file,

@@ -18,6 +18,7 @@ pub mod server;
 pub mod sourcemap;
 pub mod studio_catalog;
 pub mod sync;
+pub mod syncback;
 pub mod types;
 pub mod watcher;
 pub mod yaml;

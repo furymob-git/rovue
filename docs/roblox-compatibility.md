@@ -59,7 +59,7 @@ Not yet converted:
 | Plugin installation | `rovue plugin install` | Builds the plugin and copies it to Studio's Plugins folder. |
 | Publishing | `rovue upload` | Open Cloud, `place_id:` + `ROVUE_API_KEY`. |
 | `servePlaceIds` | `place_id:` | A pinned server refuses a Studio session opened on another place. |
-| `rojo syncback` | not yet | `rovue pull` covers a live Studio session, not a `.rbxl` file. |
+| `rojo syncback` | `rovue syncback <place>` | Writes `.rbxl`/`.rbxlx` back into `tree:` directories; refuses to overwrite without `--force`. |
 
 ## Property type support
 

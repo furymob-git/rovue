@@ -59,112 +59,200 @@ pub fn import_model(options: &ModelImportOptions) -> Result<ModelImportReport> {
     let output_dir = normalize_output_path(&options.output_dir);
     let project_root = normalize_output_path(&options.project_root);
 
-    let dom = read_model(&source)?;
-    let root_children: Vec<Ref> = dom.root().children().to_vec();
-    if root_children.is_empty() {
+    let dom = read_dom(&source)?;
+    if dom.root().children().is_empty() {
         return Err(RovueError::Generic(format!(
             "Model '{}' contains no instances",
             source.display()
         )));
     }
 
-    let mut planned = Vec::new();
-    let mut ref_paths = HashMap::new();
-    let mut warnings = Vec::new();
-    // Root instances are inserted next to existing siblings. Seeding the set
-    // with what is already there gives the import a collision-free provisional
-    // folder; normalization then numbers the whole duplicate group symmetrically.
-    let mut used_roots = directory_entries(&output_dir);
-    for root_ref in root_children {
-        plan_instance(
-            &dom,
-            root_ref,
-            &output_dir,
-            &mut used_roots,
-            &mut ref_paths,
-            &mut planned,
-        )?;
-    }
-
-    for node in &planned {
-        if node.directory.exists() {
-            return Err(RovueError::Generic(format!(
-                "Cannot insert model: '{}' already exists",
-                node.directory.display()
-            )));
-        }
-    }
-
-    // Create the planned directories with a minimal meta file first. Normalizing
-    // needs every imported name, including duplicates inside the model, before
-    // it can allocate `Foo-1` / `Foo-2` globally for a parent. The real meta
-    // is written afterwards so references use the final paths.
-    for node in &planned {
-        let instance = dom.get_by_ref(node.referent).ok_or_else(|| {
-            RovueError::Generic(format!(
-                "Model references missing instance {}",
-                node.referent
-            ))
-        })?;
-        fs::create_dir_all(&node.directory)?;
-        let mut placeholder = MetaFile::new(&instance.class);
-        if !instance.name.is_empty() {
-            placeholder.name = Some(instance.name.clone());
-        }
-        placeholder.save_atomic(&node.directory.join("meta.yaml"))?;
-    }
-
-    let renames = normalize_tree(&output_dir)?;
-    for node in &mut planned {
-        node.directory = apply_directory_renames(&node.directory, &renames);
-    }
-    for path in ref_paths.values_mut() {
-        *path = apply_directory_renames(path, &renames);
-    }
-
-    // Build every meta file after normalization and the full path map exist, so
-    // references to any imported instance resolve to its final directory.
-    let mut imported_scripts = 0;
-    for node in &planned {
-        let instance = dom.get_by_ref(node.referent).ok_or_else(|| {
-            RovueError::Generic(format!(
-                "Model references missing instance {}",
-                node.referent
-            ))
-        })?;
-        let (source, mut meta) = build_meta(
-            instance,
-            node.referent,
-            &project_root,
-            &ref_paths,
-            &mut warnings,
-        );
-        let directory_name = node
-            .directory
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if !instance.name.is_empty() {
-            meta.name = name_override(&instance.name, &directory_name);
-        }
-        meta.save_atomic(&node.directory.join("meta.yaml"))?;
-        if let Some(source) = source {
-            fs::write(node.directory.join("init.luau"), source)?;
-            imported_scripts += 1;
-        }
-    }
+    let mut writer = InstanceWriter::new(&dom, &project_root);
+    writer.plan_children(dom.root_ref(), &output_dir)?;
+    let written = writer.commit()?;
 
     Ok(ModelImportReport {
         status: "success".to_string(),
         source,
         output: output_dir,
-        imported_instances: count_instances(&dom),
-        imported_scripts,
-        warnings,
+        imported_instances: written.instances,
+        imported_scripts: written.scripts,
+        warnings: written.warnings,
     })
 }
 
-fn read_model(path: &Path) -> Result<WeakDom> {
+/// What [`InstanceWriter::commit`] produced.
+#[derive(Debug, Default)]
+pub struct WriteReport {
+    pub instances: usize,
+    pub scripts: usize,
+    pub warnings: Vec<ModelImportWarning>,
+}
+
+/// Turns a subtree of a `WeakDom` into Rovue instance directories.
+///
+/// Planning and writing are separate because a directory name can only be
+/// chosen once every sibling is known: duplicate Roblox names become `Foo-1`,
+/// `Foo-2` and keep their real name in `meta.yaml`. That also means a
+/// reference written to `meta.yaml` must wait for the final directory, so the
+/// whole mapping is planned first and committed in one pass.
+pub struct InstanceWriter<'a> {
+    dom: &'a WeakDom,
+    project_root: PathBuf,
+    ref_paths: HashMap<Ref, PathBuf>,
+    planned: Vec<PlannedInstance>,
+    /// Instances that live *at* a directory rather than inside one. A sync tree
+    /// rule mounts `src/` onto `game.ReplicatedStorage.Shared`, so `src` itself
+    /// describes the mounted instance.
+    mounts: Vec<PlannedInstance>,
+}
+
+impl<'a> InstanceWriter<'a> {
+    pub fn new(dom: &'a WeakDom, project_root: &Path) -> Self {
+        Self {
+            dom,
+            project_root: normalize_output_path(project_root),
+            ref_paths: HashMap::new(),
+            planned: Vec::new(),
+            mounts: Vec::new(),
+        }
+    }
+
+    /// Plan every child of `parent_ref` as a child of `dir`.
+    pub fn plan_children(&mut self, parent_ref: Ref, dir: &Path) -> Result<()> {
+        let parent = self.dom.get_by_ref(parent_ref).ok_or_else(|| {
+            RovueError::Generic(format!("Model references missing instance {parent_ref}"))
+        })?;
+        // Collisions are only considered among the imported instances and what
+        // is already on disk, so an import next to existing siblings still gets
+        // a provisional name that cannot clash.
+        let mut used = directory_entries(dir);
+        for &child_ref in parent.children() {
+            plan_instance(
+                self.dom,
+                child_ref,
+                dir,
+                &mut used,
+                &mut self.ref_paths,
+                &mut self.planned,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Plan `referent` as the instance stored *at* `dir`.
+    pub fn plan_mount(&mut self, referent: Ref, dir: &Path) {
+        self.ref_paths.insert(referent, dir.to_path_buf());
+        self.mounts.push(PlannedInstance {
+            referent,
+            directory: dir.to_path_buf(),
+        });
+    }
+
+    /// Create the directories, normalize their names, then write the metas.
+    pub fn commit(mut self) -> Result<WriteReport> {
+        for node in &self.planned {
+            if node.directory.exists() {
+                return Err(RovueError::Generic(format!(
+                    "Cannot insert model: '{}' already exists",
+                    node.directory.display()
+                )));
+            }
+        }
+
+        // A minimal meta first: normalization needs every imported name, and it
+        // replaces the directory it found, so the real meta must come after.
+        for node in self.planned.iter().chain(self.mounts.iter()) {
+            let instance = self.dom.get_by_ref(node.referent).ok_or_else(|| {
+                RovueError::Generic(format!(
+                    "Model references missing instance {}",
+                    node.referent
+                ))
+            })?;
+            fs::create_dir_all(&node.directory)?;
+            let mut placeholder = MetaFile::new(&instance.class);
+            if !instance.name.is_empty() {
+                placeholder.name = Some(instance.name.clone());
+            }
+            placeholder.save_atomic(&node.directory.join("meta.yaml"))?;
+        }
+
+        // Only the outermost planned directories need normalizing: the walk is
+        // recursive, and a nested rule would otherwise be renamed twice.
+        let mut roots: Vec<PathBuf> = self
+            .planned
+            .iter()
+            .chain(self.mounts.iter())
+            .filter_map(|node| node.directory.parent().map(Path::to_path_buf))
+            .chain(self.mounts.iter().map(|node| node.directory.clone()))
+            .collect();
+        roots.sort();
+        roots.dedup();
+        let outermost = roots.clone();
+        roots.retain(|root| {
+            !outermost
+                .iter()
+                .any(|other| other != root && root.starts_with(other))
+        });
+
+        let mut renames = Vec::new();
+        for root in &roots {
+            renames.extend(normalize_tree(root)?);
+        }
+
+        for node in self.planned.iter_mut().chain(self.mounts.iter_mut()) {
+            node.directory = apply_directory_renames(&node.directory, &renames);
+        }
+        for path in self.ref_paths.values_mut() {
+            *path = apply_directory_renames(path, &renames);
+        }
+
+        // The full path map exists now, so references to any imported instance
+        // resolve to its final directory.
+        let mut report = WriteReport::default();
+        for node in self.planned.iter().chain(self.mounts.iter()) {
+            let instance = self.dom.get_by_ref(node.referent).ok_or_else(|| {
+                RovueError::Generic(format!(
+                    "Model references missing instance {}",
+                    node.referent
+                ))
+            })?;
+            let (source, mut meta) = build_meta(
+                instance,
+                node.referent,
+                &self.project_root,
+                &self.ref_paths,
+                &mut report.warnings,
+            );
+            let directory_name = node
+                .directory
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // A mount is named by its rule target, never by `Name:`: the sync
+            // engine and the builder both take the last target segment. Writing
+            // an override there would create a meta the build ignores.
+            let is_mount = self
+                .mounts
+                .iter()
+                .any(|mount| mount.referent == node.referent && mount.directory == node.directory);
+            if !is_mount && !instance.name.is_empty() {
+                meta.name = name_override(&instance.name, &directory_name);
+            }
+            meta.save_atomic(&node.directory.join("meta.yaml"))?;
+            if let Some(source) = source {
+                fs::write(node.directory.join("init.luau"), source)?;
+                report.scripts += 1;
+            }
+        }
+
+        report.instances = self.planned.iter().chain(self.mounts.iter()).count();
+        Ok(report)
+    }
+}
+
+/// Read a `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` file into a `WeakDom`.
+pub(crate) fn read_dom(path: &Path) -> Result<WeakDom> {
     let file = File::open(path)?;
     let reader = BufReader::new(file);
     let extension = path
@@ -174,13 +262,13 @@ fn read_model(path: &Path) -> Result<WeakDom> {
         .to_ascii_lowercase();
 
     let dom = match extension.as_str() {
-        "rbxmx" => rbx_xml::from_reader_default(reader)
-            .map_err(|error| RovueError::Generic(format!("XML model decode error: {error}")))?,
-        "rbxm" => rbx_binary::from_reader(reader)
-            .map_err(|error| RovueError::Generic(format!("Binary model decode error: {error}")))?,
+        "rbxmx" | "rbxlx" => rbx_xml::from_reader_default(reader)
+            .map_err(|error| RovueError::Generic(format!("XML decode error: {error}")))?,
+        "rbxm" | "rbxl" => rbx_binary::from_reader(reader)
+            .map_err(|error| RovueError::Generic(format!("Binary decode error: {error}")))?,
         _ => {
             return Err(RovueError::Generic(format!(
-                "Unsupported model format '{}'; expected .rbxm or .rbxmx",
+                "Unsupported model format '{}'; expected .rbxm, .rbxmx, .rbxl or .rbxlx",
                 path.display()
             )))
         }
@@ -588,10 +676,6 @@ fn warning_for(
             .unwrap_or_else(|| PathBuf::from(".")),
         reason,
     }
-}
-
-fn count_instances(dom: &WeakDom) -> usize {
-    dom.descendants().skip(1).count()
 }
 
 fn normalize_existing_file(path: &Path) -> Result<PathBuf> {

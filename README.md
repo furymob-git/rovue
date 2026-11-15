@@ -215,6 +215,7 @@ accept `--json` for machine-readable output.
 | `build` | Export `.rbxl`, `.rbxlx`, `.rbxm` or `.rbxmx` (`--target`, `--xml`, `--watch`). |
 | `import rojo` | Convert a Rojo project into a Rovue project. |
 | `import model` | Convert a `.rbxm` or `.rbxmx` model. |
+| `syncback` | Write a `.rbxl`/`.rbxlx` place back into the `tree:` layout (`--force`). |
 | `export rojo` | Write the `default.project.json` projection (`--check` for CI). |
 | `plugin install` | Build the Studio plugin into Studio's Plugins folder. |
 | `upload` | Publish a built place with the Open Cloud API. |
@@ -283,8 +284,10 @@ rovue export rojo --check       # CI: fail when the projection drifted
 - **CI / Rokit**: `rovue plugin install` replaces `rojo plugin install`, and
   `rovue upload` replaces `rojo upload` (`place_id:` in `rovue.yaml`,
   `ROVUE_API_KEY` or `~/.rovue/credentials.json`).
-- **`rojo syncback`** has no equivalent yet; `rovue pull` brings a live Studio
-  session to disk, but not a `.rbxl` file.
+- **`rojo syncback`**: `rovue syncback place.rbxl` writes a place file back into
+  the project's `tree:` directories (`meta.yaml` + `init.luau`). It refuses to
+  overwrite a non-empty target without `--force`, so a mistaken run cannot eat
+  the project.
 
 ### Sync without a running server
 

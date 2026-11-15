@@ -24,6 +24,7 @@ pub mod session;
 pub mod set;
 pub mod sourcemap;
 pub mod sync;
+pub mod syncback;
 pub mod test;
 pub mod tree;
 pub mod upload;
