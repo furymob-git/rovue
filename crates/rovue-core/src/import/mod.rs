@@ -302,6 +302,24 @@ fn import_node(
     relative_path: &Path,
     state: &mut ImportState,
 ) -> Result<()> {
+    fill_node(project_root, value, &mut node, relative_path, state)?;
+    add_meta_file(state, relative_path, &node)?;
+    state.converted_instances += 1;
+    Ok(())
+}
+
+/// Populate a node from one Rojo tree entry, without writing its `meta.yaml`.
+///
+/// Split out of [`import_node`] so a nested `default.project.json` can reuse
+/// the same `$path`/children handling while the caller keeps owning the meta
+/// file.
+fn fill_node(
+    project_root: &Path,
+    value: &JsonValue,
+    node: &mut NodeSpec,
+    relative_path: &Path,
+    state: &mut ImportState,
+) -> Result<()> {
     let object = value.as_object().ok_or_else(|| {
         RovueError::Generic(format!(
             "Rojo node '{}' must be an object",
@@ -312,9 +330,18 @@ fn import_node(
     if let Some(source_path) = object.get("$path").and_then(JsonValue::as_str) {
         let source = safe_source_path(project_root, source_path)?;
         if source.is_dir() {
-            import_source_directory(&source, relative_path, &mut node, state)?;
+            // A directory holding its own `default.project.json` is a nested
+            // Rojo project (a Wally package, for instance). Following its tree
+            // keeps `Packages/<pkg>` a module container instead of burying the
+            // code under `Packages/<pkg>/src`.
+            match nested_project_file(&source) {
+                Some(nested) => {
+                    import_nested_project(&nested, &source, relative_path, node, state)?
+                }
+                None => import_source_directory(&source, relative_path, node, state)?,
+            }
         } else if source.is_file() {
-            import_source_file(&source, relative_path, &mut node, state)?;
+            import_source_file(&source, relative_path, node, state)?;
         } else {
             return Err(RovueError::Generic(format!(
                 "Rojo source path '{}' at '{}' does not exist",
@@ -323,9 +350,6 @@ fn import_node(
             )));
         }
     }
-
-    add_meta_file(state, relative_path, &node)?;
-    state.converted_instances += 1;
 
     for (child_name, child_value) in object {
         if child_name.starts_with('$') {
@@ -337,6 +361,46 @@ fn import_node(
     }
 
     Ok(())
+}
+
+fn nested_project_file(dir: &Path) -> Option<PathBuf> {
+    let candidate = dir.join("default.project.json");
+    candidate.is_file().then_some(candidate)
+}
+
+/// Follow a nested `default.project.json` and import its tree at `relative_path`.
+fn import_nested_project(
+    project_file: &Path,
+    project_dir: &Path,
+    relative_path: &Path,
+    node: &mut NodeSpec,
+    state: &mut ImportState,
+) -> Result<()> {
+    let content = fs::read_to_string(project_file)?;
+    let project: JsonValue = serde_json::from_str(&content).map_err(|error| {
+        RovueError::Generic(format!(
+            "Invalid nested Rojo project '{}': {}",
+            project_file.display(),
+            error
+        ))
+    })?;
+
+    let tree = project.get("tree").cloned().ok_or_else(|| {
+        RovueError::Generic(format!(
+            "Nested Rojo project '{}' has no `tree`",
+            project_file.display()
+        ))
+    })?;
+
+    state.warnings.push(ImportIssue {
+        path: project_file.to_path_buf(),
+        reason: format!(
+            "Followed the nested project so '{}' keeps the module path Rojo gives it",
+            relative_path.display()
+        ),
+    });
+
+    fill_node(project_dir, &tree, node, relative_path, state)
 }
 
 fn import_source_directory(
@@ -383,7 +447,23 @@ fn import_source_directory(
                 tags: None,
                 explicit_class: false,
             };
-            import_node_from_source_directory(&source_path, child_path, child_node, state)?;
+            match nested_project_file(&source_path) {
+                Some(nested) => {
+                    let mut nested_node = child_node;
+                    import_nested_project(
+                        &nested,
+                        &source_path,
+                        &child_path,
+                        &mut nested_node,
+                        state,
+                    )?;
+                    add_meta_file(state, &child_path, &nested_node)?;
+                    state.converted_instances += 1;
+                }
+                None => {
+                    import_node_from_source_directory(&source_path, child_path, child_node, state)?
+                }
+            }
         } else {
             import_source_file(&source_path, relative_path, node, state)?;
         }
@@ -453,7 +533,23 @@ fn import_node_from_source_directory(
                 tags: None,
                 explicit_class: false,
             };
-            import_node_from_source_directory(&source_path, child_path, child_node, state)?;
+            match nested_project_file(&source_path) {
+                Some(nested) => {
+                    let mut nested_node = child_node;
+                    import_nested_project(
+                        &nested,
+                        &source_path,
+                        &child_path,
+                        &mut nested_node,
+                        state,
+                    )?;
+                    add_meta_file(state, &child_path, &nested_node)?;
+                    state.converted_instances += 1;
+                }
+                None => {
+                    import_node_from_source_directory(&source_path, child_path, child_node, state)?
+                }
+            }
         } else {
             import_source_file(&source_path, &relative_path, &mut node, state)?;
         }
@@ -840,5 +936,52 @@ mod tests {
             fs::read_to_string(output.join("src/ServerScriptService/init.luau")).unwrap(),
             "print('server')"
         );
+    }
+
+    #[test]
+    fn a_wally_package_keeps_its_module_path() {
+        let root = tempdir().unwrap();
+        fs::create_dir_all(root.path().join("Packages/GoodSignal/src")).unwrap();
+        fs::write(
+            root.path().join("default.project.json"),
+            r#"{
+                "name": "Game",
+                "tree": {
+                    "ReplicatedStorage": { "$path": "Packages" }
+                }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("Packages/GoodSignal/default.project.json"),
+            r#"{ "name": "GoodSignal", "tree": { "$path": "src" } }"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("Packages/GoodSignal/src/init.lua"),
+            "return {}",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("Packages/GoodSignal/src/Extra.lua"),
+            "return {}",
+        )
+        .unwrap();
+
+        let output = root.path().join("out");
+        import_rojo(&RojoImportOptions {
+            project_path: root.path().join("default.project.json"),
+            output_dir: output.clone(),
+            dry_run: false,
+            allow_lossy: false,
+        })
+        .unwrap();
+
+        // `Packages.GoodSignal`, not `Packages.GoodSignal.src.GoodSignal`.
+        let package = output.join("src/ReplicatedStorage/GoodSignal");
+        assert!(package.join("meta.yaml").exists());
+        assert!(package.join("init.luau").exists());
+        assert!(package.join("Extra/meta.yaml").exists());
+        assert!(!package.join("src").exists());
     }
 }

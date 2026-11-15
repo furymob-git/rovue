@@ -971,6 +971,19 @@ impl RovueServer {
     }
 }
 
+/// The place a pinned server refuses, if the client is somewhere else.
+///
+/// `place_id: 0` means "serve any place", which is the historical behaviour and
+/// keeps existing projects working. A plugin too old to report `placeId` is let
+/// through: refusing on a missing field would make an upgrade mandatory.
+fn refused_place(expected: u64, hello: &Value) -> Option<u64> {
+    if expected == 0 {
+        return None;
+    }
+    let reported = hello.get("placeId").and_then(Value::as_u64)?;
+    (reported != expected).then_some(reported)
+}
+
 /// A client that opens a connection and closes it before the WebSocket
 /// handshake completes is a health probe, not a client that failed: the editor
 /// polls the port that way to know whether the server is up, every couple of
@@ -1767,6 +1780,29 @@ async fn handle_connection(
                                     return Ok(());
                                 }
                             }
+                        }
+
+                        // Rojo calls this `servePlaceIds`. A server pinned to a
+                        // place refuses a Studio session opened elsewhere
+                        // instead of pushing the project into the wrong place.
+                        if let Some(refused) = refused_place(config_clone.place_id, &payload.data) {
+                            let notice = SyncPayload::new(
+                                SyncAction::StudioSuperseded,
+                                json!({
+                                    "reason": format!(
+                                        "this server serves place {}; Studio is on {}. Open the right place or change `place_id:`",
+                                        config_clone.place_id, refused
+                                    ),
+                                    "expectedPlaceId": config_clone.place_id,
+                                    "placeId": refused,
+                                    "won": false,
+                                }),
+                            );
+                            if let Ok(text) = serde_json::to_string(&notice) {
+                                let _ = tx.send(Message::Text(text)).await;
+                            }
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            return Ok(());
                         }
 
                         studio_transaction_id = Some(payload.transaction_id.clone());
@@ -2790,6 +2826,20 @@ mod tests {
 
         let real = RovueError::Generic("WebSocket protocol error: Invalid message".to_string());
         assert!(!is_health_probe(&real));
+    }
+
+    #[test]
+    fn a_pinned_server_refuses_a_different_place() {
+        let hello = json!({ "placeId": 1234 });
+        assert_eq!(refused_place(4321, &hello), Some(1234));
+        assert_eq!(refused_place(1234, &hello), None);
+
+        // Unpinned servers keep serving every place.
+        assert_eq!(refused_place(0, &hello), None);
+
+        // A plugin that does not report a place is let through rather than
+        // locked out by an upgrade.
+        assert_eq!(refused_place(4321, &json!({})), None);
     }
 
     #[tokio::test]
