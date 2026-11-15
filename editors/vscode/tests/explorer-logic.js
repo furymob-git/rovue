@@ -17,6 +17,23 @@ assert.equal(logic.parseName('root: src\nsync:\n  - name: Workspace\n    src: sr
 assert.equal(logic.parsePort('name: Rovue\nport: -1\n'), undefined);
 assert.equal(logic.parsePort('name: Rovue\nport: 99999\n'), undefined);
 
+// `defaults.strip` is nested, so a top-level `strip:` is not the project policy.
+assert.equal(logic.parseStripDefaults('root: src\n'), undefined);
+assert.equal(logic.parseStripDefaults('defaults:\n  strip: false\n'), false);
+assert.equal(logic.parseStripDefaults('defaults:\n  strip: true\n  onSync: false\n'), true);
+assert.equal(logic.parseStripDefaults('defaults:\n  # keep the defaults\n  strip: false\n'), false);
+assert.equal(logic.parseStripDefaults('defaults:\n  onSync: false\n'), undefined);
+assert.equal(logic.parseStripDefaults('strip: false\n'), undefined);
+assert.equal(logic.parseStripDefaults('defaults:\n  strip: "false"\n'), false);
+assert.equal(logic.parseStripDefaults('defaults:\n  strip: false\nroot: src\n'), false);
+
+// `auto` follows the project (and defaults to on); explicit choices override it.
+assert.equal(logic.shouldStripOnSave(undefined, undefined), true);
+assert.equal(logic.shouldStripOnSave('auto', false), false);
+assert.equal(logic.shouldStripOnSave('auto', true), true);
+assert.equal(logic.shouldStripOnSave('always', false), true);
+assert.equal(logic.shouldStripOnSave('never', true), false);
+
 const ignored = new Set(['meta.yaml', 'init.luau', '.git']);
 const Directory = 2;
 assert.deepEqual(

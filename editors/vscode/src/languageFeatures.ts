@@ -48,7 +48,7 @@ export class RovueLanguageFeatures implements vscode.Disposable {
       this.diagnostics,
       vscode.languages.registerCompletionItemProvider(CONFIG_SELECTOR, this.completionProvider()),
       vscode.workspace.onDidOpenTextDocument((document) => this.scheduleRefresh(document)),
-      vscode.workspace.onDidSaveTextDocument((document) => this.scheduleRefresh(document)),
+      vscode.workspace.onDidSaveTextDocument((document) => void this.handleSave(document)),
       vscode.workspace.onDidCloseTextDocument((document) => {
         if (isConfigDocument(document)) this.scheduleRefresh();
       }),
@@ -78,6 +78,27 @@ export class RovueLanguageFeatures implements vscode.Disposable {
       this.refreshTimer = undefined;
       void this.refresh();
     }, 250);
+  }
+
+  /**
+   * A saved `meta.yaml` loses the properties that only restate the engine
+   * default, then the diagnostics refresh. `rovue check` still owns errors: an
+   * unreadable file or an unavailable capture must not turn a save into a
+   * failure toast.
+   */
+  private async handleSave(document: vscode.TextDocument): Promise<void> {
+    if (isConfigDocument(document)) this.scheduleRefresh(document);
+    if (path.basename(document.uri.fsPath) !== META_YAML) return;
+
+    const config = this.configFor(document.uri);
+    if (!config || !config.stripDefaultsOnSave) return;
+
+    try {
+      await this.cliFor(config.root).cleanMetaFile(document.uri.fsPath);
+    } catch {
+      // `rovue check` reports a broken file; cleanup is best-effort.
+    }
+    this.scheduleRefresh(document);
   }
 
   public async refresh(): Promise<void> {

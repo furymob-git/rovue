@@ -23,15 +23,6 @@ pub fn config_schema() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "schemaVersion": {
-                "type": "integer",
-                "default": 1,
-                "minimum": 1,
-                // Accepted, never written, and therefore never suggested: a
-                // completion list offers what a config should contain.
-                "deprecated": true,
-                "description": "Accepted for compatibility with older files. Rovue no longer writes it and refuses to read a newer version."
-            },
             "name": {
                 "type": "string",
                 "description": "Project name shown in the Studio plugin. Defaults to the folder holding rovue.yaml."
@@ -97,14 +88,26 @@ pub fn config_schema() -> Value {
                     }
                 }
             },
+            "defaults": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "What to do with properties that only restate the engine's captured default.",
+                "properties": {
+                    "strip": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Remove default-valued properties when a meta.yaml is saved in the editor or an explicit cleanup runs. Only a capture taken from Studio can prove a value is a default."
+                    },
+                    "onSync": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Run the cleanup at serve startup and around push/pull."
+                    }
+                }
+            },
             "tree": {
                 "type": "array",
                 "description": "The sync tree: one entry per disk directory and Roblox subtree.",
-                "items": { "$ref": "#/definitions/treeRule" }
-            },
-            "sync": {
-                "type": "array",
-                "description": "Pre-1.0 spelling of tree. Accepted forever; `rovue fmt` rewrites it.",
                 "items": { "$ref": "#/definitions/treeRule" }
             },
             "rules": {
@@ -262,7 +265,6 @@ mod tests {
         assert_eq!(schema["type"], "object");
         // Every key we document has to be present, or completion silently loses it.
         for key in [
-            "schemaVersion",
             "name",
             "version",
             "root",
@@ -273,6 +275,7 @@ mod tests {
             "sync_roots",
             "reconcile",
             "watch",
+            "defaults",
             "tree",
             "rules",
         ] {

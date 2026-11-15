@@ -69,6 +69,52 @@ export function parsePort(text: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 && parsed <= 65535 ? parsed : undefined;
 }
 
+/**
+ * `defaults.strip` from `rovue.yaml`, or undefined when the file does not say.
+ *
+ * Only this one boolean is read: the CLI owns the defaults policy, and the
+ * editor needs to know whether a save should invoke it. Any other key under
+ * `defaults:` (today `onSync`) is irrelevant here.
+ */
+export function parseStripDefaults(text: string): boolean | undefined {
+  let inDefaults = false;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const topLevel = line.match(/^([A-Za-z_][\w-]*):\s*(?:#.*)?$/);
+    if (topLevel) {
+      inDefaults = topLevel[1] === 'defaults';
+      continue;
+    }
+    if (!inDefaults) continue;
+
+    const strip = line.match(/^\s+strip:\s*(.*?)\s*(?:#.*)?$/);
+    if (strip) {
+      const value = unquote(strip[1]).toLowerCase();
+      if (value === 'true') return true;
+      if (value === 'false') return false;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The effective save-time cleanup policy.
+ *
+ * `auto` follows the project: `defaults.strip` when the file states it, and
+ * `true` otherwise (the CLI default). `always` and `never` are a personal
+ * override for a workspace whose config the user does not control.
+ */
+export function shouldStripOnSave(
+  setting: string | undefined,
+  project: boolean | undefined
+): boolean {
+  if (setting === 'always') return true;
+  if (setting === 'never') return false;
+  return project ?? true;
+}
+
 export function resolveSyncRoots(workspaceRoot: string, rules: readonly SyncRuleData[]): string[] {
   return [...new Set(rules.map((rule) => path.resolve(workspaceRoot, rule.src)))];
 }

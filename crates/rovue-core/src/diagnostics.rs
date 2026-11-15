@@ -6,9 +6,7 @@
 //! every check is answered from the config file, the filesystem and the
 //! reflection database.
 
-use crate::config::{
-    normalize_config_path, normalize_roblox_path, RovueConfig, Scope, CURRENT_SCHEMA_VERSION,
-};
+use crate::config::{normalize_config_path, normalize_roblox_path, RovueConfig, Scope};
 use crate::{Result, RovueError};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,14 +80,12 @@ impl Diagnostic {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckReport {
-    pub schema_version: u32,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl CheckReport {
-    pub fn new(schema_version: u32) -> Self {
+    pub fn new() -> Self {
         Self {
-            schema_version,
             diagnostics: Vec::new(),
         }
     }
@@ -143,7 +139,6 @@ impl CheckReport {
     pub fn to_json(&self, strict: bool) -> serde_json::Value {
         serde_json::json!({
             "status": if self.is_valid(strict) { "valid" } else { "invalid" },
-            "schemaVersion": self.schema_version,
             "counts": {
                 "errors": self.error_count(),
                 "warnings": self.warning_count(),
@@ -155,7 +150,7 @@ impl CheckReport {
 }
 
 /// The spellings `rovue fmt` writes. Only these are offered as "did you mean"
-/// suggestions, so a typo never gets pointed at a deprecated alias.
+/// suggestions.
 const CANONICAL_KEYS: &[&str] = &[
     "name",
     "version",
@@ -167,49 +162,17 @@ const CANONICAL_KEYS: &[&str] = &[
     "sync_roots",
     "reconcile",
     "watch",
+    "defaults",
     "tree",
     "rules",
 ];
 
-/// Keys accepted at the top level of `rovue.yaml`, including every alias that
-/// still parses. Anything else is `RV002`.
-const CONFIG_KEYS: &[&str] = &[
-    // Accepted on read, never written: `rovue init` and `rovue fmt --migrate`
-    // leave it out.
-    "schemaVersion",
-    "name",
-    "version",
-    "root",
-    "port",
-    "place_id",
-    "placeId",
-    "mode",
-    "priority",
-    "sync_roots",
-    "syncRoots",
-    "reconcile",
-    "watch",
-    "tree",
-    "rules",
-    // Pre-v1 spellings, accepted on read.
-    "sync_mode",
-    "sync",
-];
+/// The only keys accepted at the top level of `rovue.yaml`. Anything else is
+/// `RV002`; there are no aliases to keep, because Rovue has never shipped a
+/// file that used one.
+const CONFIG_KEYS: &[&str] = CANONICAL_KEYS;
 
 const CONFIG_FILE: &str = "rovue.yaml";
-
-/// The `schemaVersion` literally written in `rovue.yaml`, when it is an integer.
-///
-/// `load_from_dir` refuses a version newer than the binary, so `check_project`
-/// reads it from the raw file to still describe that refusal as `RV001`.
-fn declared_schema_version(project_dir: &Path) -> Option<u32> {
-    let text = std::fs::read_to_string(project_dir.join(CONFIG_FILE)).ok()?;
-    let value: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-    value
-        .get("schemaVersion")
-        .and_then(serde_yaml::Value::as_u64)
-        .map(|version| version as u32)
-}
 
 /// Directories never worth walking while checking a project.
 fn skipped_directory(name: &str) -> bool {
@@ -338,21 +301,6 @@ fn check_config_shape(value: &serde_yaml::Value, report: &mut CheckReport) {
             // same word inside a comment.
             .with_anchor(&format!("{key}:")),
         );
-    }
-
-    for (legacy, replacement) in [("sync", "tree"), ("sync_mode", "mode")] {
-        if mapping.contains_key(legacy) {
-            report.push(
-                Diagnostic::warning(
-                    "RV003",
-                    CONFIG_FILE,
-                    format!(
-                        "'{legacy}:' is the pre-1.0 spelling of '{replacement}'. Run `rovue fmt --migrate` to rewrite it."
-                    ),
-                )
-                .with_anchor(&format!("{legacy}:")),
-            );
-        }
     }
 }
 
@@ -680,46 +628,8 @@ fn check_meta_files(
 /// Check a project directory. The directory must hold a `rovue.yaml`; everything
 /// else is optional.
 pub fn check_project(project_dir: &Path) -> Result<CheckReport> {
-    let config = match RovueConfig::load_from_dir(project_dir) {
-        Ok(config) => config,
-        // `load_from_dir` refuses a version it cannot understand so no command
-        // reads the file under the wrong contract. `rovue check` is the one
-        // caller that must still describe such a file, so it reports the
-        // refusal as RV001 instead of as a bare load error.
-        Err(error) => match declared_schema_version(project_dir) {
-            Some(version) if version > CURRENT_SCHEMA_VERSION => {
-                let mut report = CheckReport::new(version);
-                report.push(
-                    Diagnostic::error(
-                        "RV001",
-                        CONFIG_FILE,
-                        format!(
-                            "schemaVersion {} is newer than this Rovue understands ({}). Update Rovue or set 'schemaVersion: {}'.",
-                            version, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION
-                        ),
-                    )
-                    .with_anchor("schemaVersion"),
-                );
-                return Ok(report);
-            }
-            _ => return Err(error),
-        },
-    };
-    let mut report = CheckReport::new(config.schema_version);
-
-    if config.schema_version > CURRENT_SCHEMA_VERSION {
-        report.push(
-            Diagnostic::error(
-                "RV001",
-                CONFIG_FILE,
-                format!(
-                    "schemaVersion {} is newer than this Rovue understands ({}). Update Rovue or set 'schemaVersion: {}'.",
-                    config.schema_version, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION
-                ),
-            )
-            .with_anchor("schemaVersion"),
-        );
-    }
+    let config = RovueConfig::load_from_dir(project_dir)?;
+    let mut report = CheckReport::new();
 
     if let Ok(text) = std::fs::read_to_string(project_dir.join(CONFIG_FILE)) {
         if let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
@@ -837,7 +747,7 @@ mod tests {
     fn a_clean_project_reports_nothing() {
         let root = project(
             "clean",
-            "schemaVersion: 1\nname: Clean\nroot: src\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
+            "name: Clean\nroot: src\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
             &[("src/meta.yaml", "ClassName: Folder\n")],
         );
         let report = check_project(&root).expect("check runs");
@@ -852,12 +762,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_and_legacy_spellings_are_reported() {
+    fn unknown_keys_are_reported_with_the_canonical_suggestion() {
         let root = project(
             "shape",
-            // `syncRoots` is an accepted alias; `porrt` is a typo and must be
-            // offered the canonical `port`.
-            "name: Shape\nroot: src\nsyncRoots: false\nporrt: 7683\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
+            // `sync:` is not an alias of anything; a typo must be offered the
+            // canonical `port`.
+            "name: Shape\nroot: src\nsync: []\nporrt: 7683\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
             &[("src/meta.yaml", "ClassName: Folder\n")],
         );
         let report = check_project(&root).expect("check runs");
@@ -866,31 +776,19 @@ mod tests {
             .iter()
             .filter(|diagnostic| diagnostic.code == "RV002")
             .collect();
-        assert_eq!(unknown.len(), 1, "got: {:?}", report.diagnostics);
-        assert_eq!(unknown[0].anchor.as_deref(), Some("porrt:"));
-        assert!(
-            unknown[0].message.contains("Did you mean 'port'?"),
-            "got: {}",
-            unknown[0].message
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_legacy_sync_key_is_flagged_as_deprecated() {
-        let root = project(
-            "legacy",
-            "name: Legacy\nroot: src\nsync:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
-            &[("src/meta.yaml", "ClassName: Folder\n")],
-        );
-        let report = check_project(&root).expect("check runs");
-        let deprecated: Vec<&Diagnostic> = report
-            .diagnostics
+        assert_eq!(unknown.len(), 2, "got: {:?}", report.diagnostics);
+        let typo = unknown
             .iter()
-            .filter(|diagnostic| diagnostic.code == "RV003")
-            .collect();
-        assert_eq!(deprecated.len(), 1, "codes: {:?}", codes(&report));
-        assert_eq!(deprecated[0].anchor.as_deref(), Some("sync:"));
+            .find(|diagnostic| diagnostic.anchor.as_deref() == Some("porrt:"))
+            .expect("the typo is reported");
+        assert!(
+            typo.message.contains("Did you mean 'port'?"),
+            "got: {}",
+            typo.message
+        );
+        assert!(unknown
+            .iter()
+            .any(|diagnostic| diagnostic.anchor.as_deref() == Some("sync:")));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -973,19 +871,6 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_schema_version_is_refused() {
-        let root = project(
-            "future",
-            "schemaVersion: 99\nroot: src\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
-            &[("src/meta.yaml", "ClassName: Folder\n")],
-        );
-        let report = check_project(&root).expect("check runs");
-        assert_eq!(report.diagnostics[0].code, "RV001");
-        assert!(!report.is_valid(false));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn meta_files_are_validated_through_the_same_report() {
         let root = project(
             "meta",
@@ -1025,7 +910,7 @@ mod tests {
         let json = report.to_json(false);
         assert_eq!(json["status"], "valid");
         assert!(json["diagnostics"].is_array());
-        assert_eq!(json["schemaVersion"], 1);
+        assert!(json.get("schemaVersion").is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }

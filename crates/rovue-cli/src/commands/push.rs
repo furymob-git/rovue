@@ -7,10 +7,19 @@ use std::time::Duration;
 
 use super::session::ServerSession;
 
-pub async fn execute(port_override: Option<u16>, json_mode: bool) -> Result<()> {
+pub async fn execute(
+    port_override: Option<u16>,
+    no_strip_defaults: bool,
+    json_mode: bool,
+) -> Result<()> {
     let current_dir = std::env::current_dir()?;
     let config = RovueConfig::load_from_dir(&current_dir)
         .unwrap_or_else(|_| RovueConfig::default_project(None));
+
+    // Strip before the snapshot is built, so what reaches Studio is the same
+    // clean tree the editor writes.
+    let defaults_cleanup =
+        super::clean::run_sync_cleanup(&current_dir, &config, !no_strip_defaults, json_mode);
 
     let port = port_override.unwrap_or(config.port);
     // Start a server for this sync if none is running, and wait for Studio.
@@ -40,6 +49,7 @@ pub async fn execute(port_override: Option<u16>, json_mode: bool) -> Result<()> 
                 "status": "success",
                 "command": "push",
                 "data": ack.data,
+                "defaultsCleanup": defaults_cleanup,
                 "message": "Disk project successfully pushed to Roblox Studio."
             })
         );

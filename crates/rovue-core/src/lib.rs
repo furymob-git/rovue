@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod cleanup;
 pub mod config;
 pub mod defaults;
 pub mod diagnostics;
@@ -173,9 +174,9 @@ mod tests {
         assert_eq!(unnamed.name, None);
         assert!(!unnamed.to_yaml_string().unwrap().contains("name:"));
 
-        let empty_sync_yaml = "name: TestGame\nsync: []\n";
+        let empty_sync_yaml = "name: TestGame\ntree: []\n";
         let empty_config: RovueConfig =
-            serde_yaml::from_str(empty_sync_yaml).expect("Failed to parse empty sync config");
+            serde_yaml::from_str(empty_sync_yaml).expect("Failed to parse empty tree config");
         assert_eq!(empty_config.effective_tree_rules().len(), 0);
     }
 

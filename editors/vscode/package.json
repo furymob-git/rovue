@@ -79,6 +79,21 @@
           "type": "integer",
           "default": 7683,
           "description": "Port for the Rovue WebSocket server. Default: 7683 (can also be configured in rovue.yaml)."
+        },
+        "rovue.stripDefaultsOnSave": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "enumDescriptions": [
+            "Follow `defaults.strip` in rovue.yaml (default: enabled).",
+            "Always remove default-valued properties when a meta.yaml is saved.",
+            "Never modify meta.yaml on save."
+          ],
+          "default": "auto",
+          "description": "Remove meta.yaml properties whose value is exactly the captured Roblox default. Only a capture taken from Studio can prove a value is a default, so a project without one is left untouched."
         }
       }
     },

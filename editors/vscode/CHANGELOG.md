@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `rovue.stripDefaultsOnSave` (`auto`/`always`/`never`, default `auto`): after a
+  `meta.yaml` is saved, the extension runs `rovue clean <file>` to remove
+  properties whose value is exactly the captured Roblox default. `auto` follows
+  `defaults.strip` in `rovue.yaml` (enabled by default); no capture means no
+  file is touched.
+
 ## 0.2.2 - 2026-11-14
 
 ### Added

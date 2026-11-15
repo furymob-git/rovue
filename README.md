@@ -169,12 +169,26 @@ Optional keys:
 - `mode`: `bidirectional` (default), `toStudio`, `toDisk` or `manual`.
 - `priority`: `ask` (default), `disk` or `studio`, used when Studio connects.
 - `port`, `place_id`, `watch.debounce`, `watch.ignore`, `rules`,
-  `syncRoots`, `reconcile`.
+  `sync_roots`, `reconcile`.
+- `defaults.strip` (default `true`): remove properties whose value is exactly
+  the captured Roblox default when a `meta.yaml` is saved or `rovue clean` runs.
+- `defaults.onSync` (default `true`): run the same cleanup at `serve` startup
+  and around `push`/`pull`.
+
+```yaml
+defaults:
+  strip: true
+  onSync: true
+```
+
+The cleanup only acts on a capture taken from Studio: Rovue never guesses a
+default from its bundled reflection table, so without a capture no value is
+removed. `rovue clean --check` reports drift for CI, `rovue clean` removes it,
+and `--no-strip-defaults` opts a single `serve`/`push`/`pull` run out.
 
 `rules` adds per-path overrides for mode, ownership and ignored files. `rovue
 check` validates the file, `rovue schema --config` prints its JSON Schema, and
-`rovue fmt --migrate` rewrites deprecated keys such as `sync:` and `sync_mode:`.
-`rovue fmt` itself formats `meta.yaml` files.
+`rovue fmt` formats `meta.yaml` files.
 
 ### `meta.yaml`
 

@@ -7,7 +7,11 @@ use std::time::Duration;
 
 use super::session::ServerSession;
 
-pub async fn execute(port_override: Option<u16>, json_mode: bool) -> Result<()> {
+pub async fn execute(
+    port_override: Option<u16>,
+    no_strip_defaults: bool,
+    json_mode: bool,
+) -> Result<()> {
     let current_dir = std::env::current_dir()?;
     let config = RovueConfig::load_from_dir(&current_dir)
         .unwrap_or_else(|_| RovueConfig::default_project(None));
@@ -34,6 +38,12 @@ pub async fn execute(port_override: Option<u16>, json_mode: bool) -> Result<()> 
         );
     }
 
+    // The server already drops values it knows are defaults, but a file whose
+    // class was not in the capture can still carry one. This is the last word
+    // before the disk is declared up to date.
+    let defaults_cleanup =
+        super::clean::run_sync_cleanup(&current_dir, &config, !no_strip_defaults, json_mode);
+
     if json_mode {
         println!(
             "{}",
@@ -41,6 +51,7 @@ pub async fn execute(port_override: Option<u16>, json_mode: bool) -> Result<()> 
                 "status": "success",
                 "command": "pull",
                 "data": ack.data,
+                "defaultsCleanup": defaults_cleanup,
                 "message": "Roblox Studio instances successfully pulled to disk."
             })
         );

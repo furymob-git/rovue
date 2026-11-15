@@ -6,10 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Schema version this binary understands. A config declaring a newer one is
-/// refused with `RV001` instead of being silently misread.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
-
 /// Default burst-collapse window; see [`WatchConfig::debounce`].
 pub const DEFAULT_DEBOUNCE_MS: u64 = 120;
 
@@ -351,22 +347,44 @@ impl WatchConfig {
     }
 }
 
+/// What Rovue does with a value that only restates Roblox's engine default.
+///
+/// The engine's own serialized default is the only oracle: the bundled
+/// reflection table is third-party data, so a value is only dropped when a
+/// capture taken from Studio proves it is a default. No capture means no
+/// comparison and no removal, which is the safe direction.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DefaultsConfig {
+    /// Remove default-valued properties when the editor saves a `meta.yaml`
+    /// and when an explicit cleanup runs.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub strip: bool,
+
+    /// Run the same pass at `serve` startup and around `push`/`pull`. Kept
+    /// separate from `strip` so a project can keep editor cleanup while
+    /// leaving long-running sync commands alone.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub on_sync: bool,
+}
+
+impl Default for DefaultsConfig {
+    fn default() -> Self {
+        Self {
+            strip: true,
+            on_sync: true,
+        }
+    }
+}
+
+impl DefaultsConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RovueConfig {
-    /// Schema version of this file, when a file states one.
-    ///
-    /// Accepted on read only: Rovue never writes the key, so a config stays a
-    /// description of the project instead of carrying bookkeeping. A file that
-    /// pins a version still gets the forward-compatibility check
-    /// (`schemaVersion` newer than the binary is refused), and `rovue fmt
-    /// --migrate` removes the key from files that already have it.
-    #[serde(
-        rename = "schemaVersion",
-        default = "default_schema_version",
-        skip_serializing
-    )]
-    pub schema_version: u32,
-
     /// Optional project name. When it is absent the project is named after the
     /// directory holding `rovue.yaml`; see [`RovueConfig::project_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,17 +399,10 @@ pub struct RovueConfig {
     #[serde(default = "default_port", skip_serializing_if = "is_default_port")]
     pub port: u16,
 
-    #[serde(default, skip_serializing_if = "is_zero_u64", alias = "placeId")]
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub place_id: u64,
 
-    /// Global direction. `mode:` is the canonical spelling; `sync_mode:` is the
-    /// pre-v1 name and still parses.
-    #[serde(
-        rename = "mode",
-        alias = "sync_mode",
-        default,
-        skip_serializing_if = "is_default_sync_mode"
-    )]
+    #[serde(default, skip_serializing_if = "is_default_sync_mode")]
     pub mode: SyncMode,
 
     #[serde(default, skip_serializing_if = "is_default_priority")]
@@ -399,11 +410,7 @@ pub struct RovueConfig {
 
     /// Whether a rule container (`game.Workspace.Rovue`) is itself synced, as
     /// opposed to only its children. Sent to the plugin as `syncRoots`.
-    #[serde(
-        default = "default_true",
-        skip_serializing_if = "is_true",
-        alias = "syncRoots"
-    )]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sync_roots: bool,
 
     /// Whether the Studio reconciliation modal may open. `false` keeps every
@@ -414,13 +421,13 @@ pub struct RovueConfig {
     #[serde(default, skip_serializing_if = "WatchConfig::is_default")]
     pub watch: WatchConfig,
 
-    /// The sync tree. `sync:` (the pre-v1 name) is still accepted on read.
-    #[serde(
-        rename = "tree",
-        alias = "sync",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    /// Default-value cleanup policy. Omitted from a written config when both
+    /// switches keep their default (`true`, `true`).
+    #[serde(default, skip_serializing_if = "DefaultsConfig::is_default")]
+    pub defaults: DefaultsConfig,
+
+    /// The sync tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<Vec<TreeRule>>,
 
     /// Per-path overrides, applied in order after the `tree:` entry matched.
@@ -507,10 +514,6 @@ impl PolicyMatch {
     }
 }
 
-fn default_schema_version() -> u32 {
-    CURRENT_SCHEMA_VERSION
-}
-
 fn default_true() -> bool {
     true
 }
@@ -558,6 +561,7 @@ fn is_section_start(line: &str) -> bool {
         "tree:",
         "rules:",
         "watch:",
+        "defaults:",
         "port:",
         "mode:",
         "priority:",
@@ -637,7 +641,6 @@ impl RovueConfig {
 
     pub fn default_project(name: Option<&str>) -> Self {
         Self {
-            schema_version: CURRENT_SCHEMA_VERSION,
             name: name.map(str::to_string),
             version: "0.0.0".to_string(),
             root: PathBuf::from("src"),
@@ -648,6 +651,7 @@ impl RovueConfig {
             sync_roots: true,
             reconcile: true,
             watch: WatchConfig::default(),
+            defaults: DefaultsConfig::default(),
             tree: None,
             rules: Vec::new(),
         }
@@ -957,7 +961,6 @@ impl RovueConfig {
         if yaml_path.exists() {
             let content = fs::read_to_string(&yaml_path)?;
             let config: RovueConfig = serde_yaml::from_str(&content)?;
-            config.ensure_supported_schema_version()?;
             return Ok(config);
         }
 
@@ -965,28 +968,10 @@ impl RovueConfig {
         if json_path.exists() {
             let content = fs::read_to_string(&json_path)?;
             let config: RovueConfig = serde_json::from_str(&content)?;
-            config.ensure_supported_schema_version()?;
             return Ok(config);
         }
 
         Err(RovueError::ConfigNotFound(dir.display().to_string()))
-    }
-
-    /// Refuse a config that pins a `schemaVersion` this binary does not
-    /// understand, instead of reading it under the wrong contract.
-    ///
-    /// An absent version is the current one, and a version equal to
-    /// [`CURRENT_SCHEMA_VERSION`] is accepted, so the key is only a hazard when
-    /// a newer Rovue wrote it.
-    pub fn ensure_supported_schema_version(&self) -> Result<()> {
-        if self.schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(RovueError::Generic(format!(
-                "rovue.yaml declares schemaVersion {} but this Rovue understands up to {}. \
-                 Update Rovue, or set 'schemaVersion: {}' if the file really is readable.",
-                self.schema_version, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION
-            )));
-        }
-        Ok(())
     }
 
     /// The config as `rovue fmt` and `rovue init` write it: a blank line before
@@ -1527,51 +1512,30 @@ mod tests {
     }
 
     #[test]
-    fn tree_and_sync_are_both_accepted_and_tree_is_written() {
-        let legacy: RovueConfig = serde_yaml::from_str(
-            "name: Legacy\nsync:\n  - src: src\n    target: game.Workspace.Rovue\n",
-        )
-        .expect("legacy config parses");
-        assert_eq!(legacy.tree.as_ref().map(Vec::len), Some(1));
-
+    fn only_the_canonical_tree_and_mode_spellings_parse() {
         let modern: RovueConfig = serde_yaml::from_str(
-            "name: Modern\ntree:\n  - src: src\n    target: game.Workspace.Rovue\n",
+            "name: Modern\ntree:\n  - src: src\n    target: game.Workspace.Rovue\nmode: toDisk\n",
         )
         .expect("modern config parses");
-        assert_eq!(legacy.tree, modern.tree);
+        assert_eq!(modern.tree.as_ref().map(Vec::len), Some(1));
+        assert_eq!(modern.mode, SyncMode::ToDisk);
+
+        // The pre-v1 spellings are not config, and Rovue never shipped: they
+        // are ignored as unknown keys just like any other typo.
+        let legacy: RovueConfig = serde_yaml::from_str(
+            "name: Legacy\nsync:\n  - src: src\n    target: game.Workspace.Rovue\nsync_mode: toDisk\n",
+        )
+        .expect("unknown keys are ignored so `rovue check` can report them");
+        assert!(legacy.tree.is_none(), "`sync:` must not map onto `tree:`");
+        assert_eq!(legacy.mode, SyncMode::Bidirectional);
 
         let yaml = modern.to_yaml_string().unwrap();
-        assert!(
-            yaml.contains("tree:"),
-            "expected the modern key, got:\n{yaml}"
-        );
-        assert!(
-            !yaml.contains("sync:"),
-            "expected no legacy key, got:\n{yaml}"
-        );
+        assert!(yaml.contains("tree:"), "got:\n{yaml}");
+        assert!(yaml.contains("mode: toDisk"), "got:\n{yaml}");
     }
 
     #[test]
-    fn schema_version_is_accepted_but_never_written() {
-        let config: RovueConfig = serde_yaml::from_str("root: src\n").expect("parses");
-        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
-
-        let yaml = config.to_yaml_string().unwrap();
-        assert!(
-            !yaml.contains("schemaVersion"),
-            "the key is bookkeeping, not project config: got\n{yaml}"
-        );
-
-        // A file that states a version keeps parsing, so the forward-compatibility
-        // check still has something to compare.
-        let pinned: RovueConfig =
-            serde_yaml::from_str("schemaVersion: 2\nroot: src\n").expect("parses");
-        assert_eq!(pinned.schema_version, 2);
-        assert!(pinned.schema_version > CURRENT_SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn a_written_config_never_carries_a_schema_version() {
+    fn a_written_config_carries_no_bookkeeping_key() {
         for config in [
             RovueConfig::default_project(Some("Default")),
             RovueConfig::minimal_project(Some("Minimal")),
@@ -1586,12 +1550,28 @@ mod tests {
     }
 
     #[test]
-    fn mode_accepts_the_legacy_sync_mode_key() {
-        let legacy: RovueConfig =
-            serde_yaml::from_str("sync_mode: toDisk\n").expect("legacy mode parses");
-        assert_eq!(legacy.mode, SyncMode::ToDisk);
-        let modern: RovueConfig = serde_yaml::from_str("mode: toDisk\n").expect("mode parses");
-        assert_eq!(modern.mode, SyncMode::ToDisk);
+    fn defaults_cleanup_is_on_by_default_and_written_only_when_changed() {
+        let config: RovueConfig = serde_yaml::from_str("root: src\n").expect("parses");
+        assert!(config.defaults.strip);
+        assert!(config.defaults.on_sync);
+        assert!(
+            !config.to_yaml_string().unwrap().contains("defaults:"),
+            "a config that agrees with the default must not spell it out"
+        );
+
+        let custom: RovueConfig =
+            serde_yaml::from_str("defaults:\n  strip: false\n  onSync: false\n")
+                .expect("defaults parses");
+        assert!(!custom.defaults.strip);
+        assert!(!custom.defaults.on_sync);
+        let written = custom.to_yaml_string().unwrap();
+        assert!(written.contains("defaults:"), "got:\n{written}");
+        assert!(written.contains("strip: false"), "got:\n{written}");
+        assert!(written.contains("onSync: false"), "got:\n{written}");
+
+        let unknown = serde_yaml::from_str::<RovueConfig>("defaults:\n  strp: false\n")
+            .expect_err("a typo must not silently change the policy");
+        assert!(unknown.to_string().contains("strp"), "{unknown}");
     }
 
     #[test]
@@ -1801,7 +1781,6 @@ mod tests {
         let parsed: RovueConfig = serde_yaml::from_str(&yaml).expect("written config parses");
         assert_eq!(parsed.tree, config.tree);
         assert_eq!(parsed.root, config.root);
-        assert_eq!(parsed.schema_version, config.schema_version);
         assert_eq!(parsed, config);
     }
 
@@ -1833,7 +1812,6 @@ mod tests {
 
         let config = RovueConfig::load_from_dir(dir.path()).expect("a well-formed config loads");
         assert_eq!(config.name.as_deref(), Some("Known"));
-        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
     }
 
     #[test]
@@ -1902,7 +1880,7 @@ mod tests {
     }
 
     #[test]
-    fn a_future_schema_version_is_refused_at_load_time() {
+    fn a_bookkeeping_key_from_an_old_dev_file_is_ignored() {
         let dir = tempfile::tempdir().expect("temp dir");
         fs::write(
             dir.path().join("rovue.yaml"),
@@ -1910,19 +1888,9 @@ mod tests {
         )
         .expect("config written");
 
-        let error = RovueConfig::load_from_dir(dir.path())
-            .expect_err("a newer schema must be refused, not misread");
-        assert!(error.to_string().contains("99"), "{error}");
-
-        // The current version and an absent one both load.
-        fs::write(
-            dir.path().join("rovue.yaml"),
-            "schemaVersion: 1\nroot: src\n",
-        )
-        .expect("config written");
-        assert!(RovueConfig::load_from_dir(dir.path()).is_ok());
-        fs::write(dir.path().join("rovue.yaml"), "root: src\n").expect("config written");
-        assert!(RovueConfig::load_from_dir(dir.path()).is_ok());
+        let config = RovueConfig::load_from_dir(dir.path())
+            .expect("an unknown key is `rovue check`'s problem, not a load failure");
+        assert_eq!(config.root, PathBuf::from("src"));
     }
 
     /// The top level stays permissive on purpose: an unknown key there is a

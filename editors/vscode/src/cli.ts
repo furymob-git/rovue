@@ -30,9 +30,26 @@ export interface ProjectDiagnostic {
 
 export interface CheckReport {
   status: 'valid' | 'invalid';
-  schemaVersion: number;
   counts: { errors: number; warnings: number; infos: number };
   diagnostics: ProjectDiagnostic[];
+}
+
+/** One property the default-value cleanup removed from a meta.yaml. */
+export interface RemovedDefault {
+  file: string;
+  class: string;
+  property: string;
+}
+
+/** The shape `rovue clean --json` emits. */
+export interface CleanReport {
+  status: 'success' | 'check_failed';
+  captureAvailable: boolean;
+  scannedFiles: number;
+  changedFiles: string[];
+  removedProperties: number;
+  removed: RemovedDefault[];
+  warnings: string[];
 }
 
 export class RovueCli {
@@ -73,10 +90,18 @@ export class RovueCli {
     ]);
     return {
       status: report.status === 'invalid' ? 'invalid' : 'valid',
-      schemaVersion: report.schemaVersion ?? 1,
       counts: report.counts ?? { errors: 0, warnings: 0, infos: 0 },
       diagnostics: report.diagnostics ?? []
     };
+  }
+
+  /**
+   * Remove properties that only restate their Roblox default from one
+   * `meta.yaml`. The CLI refuses to touch anything unless a capture of the
+   * engine's real defaults is available, so this is safe to call on every save.
+   */
+  public async cleanMetaFile(metaPath: string): Promise<CleanReport> {
+    return this.runJson<CleanReport>(['clean', metaPath]);
   }
 
   /** The JSON Schema of rovue.yaml, which drives completion and validation. */

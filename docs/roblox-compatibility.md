@@ -9,6 +9,7 @@ This is the initial compatibility baseline for Rovue. A feature is only marked *
 | Folders | Full | Full | Full | Full | Represented by Rovue instance directories and `meta.yaml`. |
 | `ClassName` | Full | Full | Full | Full | Validated through the generated reflection database. |
 | Scalar properties | Full | Full | Partial | Partial | Type conversion depends on the Roblox property descriptor. |
+| Default-valued properties | N/A | Full | Full | Full | A value equal to the engine's captured default is left out of `meta.yaml` by pull, by the Studio write path, and by editor save / `rovue clean`. `defaults.strip` and `defaults.onSync` control the disk-side pass; no capture means no removal. |
 | Complex Roblox values | Partial | Partial | Partial | Partial | Vectors, colors, UDim values, CFrames and related values use textual metadata conversions. |
 | Attributes | `$attributes` and sidecar `attributes` | Full | Full | Full | Rovue metadata, Rojo project nodes (`$attributes`), `*.meta.json` sidecars and the generated projection all carry them. |
 | CollectionService tags | `$tags` supported | Full | Full | Full | Imported from Rojo tree metadata when present. |

@@ -17,6 +17,7 @@ pub async fn execute(
     mode_override: Option<SyncMode>,
     no_sourcemap: bool,
     no_reconcile: bool,
+    no_strip_defaults: bool,
     verbose: bool,
     json_mode: bool,
     single: bool,
@@ -114,6 +115,12 @@ pub async fn execute(
 
     let active_mode = config.mode;
 
+    // Files written before the watcher starts cannot echo back into a push, and
+    // a project that has accumulated defaults gets its first sync already clean.
+    let cleanup_root = workspace_root.as_deref().unwrap_or(&project_dir);
+    let defaults_cleanup =
+        super::clean::run_sync_cleanup(cleanup_root, &config, !no_strip_defaults, json_mode);
+
     // luau-lsp reads `sourcemap.json` from the workspace root; keeping it fresh
     // is what makes `game.*` resolve without a manual `rovue sourcemap`.
     if !no_sourcemap {
@@ -140,7 +147,8 @@ pub async fn execute(
                 "syncMode": active_mode.to_string(),
                 "watchDir": watch_dir.display().to_string(),
                 "configFound": config_found,
-                "projects": projects
+                "projects": projects,
+                "defaultsCleanup": defaults_cleanup
             })
         );
     } else {

@@ -7,7 +7,12 @@ use std::time::Duration;
 
 use super::session::ServerSession;
 
-pub async fn execute(direction: &str, port_override: Option<u16>, json_mode: bool) -> Result<()> {
+pub async fn execute(
+    direction: &str,
+    port_override: Option<u16>,
+    no_strip_defaults: bool,
+    json_mode: bool,
+) -> Result<()> {
     let current_dir = std::env::current_dir()?;
     let config = RovueConfig::load_from_dir(&current_dir)
         .unwrap_or_else(|_| RovueConfig::default_project(None));
@@ -26,6 +31,14 @@ pub async fn execute(direction: &str, port_override: Option<u16>, json_mode: boo
             "invalid sync direction '{}'; expected 'to-studio' (push) or 'to-disk' (pull)",
             direction
         ));
+    }
+
+    // A push sends the clean tree; a pull cleans what it just wrote. Either way
+    // the operation ends with the disk agreeing with the engine's defaults.
+    let mut defaults_cleanup = None;
+    if is_to_studio {
+        defaults_cleanup =
+            super::clean::run_sync_cleanup(&current_dir, &config, !no_strip_defaults, json_mode);
     }
 
     // Start a server for this sync if none is running, and wait for Studio.
@@ -57,6 +70,11 @@ pub async fn execute(direction: &str, port_override: Option<u16>, json_mode: boo
         );
     }
 
+    if is_to_disk {
+        defaults_cleanup =
+            super::clean::run_sync_cleanup(&current_dir, &config, !no_strip_defaults, json_mode);
+    }
+
     let action_name = if is_to_studio { "to-studio" } else { "to-disk" };
     if json_mode {
         println!(
@@ -65,6 +83,7 @@ pub async fn execute(direction: &str, port_override: Option<u16>, json_mode: boo
                 "status": "success",
                 "direction": action_name,
                 "data": ack.data,
+                "defaultsCleanup": defaults_cleanup,
                 "message": if is_to_studio {
                     "Disk project successfully synchronized to Roblox Studio."
                 } else {

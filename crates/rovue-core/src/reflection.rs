@@ -1547,6 +1547,66 @@ impl ReflectionEngine {
         Self::is_captured_default_in(class_name, property_name, value, crate::defaults::trusted())
     }
 
+    /// [`is_captured_default`](Self::is_captured_default) for a value read from
+    /// a `meta.yaml`.
+    ///
+    /// A file stores the canonical spelling, but a hand-edited value may spell
+    /// the same number, vector or colour differently (`0.5,0.5,0` versus
+    /// `0.5, 0.5, 0`). Both sides are therefore parsed into the same `Variant`
+    /// and compared there: the question is whether the values are the same, not
+    /// whether their bytes are. Anything this parser cannot represent keeps its
+    /// value, because an unknown default is the safe direction.
+    pub fn is_captured_default_yaml(
+        class_name: &str,
+        property_name: &str,
+        value: &serde_yaml::Value,
+    ) -> bool {
+        Self::is_captured_default_yaml_in(
+            class_name,
+            property_name,
+            value,
+            crate::defaults::trusted(),
+        )
+    }
+
+    /// The registry-taking form of [`is_captured_default_yaml`], so the cleanup
+    /// pass can be tested with an explicit capture.
+    pub(crate) fn is_captured_default_yaml_in(
+        class_name: &str,
+        property_name: &str,
+        value: &serde_yaml::Value,
+        capture: Option<&crate::defaults::DefaultRegistry>,
+    ) -> bool {
+        let Some(capture) = capture else {
+            return false;
+        };
+        let Some(value_variant) = Self::property_to_variant(class_name, property_name, value)
+        else {
+            return false;
+        };
+
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            if let Some(default) = capture.get(name, property_name) {
+                let Ok(default_yaml) = serde_yaml::to_value(default) else {
+                    return false;
+                };
+                let Some(default_variant) =
+                    Self::property_to_variant(name, property_name, &default_yaml)
+                else {
+                    return false;
+                };
+                return default_variant == value_variant;
+            }
+            current = get_database()
+                .ok()
+                .and_then(|db| db.classes.get(name))
+                .and_then(|descriptor| descriptor.superclass);
+        }
+
+        false
+    }
+
     /// The registry-taking form, so a test can install a capture without the
     /// process-wide lookup.
     ///
@@ -3718,6 +3778,65 @@ mod tests {
             !ReflectionEngine::is_captured_default_in("Part", "Color", &json!("#A3A2A5"), None),
             "with no capture nothing is a default"
         );
+    }
+
+    #[test]
+    fn a_yaml_value_compares_to_its_captured_default_by_value_not_spelling() {
+        let mut capture = DefaultRegistry::with_origin(None, None);
+        capture.insert("Part", "Anchored", json!(false));
+        capture.insert("Part", "Size", json!("4, 1, 2"));
+        capture.insert("Part", "Material", json!("Plastic"));
+        capture.insert("Part", "Color", json!("#A3A2A5"));
+        capture.insert("Part", "Transparency", json!(0));
+
+        let yaml = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+
+        // The canonical spelling, a hand-edited spelling and the JSON-number
+        // spelling of the same values all match.
+        assert!(ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Anchored",
+            &yaml("false"),
+            Some(&capture)
+        ));
+        assert!(ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Size",
+            &yaml("\"4,1,2\""),
+            Some(&capture)
+        ));
+        assert!(ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Material",
+            &yaml("Plastic"),
+            Some(&capture)
+        ));
+        assert!(ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Color",
+            &yaml("\"#a3a2a5\""),
+            Some(&capture)
+        ));
+        assert!(ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Transparency",
+            &yaml("0.0"),
+            Some(&capture)
+        ));
+
+        // A real value is not a default, and no capture means no answer.
+        assert!(!ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Anchored",
+            &yaml("true"),
+            Some(&capture)
+        ));
+        assert!(!ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Anchored",
+            &yaml("false"),
+            None
+        ));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { parseName, parsePort, parseRoot, parseSyncRules, resolveSyncRoots } from './logic';
+import { parseName, parsePort, parseRoot, parseStripDefaults, parseSyncRules, resolveSyncRoots, shouldStripOnSave } from './logic';
 
 export interface SyncRule {
   src: string;
@@ -111,6 +111,29 @@ export class WorkspaceConfig {
 
   public get configPath(): string {
     return path.join(this.root, 'rovue.yaml');
+  }
+
+  /**
+   * Whether saving a `meta.yaml` should run the CLI's default-value cleanup.
+   *
+   * The VS Code setting is a tri-state: `auto` follows the project's
+   * `defaults.strip` (itself defaulting to true), while `always`/`never` let a
+   * user override a shared config they do not own.
+   */
+  public get stripDefaultsOnSave(): boolean {
+    const setting = vscode.workspace
+      .getConfiguration('rovue')
+      .get<string>('stripDefaultsOnSave');
+    let project: boolean | undefined;
+    if (this.exists()) {
+      try {
+        project = parseStripDefaults(fs.readFileSync(this.configPath, 'utf8'));
+      } catch {
+        // A config that cannot be read is `rovue check`'s problem; the save
+        // hook simply follows the default.
+      }
+    }
+    return shouldStripOnSave(setting, project);
   }
 
   public exists(): boolean {

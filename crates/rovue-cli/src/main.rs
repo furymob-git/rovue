@@ -202,6 +202,12 @@ pub enum Commands {
         )]
         no_reconcile: bool,
 
+        #[arg(
+            long,
+            help = "Do not strip default-valued properties from meta.yaml at startup"
+        )]
+        no_strip_defaults: bool,
+
         #[arg(short, long, help = "Enable verbose debug logs")]
         verbose: bool,
 
@@ -648,12 +654,18 @@ pub enum Commands {
 
         #[arg(long, help = "Check formatting without modifying files")]
         check: bool,
+    },
 
-        #[arg(
-            long,
-            help = "Rewrite deprecated rovue.yaml keys (sync:, sync_mode:) and drop a schemaVersion line"
-        )]
-        migrate: bool,
+    #[command(
+        about = "Remove meta.yaml properties that only restate Roblox's default value",
+        alias = "strip-defaults"
+    )]
+    Clean {
+        #[arg(help = "meta.yaml file or directory (default: the current project's sources)")]
+        path: Option<PathBuf>,
+
+        #[arg(long, help = "Report what would be removed without writing files")]
+        check: bool,
     },
 
     #[command(about = "Manually trigger synchronization with Roblox Studio")]
@@ -668,6 +680,12 @@ pub enum Commands {
 
         #[arg(short, long, help = "Port to connect to (default: 7683)")]
         port: Option<u16>,
+
+        #[arg(
+            long,
+            help = "Do not strip default-valued properties from meta.yaml around the sync"
+        )]
+        no_strip_defaults: bool,
     },
 
     #[command(
@@ -676,12 +694,24 @@ pub enum Commands {
     Push {
         #[arg(short, long, help = "Port to connect to (default: 7683)")]
         port: Option<u16>,
+
+        #[arg(
+            long,
+            help = "Do not strip default-valued properties from meta.yaml before pushing"
+        )]
+        no_strip_defaults: bool,
     },
 
     #[command(about = "Pull Roblox Studio instances to disk (alias for sync --direction to-disk)")]
     Pull {
         #[arg(short, long, help = "Port to connect to (default: 7683)")]
         port: Option<u16>,
+
+        #[arg(
+            long,
+            help = "Do not strip default-valued properties from meta.yaml after pulling"
+        )]
+        no_strip_defaults: bool,
     },
 
     #[command(
@@ -797,6 +827,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             mode,
             no_sourcemap,
             no_reconcile,
+            no_strip_defaults,
             verbose,
             single,
         } => {
@@ -810,6 +841,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 mode,
                 no_sourcemap,
                 no_reconcile,
+                no_strip_defaults,
                 verbose,
                 json,
                 single,
@@ -1204,22 +1236,30 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             output,
         } => commands::schema::execute(config, meta, meta_file, output, json)?,
 
-        Commands::Fmt {
-            path,
-            check,
-            migrate,
-        } => commands::fmt::execute(path, check, migrate, json)?,
+        Commands::Fmt { path, check } => commands::fmt::execute(path, check, json)?,
 
-        Commands::Sync { direction, port } => {
-            commands::sync::execute(&direction, port, json).await?;
+        Commands::Clean { path, check } => commands::clean::execute(path, check, json)?,
+
+        Commands::Sync {
+            direction,
+            port,
+            no_strip_defaults,
+        } => {
+            commands::sync::execute(&direction, port, no_strip_defaults, json).await?;
         }
 
-        Commands::Push { port } => {
-            commands::push::execute(port, json).await?;
+        Commands::Push {
+            port,
+            no_strip_defaults,
+        } => {
+            commands::push::execute(port, no_strip_defaults, json).await?;
         }
 
-        Commands::Pull { port } => {
-            commands::pull::execute(port, json).await?;
+        Commands::Pull {
+            port,
+            no_strip_defaults,
+        } => {
+            commands::pull::execute(port, no_strip_defaults, json).await?;
         }
 
         Commands::Defaults { import } => commands::defaults::execute(import, json)?,
