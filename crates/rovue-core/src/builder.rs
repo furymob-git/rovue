@@ -694,7 +694,109 @@ impl ProjectBuilder {
                     )?;
                 }
             }
+
+            // Model files are instances too. Rojo names them after the file and
+            // takes the class from the model's root, which is how a Tarmac build
+            // reaches the place without being converted to a Rovue directory.
+            let instance_parent = if parent_ref == weak_dom.root_ref() {
+                default_target
+            } else {
+                parent_ref
+            };
+
+            let mut models: Vec<std::path::PathBuf> = std::fs::read_dir(current_dir)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|path| path.is_file() && Self::is_model_file(path))
+                .collect();
+            models.sort();
+
+            for model in models {
+                Self::insert_model_file(weak_dom, &model, instance_parent)?;
+            }
         }
+        Ok(())
+    }
+
+    fn is_model_file(path: &Path) -> bool {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("rbxm") || extension.eq_ignore_ascii_case("rbxmx")
+            })
+    }
+
+    /// Insert a `.rbxm`/`.rbxmx` file as an instance named after the file.
+    fn insert_model_file(weak_dom: &mut WeakDom, path: &Path, parent_ref: Ref) -> Result<()> {
+        let file = File::open(path)?;
+        let reader = std::io::BufReader::new(file);
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+
+        let source = match extension.as_str() {
+            "rbxm" => rbx_binary::from_reader(reader).map_err(|error| format!("{error:?}")),
+            "rbxmx" => rbx_xml::from_reader_default(reader).map_err(|error| format!("{error:?}")),
+            other => Err(format!("unsupported model format '{other}'")),
+        }
+        .map_err(|error| {
+            RovueError::BuildError(format!(
+                "could not read model '{}': {}",
+                path.display(),
+                error
+            ))
+        })?;
+
+        let file_stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Model".to_string());
+
+        let roots: Vec<Ref> = source
+            .get_by_ref(source.root_ref())
+            .map(|instance| instance.children().to_vec())
+            .unwrap_or_default();
+
+        for (index, root) in roots.into_iter().enumerate() {
+            // A single-root model is named after the file; extra roots keep the
+            // name they carry, like Rojo does for multi-root snapshots.
+            let name = if index == 0 {
+                Some(file_stem.as_str())
+            } else {
+                None
+            };
+            Self::insert_instance_tree(weak_dom, &source, root, parent_ref, name)?;
+        }
+
+        Ok(())
+    }
+
+    fn insert_instance_tree(
+        weak_dom: &mut WeakDom,
+        source: &WeakDom,
+        source_ref: Ref,
+        parent_ref: Ref,
+        name_override: Option<&str>,
+    ) -> Result<()> {
+        let Some(instance) = source.get_by_ref(source_ref) else {
+            return Ok(());
+        };
+
+        let name = name_override.unwrap_or(instance.name.as_str());
+        let mut builder = InstanceBuilder::new(&instance.class).with_name(name);
+        for (property, value) in &instance.properties {
+            builder = builder.with_property(property.clone(), value.clone());
+        }
+
+        let new_ref = weak_dom.insert(parent_ref, builder);
+        for child in instance.children().to_vec() {
+            Self::insert_instance_tree(weak_dom, source, child, new_ref, None)?;
+        }
+
         Ok(())
     }
 
@@ -948,5 +1050,53 @@ mod tests {
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].name, "Shared");
         assert_eq!(children[0].children().len(), 2);
+    }
+
+    #[test]
+    fn a_model_file_becomes_an_instance_named_after_the_file() {
+        let temp = tempdir().unwrap();
+        let src = temp.path().join("src");
+        let storage = src.join("ReplicatedStorage");
+        fs::create_dir_all(&storage).unwrap();
+        fs::write(storage.join("meta.yaml"), "ClassName: ReplicatedStorage\n").unwrap();
+
+        // A Tarmac-style asset: the file carries the instance it produces.
+        let mut model = WeakDom::new(InstanceBuilder::new("Folder").with_name("Asset"));
+        let folder = model.insert(
+            model.root_ref(),
+            InstanceBuilder::new("Folder").with_name("Generated"),
+        );
+        let part = model.insert(folder, InstanceBuilder::new("Part").with_name("Brick"));
+        assert!(model.get_by_ref(part).is_some());
+        let mut bytes = Vec::new();
+        rbx_binary::to_writer(&mut bytes, &model, &[folder]).unwrap();
+        fs::write(storage.join("Asset.rbxm"), bytes).unwrap();
+
+        let parsed_dom = ProjectParser::parse_directory(&src).unwrap();
+        let (weak_dom, _roots) = ProjectBuilder::build_place_dom(&parsed_dom, &src).unwrap();
+
+        let data_model = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let storage = data_model
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "ReplicatedStorage")
+            .expect("ReplicatedStorage");
+
+        let asset = storage
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "Asset")
+            .expect("model file instance");
+        assert_eq!(asset.class, "Folder");
+
+        let child = asset
+            .children()
+            .iter()
+            .filter_map(|&r| weak_dom.get_by_ref(r))
+            .find(|instance| instance.name == "Brick")
+            .expect("model contents");
+        assert_eq!(child.class, "Part");
     }
 }
