@@ -538,4 +538,55 @@ mod tests {
         assert_eq!(mount["$className"], "Script");
         assert_eq!(mount["$properties"]["RunContext"], "Plugin");
     }
+
+    #[test]
+    fn every_mount_points_at_a_directory_that_exists() {
+        // roblox-ts and `wally publish` resolve `$path` against the project
+        // directory and fail on a missing mount. This is the closest local
+        // check to "would those tools accept the projection?".
+        let dir = project(
+            "mounts",
+            "name: Demo\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n  - src: vendor\n    target: game.ReplicatedStorage.Vendor\n",
+            &[
+                ("src/meta.yaml", "ClassName: Folder\n"),
+                ("vendor/meta.yaml", "ClassName: Folder\n"),
+            ],
+        );
+
+        let config: RovueConfig = serde_yaml::from_str(
+            "name: Demo\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n  - src: vendor\n    target: game.ReplicatedStorage.Vendor\n",
+        )
+        .expect("config");
+        let export = RojoProjectExporter::export(&config, &dir).expect("export");
+
+        let mut mounts = Vec::new();
+        collect_paths(&export.project["tree"], &mut mounts);
+        assert_eq!(mounts.len(), 2);
+        for mount in mounts {
+            assert!(
+                dir.join(&mount).is_dir(),
+                "`$path` '{}' does not exist",
+                mount
+            );
+        }
+    }
+
+    fn collect_paths(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                if let Some(path) = object.get("$path").and_then(Value::as_str) {
+                    out.push(path.to_string());
+                }
+                for child in object.values() {
+                    collect_paths(child, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_paths(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
