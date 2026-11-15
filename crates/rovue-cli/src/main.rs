@@ -88,6 +88,32 @@ pub enum ImportFormat {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ExportFormat {
+    #[command(about = "Write a Rojo default.project.json that mirrors this project")]
+    Rojo {
+        #[arg(
+            short,
+            long,
+            help = "Output path (default: <project>/default.project.json)"
+        )]
+        output: Option<PathBuf>,
+
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Directory holding the project's rovue.yaml"
+        )]
+        project: Option<PathBuf>,
+
+        #[arg(short, long, help = "Regenerate whenever the project changes")]
+        watch: bool,
+
+        #[arg(long, help = "Write compact JSON instead of indented JSON")]
+        compact: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum Commands {
     #[command(about = "Initialize a new Rovue project")]
     Init {
@@ -179,6 +205,12 @@ pub enum Commands {
         format: ImportFormat,
     },
 
+    #[command(about = "Generate a project file another toolchain understands")]
+    Export {
+        #[command(subcommand)]
+        format: ExportFormat,
+    },
+
     #[command(about = "Generate sourcemap.json for Luau LSP / Rojo extension")]
     Sourcemap {
         #[arg(help = "Output sourcemap file path")]
@@ -191,8 +223,19 @@ pub enum Commands {
         )]
         output: Option<PathBuf>,
 
-        #[arg(short, long, help = "Source directory path (default: src)")]
+        #[arg(
+            short,
+            long,
+            help = "Source directory path (default: the project root)"
+        )]
         path: Option<PathBuf>,
+
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Directory holding the project's rovue.yaml"
+        )]
+        project: Option<PathBuf>,
 
         #[arg(
             short,
@@ -703,17 +746,27 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             } => commands::import::execute_model(file, output, project_root, json)?,
         },
 
+        Commands::Export { format } => match format {
+            ExportFormat::Rojo {
+                output,
+                project,
+                watch,
+                compact,
+            } => commands::export::execute_rojo(output, project, watch, !compact, json)?,
+        },
+
         Commands::Sourcemap {
             file,
             output,
             path,
+            project,
             watch,
             pretty,
         } => {
             let out_path = output
                 .or(file)
                 .unwrap_or_else(|| PathBuf::from("sourcemap.json"));
-            commands::sourcemap::execute(out_path, path, watch, pretty, json)?;
+            commands::sourcemap::execute(out_path, path, project, watch, pretty, json)?;
         }
 
         Commands::Info {

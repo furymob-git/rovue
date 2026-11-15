@@ -4,6 +4,7 @@ pub mod defaults;
 pub mod diagnostics;
 pub mod diff;
 pub mod dom;
+pub mod export_rojo;
 pub mod glob;
 pub mod import;
 pub mod meta_check;

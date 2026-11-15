@@ -1,9 +1,12 @@
 use anyhow::Result;
 use colored::Colorize;
+use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use rovue_core::config::{load_workspace, RovueConfig, SyncMode, WorkspaceProject};
 use rovue_core::server::RovueServer;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[allow(clippy::too_many_arguments)]
 pub async fn execute(
@@ -111,6 +114,13 @@ pub async fn execute(
 
     let active_mode = config.mode;
 
+    // luau-lsp reads `sourcemap.json` from the workspace root; keeping it fresh
+    // is what makes `game.*` resolve without a manual `rovue sourcemap`.
+    if !no_sourcemap {
+        let targets = sourcemap_targets(merged_workspace, &project_dir, &config);
+        start_sourcemap_writer(targets, json_mode);
+    }
+
     if json_mode {
         let projects: Vec<String> = merged_workspace
             .map(|workspace| {
@@ -205,4 +215,134 @@ pub async fn execute(
 
     server.run().await?;
     Ok(())
+}
+
+/// Every project whose sourcemap the server keeps up to date.
+///
+/// A merged workspace has one config per project, each rooted at its own
+/// directory; a single project is its own target.
+fn sourcemap_targets(
+    workspace: Option<&rovue_core::config::Workspace>,
+    project_dir: &std::path::Path,
+    config: &RovueConfig,
+) -> Vec<(PathBuf, RovueConfig)> {
+    match workspace.filter(|workspace| workspace.is_merged()) {
+        Some(workspace) => workspace
+            .projects
+            .iter()
+            .map(|project| (project.dir.clone(), project.config.clone()))
+            .collect(),
+        None => vec![(project_dir.to_path_buf(), config.clone())],
+    }
+}
+
+/// Write `sourcemap.json` once, then on every relevant change.
+///
+/// Runs on its own thread: the sync server is the main loop and must not wait
+/// for disk work it does not depend on.
+fn start_sourcemap_writer(targets: Vec<(PathBuf, RovueConfig)>, json_mode: bool) {
+    if targets.is_empty() {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        let outputs: Vec<PathBuf> = targets
+            .iter()
+            .map(|(dir, _)| dir.join("sourcemap.json"))
+            .collect();
+
+        for (dir, config) in &targets {
+            let output = dir.join("sourcemap.json");
+            if let Err(error) = super::sourcemap::refresh(config, dir, None, &output, false) {
+                if !json_mode {
+                    eprintln!(
+                        "{} Could not write {}: {}",
+                        "[serve]".cyan().bold(),
+                        output.display(),
+                        error
+                    );
+                }
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = match RecommendedWatcher::new(tx, Config::default()) {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                if !json_mode {
+                    eprintln!(
+                        "{} Sourcemap watcher disabled: {}",
+                        "[serve]".cyan().bold(),
+                        error
+                    );
+                }
+                return;
+            }
+        };
+
+        for (dir, config) in &targets {
+            for path in super::sourcemap::watch_paths(config, dir) {
+                if let Err(error) = watcher.watch(&path, RecursiveMode::Recursive) {
+                    if !json_mode {
+                        eprintln!(
+                            "{} Could not watch {}: {}",
+                            "[serve]".cyan().bold(),
+                            path.display(),
+                            error
+                        );
+                    }
+                }
+            }
+        }
+
+        let debounce = Duration::from_millis(250);
+        let mut last_regen = Instant::now();
+
+        loop {
+            match rx.recv() {
+                Ok(Ok(event)) => {
+                    if is_sourcemap_output(&event, &outputs) {
+                        continue;
+                    }
+                    while rx.try_recv().is_ok() {}
+
+                    if last_regen.elapsed() < debounce {
+                        continue;
+                    }
+                    last_regen = Instant::now();
+
+                    for ((dir, config), output) in targets.iter().zip(outputs.iter()) {
+                        if let Err(error) =
+                            super::sourcemap::refresh(config, dir, None, output, false)
+                        {
+                            if !json_mode {
+                                eprintln!(
+                                    "{} Sourcemap update failed: {}",
+                                    "[serve]".cyan().bold(),
+                                    error
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(Err(error)) => {
+                    if !json_mode {
+                        eprintln!("{} Watch error: {}", "[serve]".cyan().bold(), error);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+fn is_sourcemap_output(event: &notify::Event, outputs: &[PathBuf]) -> bool {
+    let known: Vec<PathBuf> = outputs
+        .iter()
+        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect();
+    event.paths.iter().all(|path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        known.contains(&path)
+    })
 }

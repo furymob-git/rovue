@@ -4,6 +4,7 @@ pub mod completions;
 pub mod cp;
 pub mod defaults;
 pub mod doctor;
+pub mod export;
 pub mod fmt;
 pub mod get;
 pub mod import;
