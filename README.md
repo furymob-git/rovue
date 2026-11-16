@@ -475,8 +475,8 @@ A release is a tag matching the version in `Cargo.toml`,
 `Network.PLUGIN_VERSION`:
 
 ```bash
-git tag v0.3.2
-git push origin v0.3.2
+git tag v0.3.3
+git push origin v0.3.3
 ```
 
 The release workflow builds the CLI for Windows x64, Linux x64, macOS Intel and

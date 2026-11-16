@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.3 - 2026-11-16
+
+### Fixed
+
+- The server, and the Push/Pull commands, now start at the workspace root when
+  the folder holds several Rovue projects. They used to start in the first
+  project that had a `rovue.yaml`, so only that project's sources were watched
+  and synced; the other projects never reached Studio. The CLI already merges
+  every `rovue.yaml` below the directory it runs in, so one server now follows
+  each project's own `tree:` rules.
+
 ## 0.3.0 - 2026-11-16
 
 ### Added
