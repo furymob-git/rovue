@@ -8,6 +8,8 @@
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and
   a key already present in the current block is not suggested again.
+- Union values are offered too, so `depth:` completes `all` and `models:`
+  completes `rbxm`/`rbxmx` next to its block keys.
 
 ## 0.3.3 - 2026-11-16
 

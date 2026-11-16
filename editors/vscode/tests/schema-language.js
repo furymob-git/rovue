@@ -144,8 +144,13 @@ assert.deepEqual(
 );
 assert.deepEqual(
   language.schemaCompletions(ruleSchema, ['models']).map((item) => item.label),
-  ['format', 'write'],
-  'a union with an object branch completes that branch keys'
+  ['rbxm', 'rbxmx', 'format', 'write'],
+  'a union offers both its shorthand values and the object branch keys'
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['tree', 'depth']).map((item) => item.label),
+  ['all'],
+  'the string branch of a union contributes its enum'
 );
 assert.deepEqual(
   language.schemaCompletions(ruleSchema, ['models', 'format']).map((item) => item.label),

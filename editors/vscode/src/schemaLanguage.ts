@@ -51,21 +51,18 @@ export function schemaCompletions(
   if (!node) return [];
 
   const resolved = derefSchema(node, schema);
-  if (resolved.enum) {
-    return resolved.enum.map((item) => ({
-      label: describeValue(item),
-      kind: 'value' as const,
-      documentation: resolved.description,
-      detail: 'allowed value'
-    }));
-  }
+  const items: CompletionSpec[] = schemaEnumValues(resolved, schema).map((item) => ({
+    label: describeValue(item),
+    kind: 'value' as const,
+    documentation: resolved.description,
+    detail: 'allowed value'
+  }));
 
-  // A union such as `models: false | rbxm | { format, write }` has keys on one
-  // of its branches. Offering them at an indented line is what makes the block
-  // discoverable without memorizing its shape.
+  // A union such as `depth: 1 | all` has its values on one branch and its keys
+  // (or none) on another; both belong in the same list.
   const properties = schemaProperties(resolved, schema);
-  if (Object.keys(properties).length > 0) {
-    return Object.keys(properties)
+  items.push(
+    ...Object.keys(properties)
       .filter((key) => !contextKeys.includes(key) && !writtenKeys.includes(key))
       // A deprecated key is still accepted on read, but suggesting it would be
       // telling the user to write something Rovue stopped writing.
@@ -80,10 +77,20 @@ export function schemaCompletions(
           documentation: property.description ?? property.type,
           ...(detail ? { detail } : {})
         };
-      });
-  }
+      })
+  );
+  return items;
+}
 
-  return [];
+/** Enum items declared by the node or by any branch of its union. */
+function schemaEnumValues(node: JsonSchemaNode, root: JsonSchemaNode): unknown[] {
+  const values: unknown[] = [];
+  for (const branch of unionBranches(node, root)) {
+    for (const item of branch.enum ?? []) {
+      if (!values.includes(item)) values.push(item);
+    }
+  }
+  return values;
 }
 
 /** Resolve one `$ref` (and any chain of them) against the document root. */
