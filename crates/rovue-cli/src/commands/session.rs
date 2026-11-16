@@ -1,6 +1,5 @@
 use anyhow::{anyhow, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use rovue_core::config::RovueConfig;
 use rovue_core::protocol::{SyncAction, SyncPayload};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::process::Stdio;
@@ -32,11 +31,11 @@ impl ServerSession {
     ///
     /// When `require_studio` is set, the call blocks until a Roblox Studio
     /// plugin is connected so a manual sync never operates on an empty place.
-    pub async fn connect(port: u16, config: &RovueConfig, require_studio: bool) -> Result<Self> {
+    pub async fn connect(port: u16, require_studio: bool) -> Result<Self> {
         let child = if port_is_open(port) {
             None
         } else {
-            Some(spawn_server(port, config)?)
+            Some(spawn_server(port)?)
         };
 
         if !wait_for_port(port, SERVER_START_TIMEOUT).await {
@@ -136,7 +135,7 @@ impl Drop for ServerSession {
     }
 }
 
-fn spawn_server(port: u16, config: &RovueConfig) -> Result<Child> {
+fn spawn_server(port: u16) -> Result<Child> {
     let executable = std::env::current_exe().context("could not resolve the Rovue executable")?;
     let mut command = Command::new(executable);
     command
@@ -145,8 +144,15 @@ fn spawn_server(port: u16, config: &RovueConfig) -> Result<Child> {
         .arg("127.0.0.1")
         .arg("--port")
         .arg(port.to_string())
-        .arg("--watch-dir")
-        .arg(&config.root)
+        // The command runs where the project is, so `serve` must resolve that
+        // directory exactly like a manual `rovue serve` would: a `rovue.yaml`
+        // here is one project, and a directory that only holds projects is a
+        // merged workspace. Passing `--watch-dir` instead forced a single
+        // default project (`src`, no tree rules), so `rovue push` from a
+        // workspace root mirrored an empty tree onto Studio and removed every
+        // scoped instance it claimed was no longer on disk.
+        .arg("--project")
+        .arg(".")
         // A forced sync must never open Studio's reconciliation modal, and the
         // command that started this server decides the transfer itself: acting
         // on connect would race it.

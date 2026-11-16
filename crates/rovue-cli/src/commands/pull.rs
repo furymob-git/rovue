@@ -19,7 +19,7 @@ pub async fn execute(
     let port = port_override.unwrap_or(config.port);
     // Start a server for this sync if none is running, and wait for Studio so
     // the pull has a snapshot to work with.
-    let mut session = ServerSession::connect(port, &config, true).await?;
+    let mut session = ServerSession::connect(port, true).await?;
 
     let payload = SyncPayload::new(
         SyncAction::ForceOverwriteDisk,

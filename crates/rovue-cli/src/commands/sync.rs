@@ -42,7 +42,7 @@ pub async fn execute(
     }
 
     // Start a server for this sync if none is running, and wait for Studio.
-    let mut session = ServerSession::connect(port, &config, true).await?;
+    let mut session = ServerSession::connect(port, true).await?;
 
     let action = if is_to_studio {
         SyncAction::ForceOverwriteStudio
