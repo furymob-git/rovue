@@ -196,6 +196,13 @@ pub async fn execute(
         verbose,
         !no_reconcile,
     );
+    // A forced `push`/`pull`/`sync` starts this server for one transfer and
+    // sends that transfer immediately. The environment marker is set only on
+    // that child process; a person running `serve --no-reconcile` is not
+    // headless and still gets the project's mode/priority on connect.
+    if std::env::var_os("ROVUE_EPHEMERAL_SERVER").is_some() {
+        server = server.with_headless(true);
+    }
     if let Some(root) = workspace_root {
         server = server.with_workspace_root(root);
     }

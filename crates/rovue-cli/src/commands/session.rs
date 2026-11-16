@@ -147,8 +147,11 @@ fn spawn_server(port: u16, config: &RovueConfig) -> Result<Child> {
         .arg(port.to_string())
         .arg("--watch-dir")
         .arg(&config.root)
-        // A forced sync must never open Studio's reconciliation modal.
+        // A forced sync must never open Studio's reconciliation modal, and the
+        // command that started this server decides the transfer itself: acting
+        // on connect would race it.
         .arg("--no-reconcile")
+        .env("ROVUE_EPHEMERAL_SERVER", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

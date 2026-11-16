@@ -29,6 +29,24 @@ Every sync message uses the following JSON envelope:
   `push`/`pull` runs and automatic conflict policies set it to `false`;
 - `syncRoots`, `sync`, and `reflectionProperties` — sync scope and the reflected property map.
 
+## What a connection does
+
+A connection is not a conflict resolution. On connect the server applies the project's
+`mode` and `priority` instead of pushing the disk unconditionally:
+
+- `toStudio`, or `bidirectional` with `priority: disk` — the disk tree is sent to Studio;
+- `toDisk`, or `bidirectional` with `priority: studio` — the server sends `REQUEST_SNAPSHOT`
+  and writes the answer to disk;
+- `bidirectional` with `priority: ask` — nothing is written; with `reconcile: true` Studio
+  sends its snapshot and the diff modal decides. Without a modal (`reconcile: false` or
+  `serve --no-reconcile`) the disk is the default winner;
+- `manual` — nothing until an explicit `push`/`pull`.
+
+A server started by a forced `push`, `pull`, or `sync` is headless: it sends nothing on
+connect, because the command that started it sends the transfer it wants immediately
+afterwards. Acting first would race that decision (a connect push during `pull` would
+recreate on Studio what the pull is about to delete on disk).
+
 ## Current actions
 
 - `SYNC_HANDSHAKE`

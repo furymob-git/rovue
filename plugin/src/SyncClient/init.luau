@@ -1346,7 +1346,11 @@ function SyncClient.handleIncomingPayload(payload: any)
 		local attributes = data.Attributes or {}
 		local tags = data.Tags or {}
 
-		local instance = SyncClient.getOrCreatePath(pathStr, className)
+		local instance = SyncClient.getOrCreatePath(
+			pathStr,
+			className,
+			action == "CREATE_INSTANCE" and data.ClassName ~= nil
+		)
 		if instance then
 			local recording = if not skipRecording then beginChangeHistoryRecording() else nil
 			SyncClient.beginIncomingApply(instance)
@@ -1669,7 +1673,78 @@ function SyncClient.isCreatableSegment(part: string): boolean
 	return true
 end
 
-function SyncClient.getOrCreatePath(pathStr: string, className: string): Instance?
+--[[
+	Roblox cannot change an instance's `ClassName`. A disk `meta.yaml` that
+	changes it describes a different instance, so the old one is swapped for one
+	of the requested class instead of being silently reused (which left a Folder
+	where a ModuleScript was asked for, or the reverse).
+
+	The swap is limited to script classes. Everything else is either an engine
+	container (`StarterPlayerScripts`) whose class the disk's default Folder does
+	not get to override, or a class change a forced push resolves on the server.
+
+	Children move across rather than being destroyed. They still belong to the
+	project, and a single-file `meta.yaml` edit only names this one instance, so
+	dropping its subtree would delete content the payload never mentioned.
+]]
+function SyncClient.replaceClass(instance: Instance, className: string): Instance?
+	if instance == game or instance.ClassName == className then
+		return instance
+	end
+	local parent = instance.Parent
+	if not parent then
+		return nil
+	end
+	-- A direct child of the DataModel is a service. Its class is the engine's,
+	-- not the project's: a disk folder named after `ReplicatedStorage` is the
+	-- rule container describing the service, never a request to replace it.
+	if parent == game then
+		return instance
+	end
+	local created, replacement = pcall(function()
+		return Instance.new(className)
+	end)
+	if not created or replacement == nil then
+		return nil
+	end
+	replacement = replacement :: Instance
+	-- Only a script/container swap is safe to perform here. A nested engine
+	-- container (`StarterPlayerScripts`, ...) that a hand-written disk folder
+	-- describes as a `Folder` must keep the engine's class, or Studio loses it.
+	if not instance:IsA("LuaSourceContainer") and not replacement:IsA("LuaSourceContainer") then
+		replacement:Destroy()
+		return instance
+	end
+
+	-- The swap fires DescendantAdded/Removing for the old and the new instance,
+	-- plus a Parent change for every child. All of it is the server applying the
+	-- payload, so none of it may travel back to disk as a Studio edit. The
+	-- target path is known before the swap; the replacement will answer to the
+	-- very same one.
+	local targetPath = instance:GetFullName()
+	SyncClient.markServerOwnedPath(targetPath)
+
+	for _, child in ipairs(instance:GetChildren()) do
+		child.Parent = replacement
+	end
+	replacement.Name = instance.Name
+	for name, value in pairs(instance:GetAttributes()) do
+		pcall(function()
+			replacement:SetAttribute(name, value)
+		end)
+	end
+	for _, tag in ipairs(CollectionService:GetTags(instance)) do
+		pcall(function()
+			CollectionService:AddTag(replacement, tag)
+		end)
+	end
+	replacement.Parent = parent
+	SyncClient.markServerOwnedPath(targetPath)
+	instance:Destroy()
+	return replacement
+end
+
+function SyncClient.getOrCreatePath(pathStr: string, className: string, replaceClass: boolean?): Instance?
 	if not pathStr or pathStr == "" then
 		return nil
 	end
@@ -1730,6 +1805,17 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string): Instanc
 			SyncClient.markServerOwnedPath(child)
 		end
 		current = child
+	end
+
+	-- The loop above only creates missing segments. An existing final instance
+	-- keeps whatever class it had unless the payload explicitly says which class
+	-- it describes, which is what a `CREATE_INSTANCE` does.
+	if replaceClass and current ~= game and current.ClassName ~= className then
+		local replaced = SyncClient.replaceClass(current, className)
+		if not replaced then
+			return nil
+		end
+		current = replaced
 	end
 
 	return current

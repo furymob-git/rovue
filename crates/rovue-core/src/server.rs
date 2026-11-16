@@ -588,6 +588,13 @@ pub struct RovueServer {
     pub sync_sources: Vec<PathBuf>,
     /// Project directories whose `rovue.yaml` must be watched for reloads.
     pub config_dirs: Vec<PathBuf>,
+    /// True for the short-lived server a forced `push`/`pull`/`sync` starts.
+    ///
+    /// Such a server must not act on connect: the command that started it sends
+    /// the transfer it wants immediately afterwards, and acting first would race
+    /// it. A long-running `serve --no-reconcile` is *not* headless; it still
+    /// applies the project's mode and priority on connect.
+    pub headless: bool,
 }
 
 impl RovueServer {
@@ -617,6 +624,7 @@ impl RovueServer {
             workspace_root: None,
             sync_sources: Vec::new(),
             config_dirs: Vec::new(),
+            headless: false,
         }
     }
 
@@ -637,6 +645,12 @@ impl RovueServer {
     /// edits in a workspace.
     pub fn with_config_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.config_dirs = dirs;
+        self
+    }
+
+    /// Mark this server as the short-lived one a forced transfer starts.
+    pub fn with_headless(mut self, headless: bool) -> Self {
+        self.headless = headless;
         self
     }
 
@@ -948,6 +962,7 @@ impl RovueServer {
             let sync_sources_ref = self.sync_sources.clone();
             let verbose = self.verbose;
             let reconcile = self.reconcile;
+            let headless = self.headless;
 
             tokio::spawn(async move {
                 if let Err(e) = handle_connection(
@@ -965,6 +980,7 @@ impl RovueServer {
                     sync_sources_ref,
                     verbose,
                     reconcile,
+                    headless,
                 )
                 .await
                 {
@@ -1007,6 +1023,59 @@ fn reconcile_enabled(config: &RovueConfig, server_allows_reconcile: bool) -> boo
         && config.reconcile
         && config.priority == PriorityOption::Ask
         && config.mode == SyncMode::Bidirectional
+}
+
+/// What a freshly connected Studio session should do before the user asks for
+/// anything.
+///
+/// This is deliberately *not* "push the disk tree on every handshake". A
+/// connection is not a conflict resolution: with `priority: ask` the diff modal
+/// decides, and with `toDisk`, `manual` or `priority: studio` the disk is not
+/// the side that wins. Pushing first wrote the disk over Studio and then asked
+/// about a tree that no longer existed, so instances the push had just created
+/// showed up as "only on disk" in the very modal that was supposed to decide
+/// their fate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectSync {
+    /// Nobody acts until the modal or an explicit `push`/`pull` says so.
+    None,
+    /// The disk is authoritative: send its tree to Studio.
+    PushDisk,
+    /// Studio is authoritative: ask for a snapshot and write it to disk.
+    PullStudio,
+}
+
+fn connect_sync(
+    config: &RovueConfig,
+    server_allows_reconcile: bool,
+    headless: bool,
+) -> ConnectSync {
+    // A forced run starts an ephemeral server (`push`, `pull`, `sync`) and
+    // drives the transfer itself. Acting on connect would race that decision —
+    // a connect push during `pull` would recreate on Studio what the pull is
+    // about to delete on disk.
+    if headless {
+        return ConnectSync::None;
+    }
+    match config.mode {
+        SyncMode::ToStudio => ConnectSync::PushDisk,
+        SyncMode::ToDisk => ConnectSync::PullStudio,
+        SyncMode::Manual => ConnectSync::None,
+        SyncMode::Bidirectional => match config.priority {
+            PriorityOption::Disk => ConnectSync::PushDisk,
+            PriorityOption::Studio => ConnectSync::PullStudio,
+            // The modal answers `ask`. When it cannot open (`reconcile: false`
+            // or `--no-reconcile`) nobody can answer, and the disk is the
+            // working copy, which is the documented default.
+            PriorityOption::Ask => {
+                if reconcile_enabled(config, server_allows_reconcile) {
+                    ConnectSync::None
+                } else {
+                    ConnectSync::PushDisk
+                }
+            }
+        },
+    }
 }
 
 /// Describe a disk instance that will not be pushed to Studio.
@@ -1100,6 +1169,7 @@ async fn handle_connection(
     sync_sources: Vec<PathBuf>,
     verbose: bool,
     reconcile: bool,
+    headless: bool,
 ) -> Result<()> {
     let config = config_state.lock().await.clone();
     // Projects without a `name:` in `rovue.yaml` are known by their folder.
@@ -1140,74 +1210,101 @@ async fn handle_connection(
         let _ = ws_sender.send(Message::Text(json_str)).await;
     }
 
-    // Initial sync: send parents before children. `RovueDom` stores nodes in a
-    // HashMap, so iterating over values directly could create a descendant
-    // before its parent. The plugin would then create the missing parent as a
-    // Folder and keep that class forever (for example, a Part fixture would
-    // become an unusable Folder). Keep the initial tree deterministic.
-    if let Ok(parsed_dom) = parse_disk_tree(&watch_dir, &sync_sources) {
-        let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
-        sort_node_paths_parent_first(&mut node_paths);
-
-        let mut outside_scope: Vec<String> = Vec::new();
-
-        for node_path in node_paths {
-            let Some(node) = parsed_dom.nodes.get(&node_path) else {
-                continue;
-            };
-            let roblox_path = SyncEngine::map_path_to_roblox(&node.path, &watch_dir, &config);
-
-            // A directory inside the watch directory can still be outside every
-            // sync rule (leftovers from an older, unscoped pull). Pushing it
-            // would create that stray tree in Studio as bogus instances that a
-            // plugin cannot even construct.
-            let normalized_roblox_path = crate::diff::normalize_roblox_path(&roblox_path);
-            if crate::diff::is_ignored_roblox_path(&normalized_roblox_path)
-                || !crate::diff::path_is_in_sync_scope(&roblox_path, &config)
-                || !crate::diff::allows_disk_to_studio(&roblox_path, &config)
-            {
-                outside_scope.push(unpushed_note(&node.path, &roblox_path));
-                continue;
-            }
-
-            let create_payload = SyncPayload::new(
-                SyncAction::CreateInstance,
+    // A connection makes the sync decision only once, and only when the
+    // project says disk is authoritative. `priority: ask` waits for the diff
+    // modal, `priority: studio`/`toDisk` asks Studio for its tree instead, and
+    // `manual` waits for an explicit transfer.
+    match connect_sync(&config, reconcile, headless) {
+        ConnectSync::None => {}
+        ConnectSync::PullStudio => {
+            // The plugin does not volunteer a snapshot when reconciliation is
+            // off, so the server asks for the tree it is about to trust. The
+            // snapshot handler writes it to disk.
+            let request = SyncPayload::new(
+                SyncAction::RequestSnapshot,
                 json!({
-                    "path": roblox_path,
-                    "ClassName": node.class_name,
-                    "Properties": SyncEngine::map_instance_properties_to_roblox(
-                        &node.properties,
-                        &node.class_name,
-                        &watch_dir,
-                        &config,
-                    ),
-                    "PropertyTypes": SyncEngine::instance_property_types(
-                        &node.properties,
-                        &node.class_name,
-                    ),
-                    "Attributes": node.attributes.clone().unwrap_or_default(),
-                    "Tags": node.tags.clone().unwrap_or_default()
+                    "sync": config.effective_tree_rules(),
+                    "syncRoots": config.sync_roots,
+                    "reason": "connect-priority-studio"
                 }),
             );
-            if let Ok(json_str) = serde_json::to_string(&create_payload) {
+            if let Ok(json_str) = serde_json::to_string(&request) {
                 let _ = ws_sender.send(Message::Text(json_str)).await;
             }
+        }
+        ConnectSync::PushDisk => {
+            // Initial sync: send parents before children. `RovueDom` stores nodes
+            // in a HashMap, so iterating over values directly could create a
+            // descendant before its parent. The plugin would then create the
+            // missing parent as a Folder and keep that class forever (for
+            // example, a Part fixture would become an unusable Folder). Keep the
+            // initial tree deterministic.
+            if let Ok(parsed_dom) = parse_disk_tree(&watch_dir, &sync_sources) {
+                let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
+                sort_node_paths_parent_first(&mut node_paths);
 
-            if let Some(ref script_code) = node.script_content {
-                let script_payload = SyncPayload::new(
-                    SyncAction::UpdateScript,
-                    json!({
-                        "path": roblox_path,
-                        "content": script_code
-                    }),
-                );
-                if let Ok(json_str) = serde_json::to_string(&script_payload) {
-                    let _ = ws_sender.send(Message::Text(json_str)).await;
+                let mut outside_scope: Vec<String> = Vec::new();
+
+                for node_path in node_paths {
+                    let Some(node) = parsed_dom.nodes.get(&node_path) else {
+                        continue;
+                    };
+                    let roblox_path =
+                        SyncEngine::map_path_to_roblox(&node.path, &watch_dir, &config);
+
+                    // A directory inside the watch directory can still be outside
+                    // every sync rule (leftovers from an older, unscoped pull).
+                    // Pushing it would create that stray tree in Studio as bogus
+                    // instances that a plugin cannot even construct.
+                    let normalized_roblox_path = crate::diff::normalize_roblox_path(&roblox_path);
+                    if crate::diff::is_ignored_roblox_path(&normalized_roblox_path)
+                        || !crate::diff::path_is_in_sync_scope(&roblox_path, &config)
+                        || !crate::diff::allows_disk_to_studio(&roblox_path, &config)
+                    {
+                        outside_scope.push(unpushed_note(&node.path, &roblox_path));
+                        continue;
+                    }
+
+                    let create_payload = SyncPayload::new(
+                        SyncAction::CreateInstance,
+                        json!({
+                            "path": roblox_path,
+                            "ClassName": node.class_name,
+                            "Properties": SyncEngine::map_instance_properties_to_roblox(
+                                &node.properties,
+                                &node.class_name,
+                                &watch_dir,
+                                &config,
+                            ),
+                            "PropertyTypes": SyncEngine::instance_property_types(
+                                &node.properties,
+                                &node.class_name,
+                            ),
+                            "Attributes": node.attributes.clone().unwrap_or_default(),
+                            "Tags": node.tags.clone().unwrap_or_default()
+                        }),
+                    );
+                    if let Ok(json_str) = serde_json::to_string(&create_payload) {
+                        let _ = ws_sender.send(Message::Text(json_str)).await;
+                    }
+
+                    if let Some(ref script_code) = node.script_content {
+                        let script_payload = SyncPayload::new(
+                            SyncAction::UpdateScript,
+                            json!({
+                                "path": roblox_path,
+                                "content": script_code
+                            }),
+                        );
+                        if let Ok(json_str) = serde_json::to_string(&script_payload) {
+                            let _ = ws_sender.send(Message::Text(json_str)).await;
+                        }
+                    }
                 }
+
+                SyncEngine::report_skipped_paths("disk", &outside_scope);
             }
         }
-
-        SyncEngine::report_skipped_paths("disk", &outside_scope);
     }
 
     // A Studio plugin may connect before the CLI test client. Replay the last
@@ -1578,10 +1675,12 @@ async fn handle_connection(
                     }
 
                     // Forced CLI syncs and an automatic conflict policy must
-                    // not open Studio's reconciliation modal. Resolve here.
+                    // not open Studio's reconciliation modal. Resolve here with
+                    // the same rule the connection itself used, so `toDisk` and
+                    // `priority: studio` pull rather than push.
                     if !reconcile_enabled(&config_clone, reconcile) {
-                        let ack = match config_clone.priority {
-                            PriorityOption::Disk => {
+                        let ack = match connect_sync(&config_clone, reconcile, headless) {
+                            ConnectSync::PushDisk => {
                                 match overwrite_studio_from_disk(
                                     &clients,
                                     &watch_dir_clone,
@@ -1608,13 +1707,13 @@ async fn handle_connection(
                                     }
                                 }
                             }
-                            PriorityOption::Studio => overwrite_disk_from_studio(
+                            ConnectSync::PullStudio => overwrite_disk_from_studio(
                                 &complete_instances,
                                 &watch_dir_clone,
                                 &config_clone,
                                 &sync_engine,
                             ),
-                            PriorityOption::Ask => continue,
+                            ConnectSync::None => continue,
                         };
                         if let Ok(json_str) = serde_json::to_string(&ack) {
                             reply(&tx, Message::Text(json_str));
@@ -2002,6 +2101,25 @@ async fn overwrite_studio_from_disk(
         .filter(|target| !target.is_empty() && target != "game" && target != "datamodel")
         .collect();
 
+    // Class changes are replacements, not updates: the plugin cannot change
+    // `ClassName` on an existing instance, and its create path reuses one. With
+    // the pre-push tree at hand, a mismatched instance is removed so the
+    // create that follows builds it with the disk's class.
+    let studio_classes: HashMap<String, String> = studio_snapshot
+        .map(|snapshot| {
+            snapshot
+                .iter()
+                .map(|item| {
+                    (
+                        crate::diff::normalize_roblox_path(&item.path),
+                        item.class_name.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut class_removals: Vec<String> = Vec::new();
+
     if let Some(snapshot) = studio_snapshot {
         let mut removals: Vec<String> = snapshot
             .iter()
@@ -2081,6 +2199,25 @@ async fn overwrite_studio_from_disk(
                 outside_scope.push(unpushed_note(&node.path, &roblox_path));
                 continue;
             }
+
+            // Direct children of the DataModel are services: the engine owns
+            // their class, so a disk folder named after one never replaces it.
+            if normalized_roblox_path.contains('/')
+                && studio_classes
+                    .get(&normalized_roblox_path)
+                    .is_some_and(|studio_class| studio_class != &node.class_name)
+                && !class_removals
+                    .iter()
+                    .any(|root| normalized_roblox_path.starts_with(&format!("{root}/")))
+            {
+                let payload = SyncPayload::new(
+                    SyncAction::RemoveInstance,
+                    json!({ "path": roblox_path, "force": true }),
+                );
+                broadcast_paced(clients, &payload).await;
+                class_removals.push(normalized_roblox_path.clone());
+            }
+
             pushed += 1;
             if let Some(ref pb) = pb {
                 pb.set_message(roblox_path.clone());
