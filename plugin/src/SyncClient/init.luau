@@ -1592,10 +1592,20 @@ function SyncClient.resolvePath(pathStr: string): Instance?
 	end
 	local normalized = string.gsub(pathStr, "%.", "/")
 	local parts = string.split(normalized, "/")
+
+	-- The DataModel root may be spelled as the leading segment
+	-- (`game.Workspace.X`, `DataModel.Workspace.X`). Only that segment is the
+	-- root: a child literally named `game` — the Luau autocomplete fixture
+	-- `CompletionItems/game` — is a real instance, and skipping it everywhere
+	-- resolved the parent instead of the child.
+	if parts[1] == "game" or parts[1] == "DataModel" then
+		table.remove(parts, 1)
+	end
+
 	local current: Instance? = game
 
 	for _, part in ipairs(parts) do
-		if part == "" or part == "." or part == "game" or part == "DataModel" then
+		if part == "" or part == "." then
 			continue
 		end
 		if current then
@@ -1750,10 +1760,19 @@ function SyncClient.getOrCreatePath(pathStr: string, className: string, replaceC
 	end
 	local normalized = string.gsub(pathStr, "%.", "/")
 	local parts = string.split(normalized, "/")
+
+	-- Only the leading DataModel segment is the root. A child named `game`
+	-- exists in real projects (the Luau autocomplete fixture does), and the
+	-- loop used to skip it, which wrote each payload onto its parent instead of
+	-- the instance the path named.
+	if parts[1] == "game" or parts[1] == "DataModel" then
+		table.remove(parts, 1)
+	end
+
 	local current: Instance = game
 
 	for i, part in ipairs(parts) do
-		if part == "" or part == "." or part == "game" or part == "DataModel" then
+		if part == "" or part == "." then
 			continue
 		end
 		if not SyncClient.isCreatableSegment(part) then
