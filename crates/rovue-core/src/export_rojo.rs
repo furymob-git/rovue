@@ -55,7 +55,13 @@ impl RojoProjectExporter {
                     for child in sorted_child_dirs(&dir) {
                         let name = file_name(&child);
                         let relative = relative_path_string(&child, project_dir);
-                        mount(&mut tree, &[name.clone()], &relative, &child, &mut warnings);
+                        mount(
+                            &mut tree,
+                            std::slice::from_ref(&name),
+                            &relative,
+                            &child,
+                            &mut warnings,
+                        );
                     }
                 } else {
                     let relative = relative_path_string(&dir, project_dir);
@@ -67,7 +73,13 @@ impl RojoProjectExporter {
             for child in sorted_child_dirs(&root) {
                 let name = file_name(&child);
                 let relative = relative_path_string(&child, project_dir);
-                mount(&mut tree, &[name.clone()], &relative, &child, &mut warnings);
+                mount(
+                    &mut tree,
+                    std::slice::from_ref(&name),
+                    &relative,
+                    &child,
+                    &mut warnings,
+                );
             }
         }
 
@@ -330,7 +342,7 @@ fn explicit_run_context(dir: &Path) -> Option<serde_json::Value> {
         serde_yaml::Value::String(text) => text.clone(),
         other => serde_yaml::to_string(other).ok()?.trim().to_string(),
     };
-    (!text.is_empty()).then(|| serde_json::Value::String(text))
+    (!text.is_empty()).then_some(serde_json::Value::String(text))
 }
 
 /// `meta.yaml` is the only place Rovue stores attributes, while Rojo takes

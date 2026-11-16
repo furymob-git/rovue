@@ -77,7 +77,7 @@ impl Diagnostic {
 }
 
 /// The full result of checking one project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckReport {
     pub diagnostics: Vec<Diagnostic>,
@@ -85,9 +85,7 @@ pub struct CheckReport {
 
 impl CheckReport {
     pub fn new() -> Self {
-        Self {
-            diagnostics: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
