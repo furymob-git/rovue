@@ -7,6 +7,7 @@ import {
   CompletionSpec,
   MetaSchema,
   contextKeysForLines,
+  isValuePosition,
   metaCompletions,
   owningProjectRoot,
   parseMetaDocument,
@@ -47,7 +48,7 @@ export class RovueLanguageFeatures implements vscode.Disposable {
   ) {
     this.disposables.push(
       this.diagnostics,
-      vscode.languages.registerCompletionItemProvider(CONFIG_SELECTOR, this.completionProvider()),
+      vscode.languages.registerCompletionItemProvider(CONFIG_SELECTOR, this.completionProvider(), ':', ' ', '-'),
       vscode.workspace.onDidOpenTextDocument((document) => this.scheduleRefresh(document)),
       vscode.workspace.onDidSaveTextDocument((document) => void this.handleSave(document)),
       vscode.workspace.onDidCloseTextDocument((document) => {
@@ -135,12 +136,15 @@ export class RovueLanguageFeatures implements vscode.Disposable {
 
         const fileName = path.basename(document.uri.fsPath);
         const lines = document.getText().split('\n');
-        const contextKeys = contextKeysForLines(lines, position.line);
+        const line = lines[position.line] ?? '';
+        const contextKeys = contextKeysForLines(lines, position.line, position.character);
 
         if (fileName === ROVUE_YAML) {
           const schema = await this.schemaFor(config);
           return toCompletionItems(
-            schemaCompletions(schema, contextKeys, writtenKeysForLines(lines, position.line))
+            schemaCompletions(schema, contextKeys, writtenKeysForLines(lines, position.line), {
+              valuePosition: isValuePosition(line, position.character)
+            })
           );
         }
 

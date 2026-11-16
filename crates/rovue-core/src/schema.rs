@@ -25,6 +25,7 @@ pub fn config_schema() -> Value {
         "properties": {
             "$schema": {
                 "type": "string",
+                "examples": ["https://rovue.dev/schema/v1/rovue.schema.json"],
                 "description": "JSON Schema URL. Accepted so the generated header, an editor, or a shared config never trips the unknown-key diagnostic."
             },
             "name": {
@@ -152,7 +153,7 @@ pub fn config_schema() -> Value {
             },
             "depth": {
                 "oneOf": [
-                    { "type": "integer", "minimum": 0 },
+                    { "type": "integer", "minimum": 0, "examples": [0, 1] },
                     { "type": "string", "enum": ["all"] }
                 ],
                 "description": "How many descendant levels a rule manages. 0 is the instance itself, 1 its direct children, and `all` (the default) the whole subtree. Counted from the rule's source; a path rule counts from the literal prefix of its glob. Model-backed instances are atomic and are never split by depth."

@@ -8,8 +8,16 @@
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and
   a key already present in the current block is not suggested again.
-- Union values are offered too, so `depth:` completes `all` and `models:`
-  completes `rbxm`/`rbxmx` next to its block keys.
+- Union values are offered too, so `depth:` completes `0`/`1`/`all` and
+  `models:` completes `true`/`false`/`rbxm`/`rbxmx` next to its block keys.
+- Boolean options complete `true`/`false` (`reconcile`, `sync_roots`,
+  `defaults.strip`, `defaults.onSync`, `models: false`), and `$schema`
+  completes the published schema URL.
+- Completion distinguishes the key from the value after its `:`, so a cursor on
+  `root:` offers the top-level keys instead of nothing, and a line dedented
+  after a `tree:` block is top level again. The provider also triggers on `:`,
+  space and `-`, so the list appears while writing `key: value` without
+  pressing Ctrl+Space.
 
 ## 0.3.3 - 2026-11-16
 

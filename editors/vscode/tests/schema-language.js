@@ -144,13 +144,48 @@ assert.deepEqual(
 );
 assert.deepEqual(
   language.schemaCompletions(ruleSchema, ['models']).map((item) => item.label),
-  ['rbxm', 'rbxmx', 'format', 'write'],
-  'a union offers both its shorthand values and the object branch keys'
+  ['true', 'false', 'rbxm', 'rbxmx', 'format', 'write'],
+  'a union offers its boolean, enum and object branch keys'
 );
 assert.deepEqual(
   language.schemaCompletions(ruleSchema, ['tree', 'depth']).map((item) => item.label),
   ['all'],
   'the string branch of a union contributes its enum'
+);
+
+// A bounded integer and a boolean have closed values even without an enum.
+const valueSchema = {
+  type: 'object',
+  properties: {
+    depth: {
+      oneOf: [
+        { type: 'integer', minimum: 0, examples: [0, 1] },
+        { type: 'string', enum: ['all'] }
+      ]
+    },
+    reconcile: { type: 'boolean' },
+    models: { oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['rbxm', 'rbxmx'] }] }
+  }
+};
+assert.deepEqual(
+  language.schemaCompletions(valueSchema, ['depth']).map((item) => item.label),
+  ['0', '1', 'all'],
+  'examples complete a bounded integer branch'
+);
+assert.deepEqual(
+  language.schemaCompletions(valueSchema, ['reconcile']).map((item) => item.label),
+  ['true', 'false'],
+  'a boolean completes its two literal values'
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['models'], [], { valuePosition: true }).map((item) => item.label),
+  ['true', 'false', 'rbxm', 'rbxmx'],
+  'on the value of models:, object keys are not offered on the same line'
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['models']).map((item) => item.label),
+  ['true', 'false', 'rbxm', 'rbxmx', 'format', 'write'],
+  'a fresh line below models: keeps the block keys'
 );
 assert.deepEqual(
   language.schemaCompletions(ruleSchema, ['models', 'format']).map((item) => item.label),
@@ -177,16 +212,42 @@ assert.deepEqual(language.contextKeysForLines(lines, 6), ['watch']);
 assert.deepEqual(language.contextKeysForLines(lines, 7), ['watch', 'ignore']);
 assert.deepEqual(language.contextKeysForLines([''], 0), []);
 
-// A blank line inside a list entry stays at the entry level instead of
-// inheriting the sibling above it (`target` is not an ancestor of a new key).
+// A blank, auto-indented line inside a list entry stays at the entry level
+// instead of inheriting the sibling above it (`target` is not an ancestor).
 const entryBlank = [...lines];
-entryBlank.splice(4, 0, '');
+entryBlank.splice(4, 0, '    ');
 assert.deepEqual(
   language.contextKeysForLines(entryBlank, 4),
   ['tree'],
-  'a blank line between src/target completes the entry keys'
+  'an indented blank line between src/target completes the entry keys'
 );
 assert.deepEqual(language.writtenKeysForLines(entryBlank, 4), ['src', 'target', 'mode']);
+
+// A new line dedented to column 0 after a tree block is top level, not another
+// entry key: this is where adding `models:` used to offer only depth/models/...
+const afterTree = ['tree:', '  - src: src', '    target: game.X', '  '];
+assert.deepEqual(language.contextKeysForLines(afterTree, 3), ['tree']);
+const topAfterTree = [...afterTree.slice(0, 3), ''];
+assert.deepEqual(
+  language.contextKeysForLines(topAfterTree, 3),
+  [],
+  'a dedented line after tree: completes top-level keys'
+);
+
+// The cursor position separates a key from the value after its colon.
+assert.deepEqual(language.contextKeysForLines(['root: src'], 0, 0), [], 'on the key');
+assert.deepEqual(language.contextKeysForLines(['root: src'], 0, 4), [], 'at the colon');
+assert.deepEqual(language.contextKeysForLines(['root: src'], 0, 6), ['root'], 'in the value');
+assert.deepEqual(
+  language.contextKeysForLines(['tree:', '  - name: One'], 1, 10),
+  ['tree'],
+  'a sequence entry never becomes a child key in value position'
+);
+assert.equal(language.isValuePosition('root: src', 0), false);
+assert.equal(language.isValuePosition('root: src', 4), false);
+assert.equal(language.isValuePosition('root: src', 5), true);
+assert.equal(language.isValuePosition('  mode: bidirectional', 8), true);
+assert.equal(language.isValuePosition('  mode', 6), false);
 
 // Only keys of the cursor's own block count as written; ancestors do not.
 assert.deepEqual(language.writtenKeysForLines(lines, 2), ['name', 'watch']);

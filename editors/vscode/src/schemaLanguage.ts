@@ -13,6 +13,8 @@ export interface JsonSchemaNode {
   description?: string;
   default?: unknown;
   enum?: unknown[];
+  /** Typical values the schema cannot enumerate (for example `depth: 0`). */
+  examples?: unknown[];
   properties?: Record<string, JsonSchemaNode>;
   items?: JsonSchemaNode;
   $ref?: string;
@@ -33,25 +35,36 @@ export interface CompletionSpec {
   kind: 'key' | 'value';
 }
 
+export interface SchemaCompletionOptions {
+  /**
+   * The cursor sits after the `:` of a key, not on a fresh line below it.
+   * Keys of an object branch are then skipped when the node also accepts a
+   * scalar value: `models: ` completes `rbxm`/`false`, not `format:`, which
+   * would produce `models: format:`.
+   */
+  valuePosition?: boolean;
+}
+
 /**
  * Completion for the JSON-Schema node addressed by `contextKeys`.
  *
- * A node with `properties` yields its keys; a node with `enum` yields its
- * allowed values; an array node is followed into `items`, because a cursor
- * inside a `tree:` entry means the entry's keys, not the array itself. Unknown
- * context returns nothing instead of throwing: completion must never be able to
- * break the editor.
+ * A node with `properties` yields its keys; a node with `enum`, `examples` or a
+ * boolean branch yields its allowed values; an array node is followed into
+ * `items`, because a cursor inside a `tree:` entry means the entry's keys, not
+ * the array itself. Unknown context returns nothing instead of throwing:
+ * completion must never be able to break the editor.
  */
 export function schemaCompletions(
   schema: JsonSchemaNode,
   contextKeys: readonly string[],
-  writtenKeys: readonly string[] = []
+  writtenKeys: readonly string[] = [],
+  options: SchemaCompletionOptions = {}
 ): CompletionSpec[] {
   const node = resolveSchemaNode(schema, contextKeys);
   if (!node) return [];
 
   const resolved = derefSchema(node, schema);
-  const items: CompletionSpec[] = schemaEnumValues(resolved, schema).map((item) => ({
+  const items: CompletionSpec[] = schemaValueItems(resolved, schema).map((item) => ({
     label: describeValue(item),
     kind: 'value' as const,
     documentation: resolved.description,
@@ -59,7 +72,11 @@ export function schemaCompletions(
   }));
 
   // A union such as `depth: 1 | all` has its values on one branch and its keys
-  // (or none) on another; both belong in the same list.
+  // (or none) on another; both belong in the same list. In value position the
+  // keys stay out when there are values, so a scalar shorthand is not mixed
+  // with a block that would be written on the next line.
+  if (options.valuePosition && items.length > 0) return items;
+
   const properties = schemaProperties(resolved, schema);
   items.push(
     ...Object.keys(properties)
@@ -82,12 +99,22 @@ export function schemaCompletions(
   return items;
 }
 
-/** Enum items declared by the node or by any branch of its union. */
-function schemaEnumValues(node: JsonSchemaNode, root: JsonSchemaNode): unknown[] {
+/**
+ * Values declared by the node or by any branch of its union: explicit enums,
+ * documented examples (a bounded integer such as `depth`), and booleans, which
+ * have no enum to enumerate but are closed.
+ */
+function schemaValueItems(node: JsonSchemaNode, root: JsonSchemaNode): unknown[] {
   const values: unknown[] = [];
+  const add = (item: unknown): void => {
+    if (!values.includes(item)) values.push(item);
+  };
   for (const branch of unionBranches(node, root)) {
-    for (const item of branch.enum ?? []) {
-      if (!values.includes(item)) values.push(item);
+    for (const item of branch.enum ?? []) add(item);
+    for (const item of branch.examples ?? []) add(item);
+    if (branch.type === 'boolean') {
+      add(true);
+      add(false);
     }
   }
   return values;
@@ -207,6 +234,8 @@ interface KeyLine {
   key: string;
   /** Column the key starts at, so a `- key:` shares its entry's indentation. */
   column: number;
+  /** Column of the `:` that ends the key, for key-versus-value positions. */
+  colon: number;
   sequence: boolean;
 }
 
@@ -215,11 +244,11 @@ function leadingSpaces(text: string): number {
 }
 
 /**
- * Indentation of the block the cursor is editing.
- *
- * An editor auto-indents a new line, but a test or a client can hand us an empty
- * string. Falling back to the next non-blank key (then the previous one) keeps
- * a blank line inside `tree:` at the entry level instead of the top level.
+ * Indentation of the block the cursor is editing, taken from the cursor line
+ * itself. An editor auto-indents a new line inside `tree:` to the entry level,
+ * so the spaces are already there; a line dedented to column 0 is a top-level
+ * key. Guessing from unrelated neighbouring lines used to turn a top-level line
+ * added after a `tree:` block into another entry key.
  */
 function cursorIndent(
   lines: readonly string[],
@@ -227,17 +256,7 @@ function cursorIndent(
   current: KeyLine | undefined
 ): number {
   if (current) return current.column;
-  const indent = leadingSpaces(lines[cursorLine] ?? '');
-  if (indent > 0) return indent;
-  for (let line = cursorLine + 1; line < lines.length; line++) {
-    const info = keyAtLine(lines[line] ?? '');
-    if (info && info.column > 0) return info.column;
-  }
-  for (let line = cursorLine - 1; line >= 0; line--) {
-    const info = keyAtLine(lines[line] ?? '');
-    if (info && info.column > 0) return info.column;
-  }
-  return 0;
+  return leadingSpaces(lines[cursorLine] ?? '');
 }
 
 /** The key a line declares, tolerating the `- ` of a YAML sequence entry. */
@@ -248,8 +267,19 @@ function keyAtLine(text: string): KeyLine | undefined {
   return {
     key: match[3],
     column: match[1].length + (match[2]?.length ?? 0),
+    colon: match[0].length - 1,
     sequence: Boolean(match[2])
   };
+}
+
+/**
+ * Whether `character` sits in the value of the key on `line` (after its `:`)
+ * rather than on the key itself. Editing the key must keep the sibling key
+ * list; completing after `mode:` must offer the enum instead.
+ */
+export function isValuePosition(line: string, character: number): boolean {
+  const info = keyAtLine(line);
+  return info !== undefined && character > info.colon;
 }
 
 /**
@@ -260,14 +290,24 @@ function keyAtLine(text: string): KeyLine | undefined {
  * Only ancestors are returned. Earlier siblings (the `src:` above a cursor
  * adding `target:`) are not part of the path, and a `- item:` line is an entry,
  * not a key below one.
+ *
+ * With `cursorCharacter`, the current key is part of the path only when the
+ * cursor is after its `:` (a value position). Editing or completing the key
+ * itself keeps the parent path, so a top-level `root:` line offers the other
+ * top-level keys instead of nothing.
  */
-export function contextKeysForLines(lines: readonly string[], cursorLine: number): string[] {
+export function contextKeysForLines(
+  lines: readonly string[],
+  cursorLine: number,
+  cursorCharacter?: number
+): string[] {
   const path: string[] = [];
   const current = keyAtLine(lines[cursorLine] ?? '');
   let anchor = cursorIndent(lines, cursorLine, current);
 
   if (current) {
-    if (!current.sequence) path.push(current.key);
+    const valuePosition = cursorCharacter === undefined || cursorCharacter > current.colon;
+    if (!current.sequence && valuePosition) path.push(current.key);
     // A sequence entry's key is the entry itself: the cursor should complete
     // the entry's keys, not descend into a key named after it.
     anchor = current.column;
