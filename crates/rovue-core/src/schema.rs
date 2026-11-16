@@ -227,6 +227,7 @@ pub fn meta_schema(class_name: &str) -> Result<Value> {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     "editor": info.get("editor").cloned().unwrap_or(Value::Null),
+                    "emptyHint": info.get("emptyHint").cloned().unwrap_or(Value::Null),
                     "roundTrippable": info
                         .get("roundTrippable")
                         .and_then(Value::as_bool)

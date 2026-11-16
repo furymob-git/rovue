@@ -287,9 +287,8 @@ separate from `never_treated_as_default` (which names properties with no default
 `Source`, `Name`, `Parent`, `ClassName`) because these entries are a compatibility record of
 *documented divergence*, with their own sources and lifetime.
 
-* `Instance.UniqueId`, `Instance.Archivable`, `Instance.HistoryId` — engine-internal identity and
-  ownership. `UniqueId` is never round-tripped (rbx-dom #385), and the file must not forget the id
-  it holds.
+* `Instance.UniqueId`, `Instance.HistoryId` — engine-internal identity. `UniqueId` is never
+  round-tripped (rbx-dom #385), and the file must not forget the id it holds.
 * `Lighting.{Technology, PrioritizeLightingQuality, LightingStyle, Brightness, ExposureCompensation}`
   — a designed look; Rojo #942 and rbx-dom `patches/instance.yml` disagree with the database about
   a fresh value.
@@ -309,6 +308,13 @@ advertises the pre-expanded map as `protectedProperties`, restricted to the prop
 serializes. Every omission gate consults it — the snapshot writer (`diff.rs`), the live write path
 (`server.rs`), and `ResetProperties`, where a reset for a protected property is a protective no-op
 that keeps the current value instead of dropping it to a default this side cannot vouch for.
+
+`Instance.Archivable` is deliberately **not** protected. It is `true` on every fresh instance, so
+a file that says `Archivable: true` is restating the engine and loses the key like any other
+default; a chosen `false` is a real value and stays. Rovue states this built-in default itself
+(`ReflectionEngine::is_builtin_default`), so a capture that happens to omit the row cannot keep
+the property alive. The panel shows `UniqueId` as a locked row with a `None` hint: scripts cannot
+read it and the serializer writes a zeroed id, so there is nothing safe to show or store.
 
 ### Version coherence (Rule 4, made concrete)
 

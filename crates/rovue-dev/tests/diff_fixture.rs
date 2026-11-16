@@ -60,7 +60,10 @@ fn detects_divergences_and_counts_uncomparable_values() {
         .iter()
         .find(|entry| entry.class == "Folder" && entry.property == "Archivable")
         .expect("Archivable divergence");
-    assert!(archivable.already_protected, "Archivable is protected");
+    assert!(
+        !archivable.already_protected,
+        "Archivable is a built-in default, not a protected row"
+    );
 
     // `WeldConstraint.Part0` is a `Ref`: structural, so counted, never compared.
     assert_eq!(

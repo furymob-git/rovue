@@ -28,6 +28,11 @@ export interface PropertyDescriptor {
   editor?: string;
   editable?: boolean;
   readOnlyReason?: string;
+  /**
+   * Text to show when the row is locked and has no extractable value
+   * (`UniqueId`). Rendered as a placeholder so it is never stored.
+   */
+  emptyHint?: string | null;
   /** Set when the row only exists in the debug alias view. */
   serializationAlias?: boolean;
   /** Set for a key the project holds but the class does not declare. */

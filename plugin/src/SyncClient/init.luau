@@ -1781,7 +1781,11 @@ function SyncClient.collectSnapshot(syncRules: { any }?, syncRoots: boolean?): (
 
 	local seenPaths: { [string]: boolean } = {}
 	local function processInstance(inst: Instance)
-		if inst.Archivable == false or SyncClient.isInstanceIgnored(inst) then
+		-- `Archivable == false` is a property the project stores, not a sync
+		-- opt-out. Skipping it here used to make a pull delete the instance's
+		-- whole subtree while its `Archivable: false` value was still written by
+		-- the incremental path, so a model could disappear just for using it.
+		if SyncClient.isInstanceIgnored(inst) then
 			return
 		end
 

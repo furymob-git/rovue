@@ -2602,6 +2602,19 @@ fn handle_incoming_payload(
                         config,
                     );
                     for (k, v) in &mapped_props {
+                        // A Studio snapshot describes everything an instance
+                        // holds, computed members included. Only a property the
+                        // engine lets a script write, and that is not a lossy
+                        // view of another canonical property, belongs in a
+                        // project file: `Mass`, `ExtentsSize` and
+                        // `AssemblyRootPart` are derived from the assembly, and
+                        // writing them back restates (or contradicts) the engine.
+                        // This is the same gate the pull path uses.
+                        if !ReflectionEngine::is_writable_property(&meta.class_name, k)
+                            || ReflectionEngine::is_derived_alias_property(&meta.class_name, k)
+                        {
+                            continue;
+                        }
                         let json_value = serde_json::to_value(v)?;
                         let (normalized_key, normalized_value) =
                             ReflectionEngine::normalize_script_property(

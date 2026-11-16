@@ -4,9 +4,11 @@ Rovue omits a property from a sync when its value equals what a fresh instance
 holds, which is only safe when Studio agrees the value *is* the default. A
 capture (`defaults.json`) says what the engine reported; the protected list
 (`ReflectionEngine::protected_properties`) names the properties a default
-comparison must never remove. This document describes the manual harness that
-finds candidates for that list against the Studio build a project actually
-uses.
+comparison must never remove. A few defaults are built in rather than captured:
+`Archivable: true` is what every fresh instance holds and is always treated as
+the default, because the public API dump does not describe it and a capture may
+omit the row. This document describes the manual harness that finds candidates
+for the protected list against the Studio build a project actually uses.
 
 It mirrors `rbx_reflector`'s "defaults place" procedure: write a place with one
 instance per creatable class, let Studio resave it, and see which properties

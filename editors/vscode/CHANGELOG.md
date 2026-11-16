@@ -7,8 +7,17 @@
 - `rovue.stripDefaultsOnSave` (`auto`/`always`/`never`, default `auto`): after a
   `meta.yaml` is saved, the extension runs `rovue clean <file>` to remove
   properties whose value is exactly the captured Roblox default. `auto` follows
-  `defaults.strip` in `rovue.yaml` (enabled by default); no capture means no
-  file is touched.
+  `defaults.strip` in `rovue.yaml` (enabled by default); no trusted capture
+  means no file is touched.
+
+### Fixed
+
+- `Archivable: true` is treated as the engine default by the save cleanup and by
+  the live sync paths, so it no longer lingers in every `meta.yaml`; a chosen
+  `Archivable: false` is still kept.
+- The Properties panel shows `UniqueId` as a locked empty row with a `None`
+  hint. Scripts cannot read the id, so the panel no longer presents a value a
+  project cannot store.
 
 ## 0.2.2 - 2026-11-14
 

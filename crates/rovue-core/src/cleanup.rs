@@ -342,22 +342,49 @@ mod tests {
     }
 
     #[test]
-    fn structural_and_protected_properties_are_never_removed() {
+    fn structural_properties_stay_and_archivable_true_is_a_builtin_default() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let body = "ClassName: Part\nProperties:\n  Archivable: true\n  Source: \"\"\n";
-        let path = write_meta(temp.path(), "Wall", body);
+        // `Archivable` is deliberately missing from the capture: the built-in
+        // default has to remove it anyway, while a chosen `false` stays.
+        let path = write_meta(
+            temp.path(),
+            "Wall",
+            "ClassName: Part\nProperties:\n  Archivable: true\n  Source: \"\"\n",
+        );
+        let chosen = write_meta(
+            temp.path(),
+            "Chosen",
+            "ClassName: Part\nProperties:\n  Archivable: false\n",
+        );
 
-        // Even a capture that (wrongly) agrees must not remove these: the
-        // structural list and the protected list outrank any value comparison.
         let mut capture = capture();
-        capture.insert("Part", "Archivable", json!(true));
         capture.insert("Part", "Source", json!(""));
 
         let report =
             strip_defaults_with_capture(temp.path(), false, Some(&capture)).expect("cleanup runs");
 
-        assert!(report.is_clean(), "{:?}", report.removed);
-        assert_eq!(fs::read_to_string(&path).expect("read"), body);
+        assert_eq!(
+            report
+                .removed
+                .iter()
+                .map(|entry| entry.property.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Archivable"],
+            "{:?}",
+            report.removed
+        );
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("Archivable"), "{text}");
+        assert!(
+            text.contains("Source"),
+            "a structural property must never be removed:\n{text}"
+        );
+        assert!(
+            fs::read_to_string(&chosen)
+                .expect("read")
+                .contains("Archivable: false"),
+            "a chosen value must survive"
+        );
     }
 
     #[test]

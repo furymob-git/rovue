@@ -300,6 +300,10 @@ function isEmptyLockedRow(desc, value) {
   if (desc.mixed === true) return false;
   const readOnly = desc.locked === true || desc.readOnly === true || desc.editable === false;
   if (!readOnly) return false;
+  // A row that declares an `emptyHint` (`UniqueId`) is deliberately shown with
+  // no value: the hint is the whole point, so the empty-locked filter must not
+  // hide it.
+  if (typeof desc.emptyHint === 'string' && desc.emptyHint.length > 0) return false;
   if (value === undefined || value === null) return true;
   if (typeof value === 'string') return value.trim() === '';
   if (Array.isArray(value)) return value.length === 0;
@@ -728,8 +732,9 @@ function control(key, desc, value, parentName, customSend) {
       value,
       desc.readOnlyReason || 'Read-only property',
       // An opaque family has no editor: show an em dash when the engine
-      // database has no default for it, instead of an empty box.
-      editor === 'opaque' ? '—' : undefined
+      // database has no default for it, instead of an empty box. A row that
+      // names its own empty state (`UniqueId` -> `None`) wins over that.
+      desc.emptyHint || (editor === 'opaque' ? '—' : undefined)
     );
   }
   // A row shared by several instances whose values disagree: showing one of
@@ -1332,11 +1337,15 @@ function readOnlyControl(value, reason, emptyPlaceholder) {
   const input = document.createElement('input');
   input.className = 'input readonly-value';
   const text = display(value);
-  input.value = text || emptyPlaceholder || '';
+  // The hint is a placeholder, never the input's value: a value Rovue cannot
+  // extract (a `UniqueId`) must not look like something the file stores.
+  input.value = text;
+  if (!text && emptyPlaceholder) input.placeholder = emptyPlaceholder;
   input.disabled = true;
   // The full value goes in the tooltip: a long opaque default (a 32-character
   // UniqueId, a byte preview) is clipped by the column width.
-  input.title = input.value ? reason + ' · ' + input.value : reason;
+  const shown = text || emptyPlaceholder || '';
+  input.title = shown ? reason + ' · ' + shown : reason;
   return input;
 }
 

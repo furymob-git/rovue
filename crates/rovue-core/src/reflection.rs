@@ -1577,6 +1577,9 @@ impl ReflectionEngine {
         value: &serde_yaml::Value,
         capture: Option<&crate::defaults::DefaultRegistry>,
     ) -> bool {
+        if Self::is_builtin_default_yaml(property_name, value) {
+            return true;
+        }
         let Some(capture) = capture else {
             return false;
         };
@@ -1621,6 +1624,9 @@ impl ReflectionEngine {
         value: &Value,
         capture: Option<&crate::defaults::DefaultRegistry>,
     ) -> bool {
+        if Self::is_builtin_default(property_name, value) {
+            return true;
+        }
         let Some(capture) = capture else {
             return false;
         };
@@ -1640,6 +1646,23 @@ impl ReflectionEngine {
         }
 
         false
+    }
+
+    /// Engine defaults Rovue can state without a capture.
+    ///
+    /// `Archivable` is `true` on every fresh instance. It is not a value the
+    /// public API dump describes, so even a live capture can miss it; the engine
+    /// itself still treats `true` as the default, and a file that spells it out
+    /// is restating the engine. Keeping this explicit means a capture that omits
+    /// the row cannot keep the property in every `meta.yaml`.
+    fn is_builtin_default(property_name: &str, value: &Value) -> bool {
+        property_name.eq_ignore_ascii_case("Archivable") && value == &Value::Bool(true)
+    }
+
+    /// [`is_builtin_default`](Self::is_builtin_default) for a `meta.yaml` value.
+    fn is_builtin_default_yaml(property_name: &str, value: &serde_yaml::Value) -> bool {
+        property_name.eq_ignore_ascii_case("Archivable")
+            && matches!(value, serde_yaml::Value::Bool(true))
     }
 
     /// Properties whose value is never left out as "just the class default".
@@ -1680,11 +1703,10 @@ impl ReflectionEngine {
             // must not let a project forget the id it holds.
             // https://github.com/rojo-rbx/rbx-dom/issues/385
             ("Instance", "UniqueId"),
-            // The ownership bit, and the first property the omission path used
-            // to drop (its database default is `true`). A capture must not be
-            // what makes a project forget it.
-            // https://github.com/rojo-rbx/rbx-dom/issues/385
-            ("Instance", "Archivable"),
+            // `Instance.Archivable` is deliberately *not* here: its default is
+            // `true` on every fresh instance and
+            // [`is_builtin_default`](Self::is_builtin_default) strips exactly
+            // that value, so a project never stores the bit it did not choose.
             // Same class of engine-internal identity as UniqueId; present in the
             // bundled database, so a stray default comparison could remove it.
             // https://github.com/rojo-rbx/rbx-dom/issues/385
@@ -2291,6 +2313,12 @@ impl ReflectionEngine {
             let descriptor =
                 db_opt.and_then(|db| Self::find_property_descriptor(db, class_name, &row.name));
             let kind = row.kind();
+            // `UniqueId` is engine-internal identity: scripts cannot read it,
+            // and the serializer writes a zeroed value rather than the id the
+            // instance actually holds. There is no value to show and nothing to
+            // store, so the panel renders this one locked row with a `None`
+            // hint instead of the database's meaningless `nil` default.
+            let is_unique_id = kind == ValueKind::UniqueId;
             let round_trippable = kind.round_trippable();
             let datatype_str = descriptor
                 .map(|descriptor| clean_type_name(&descriptor.data_type))
@@ -2304,7 +2332,7 @@ impl ReflectionEngine {
             } else {
                 crate::defaults::lookup(class_name, &row.name)
             };
-            let default_known = default_value.is_some();
+            let default_known = !is_unique_id && default_value.is_some();
             let prop_value = if is_edited {
                 serde_json::to_value(&set_props[&row.name]).unwrap_or(Value::Null)
             } else if row.name == "Name" && auto_name.is_some() {
@@ -2315,6 +2343,8 @@ impl ReflectionEngine {
                 Value::String(auto_parent.clone().unwrap())
             } else if row.name == "Source" && auto_source.is_some() {
                 Value::String(auto_source.clone().unwrap())
+            } else if is_unique_id {
+                Value::String(String::new())
             } else if row.name == "BrickColor" && Self::is_basepart_subclass(class_name) {
                 // Studio treats BrickColor as an editable view of Color. The
                 // project stores Color, so show the palette entry that matches
@@ -2391,7 +2421,9 @@ impl ReflectionEngine {
                 "editor": editor,
                 "defaultKnown": default_known,
                 "editable": !is_locked && editor != "opaque",
-                "readOnlyReason": if !round_trippable {
+                "readOnlyReason": if is_unique_id {
+                    Some("UniqueId is engine-internal and cannot be read or stored by Rovue")
+                } else if !round_trippable {
                     Some("Rovue cannot store this type in a project file")
                 } else if is_locked {
                     Some("Studio does not let you edit this property")
@@ -2400,6 +2432,11 @@ impl ReflectionEngine {
                 } else {
                     None::<&str>
                 },
+                // A locked row whose value cannot be extracted still has
+                // something to say: show this hint instead of the row's empty
+                // value, and keep the row visible rather than letting the
+                // empty-locked-row filter hide it.
+                "emptyHint": if is_unique_id { Some("None") } else { None::<&str> },
                 "category": category,
                 "categoryRank": category_rank,
                 "owner": row.owner.clone(),
@@ -3781,6 +3818,65 @@ mod tests {
     }
 
     #[test]
+    fn archivable_true_is_a_builtin_default_even_without_a_capture() {
+        // The ownership bit is `true` on every fresh instance, and the public
+        // dump does not describe it; a capture that omits the row must not make
+        // `Archivable: true` survive in every file.
+        assert!(ReflectionEngine::is_captured_default_in(
+            "Part",
+            "Archivable",
+            &json!(true),
+            None
+        ));
+        assert!(ReflectionEngine::is_captured_default_in(
+            "Model",
+            "archivable",
+            &json!(true),
+            None
+        ));
+        assert!(
+            !ReflectionEngine::is_captured_default_in("Part", "Archivable", &json!(false), None),
+            "a chosen `false` is not the default and must stay"
+        );
+
+        let yaml = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+        assert!(ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Archivable",
+            &yaml("true"),
+            None
+        ));
+        assert!(!ReflectionEngine::is_captured_default_yaml_in(
+            "Part",
+            "Archivable",
+            &yaml("false"),
+            None
+        ));
+    }
+
+    #[test]
+    fn unique_id_is_a_locked_empty_row_with_a_none_hint() {
+        // There is no value to extract: scripts cannot read it and the
+        // serializer writes a zeroed id. The panel shows a locked empty row
+        // with a hint, and nothing about it can reach a `meta.yaml`.
+        let schema = ReflectionEngine::get_full_schema("Part", &BTreeMap::new(), false);
+        let unique = &schema["Properties"]["UniqueId"];
+
+        assert_eq!(unique["value"], json!(""));
+        assert_eq!(unique["readOnly"], json!(true));
+        assert_eq!(unique["editable"], json!(false));
+        assert_eq!(unique["emptyHint"], json!("None"));
+        assert_eq!(unique["defaultKnown"], json!(false));
+        assert_eq!(unique["editor"], json!("opaque"));
+        assert!(
+            unique["readOnlyReason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("UniqueId")),
+            "the row must explain why it is locked: {unique}"
+        );
+    }
+
+    #[test]
     fn a_yaml_value_compares_to_its_captured_default_by_value_not_spelling() {
         let mut capture = DefaultRegistry::with_origin(None, None);
         capture.insert("Part", "Anchored", json!(false));
@@ -3842,15 +3938,25 @@ mod tests {
     #[test]
     fn protected_properties_apply_to_subclasses_but_not_stranger_classes() {
         // `Instance` entries walk the superclass chain: every instance owns
-        // `Archivable`, even though the database declares it on `Instance`.
+        // `UniqueId`, even though the database declares it on `Instance`.
         assert!(
-            ReflectionEngine::is_protected_property("Part", "Archivable"),
+            ReflectionEngine::is_protected_property("Part", "UniqueId"),
             "an Instance-level protected property must cover a Part"
         );
         assert!(
-            ReflectionEngine::is_protected_property("Model", "Archivable"),
+            ReflectionEngine::is_protected_property("Model", "UniqueId"),
             "an Instance-level protected property must cover a Model"
         );
+        // `Archivable` is a *built-in default* rather than a protected row, so
+        // its default value must be removable everywhere.
+        assert!(!ReflectionEngine::is_protected_property(
+            "Part",
+            "Archivable"
+        ));
+        assert!(!ReflectionEngine::is_protected_property(
+            "Model",
+            "Archivable"
+        ));
         // Exact-class entries stay exact: a `Lighting` property is not a
         // `Part` property merely because the name matches.
         assert!(ReflectionEngine::is_protected_property(
@@ -3887,12 +3993,10 @@ mod tests {
     #[test]
     fn protected_properties_map_is_pre_expanded_and_serializable_only() {
         let map = ReflectionEngine::protected_properties_map();
-        let part = map
-            .get("Part")
-            .expect("Part must carry its inherited protected properties");
         assert!(
-            part.contains(&"Archivable".to_string()),
-            "Part must inherit Instance.Archivable: {part:?}"
+            map.values()
+                .all(|props| !props.iter().any(|property| property == "Archivable")),
+            "Archivable is a built-in default, never a protected row"
         );
         // `Model.Scale` / `Model.WorldPivotData` are protected (see the
         // predicate test) but the database marks them read-only/hidden, so they

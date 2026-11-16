@@ -9,7 +9,7 @@ This is the initial compatibility baseline for Rovue. A feature is only marked *
 | Folders | Full | Full | Full | Full | Represented by Rovue instance directories and `meta.yaml`. |
 | `ClassName` | Full | Full | Full | Full | Validated through the generated reflection database. |
 | Scalar properties | Full | Full | Partial | Partial | Type conversion depends on the Roblox property descriptor. |
-| Default-valued properties | N/A | Full | Full | Full | A value equal to the engine's captured default is left out of `meta.yaml` by pull, by the Studio write path, and by editor save / `rovue clean`. `defaults.strip` and `defaults.onSync` control the disk-side pass; no capture means no removal. |
+| Default-valued properties | N/A | Full | Full | Full | A value equal to the engine's captured default is left out of `meta.yaml` by pull, by the Studio write path, and by editor save / `rovue clean`. `defaults.strip` and `defaults.onSync` control the disk-side pass; no trusted capture means the disk-side pass removes nothing, while the live write path also knows the built-in `Archivable: true` default. |
 | Complex Roblox values | Partial | Partial | Partial | Partial | Vectors, colors, UDim values, CFrames and related values use textual metadata conversions. |
 | Attributes | `$attributes` and sidecar `attributes` | Full | Full | Full | Rovue metadata, Rojo project nodes (`$attributes`), `*.meta.json` sidecars and the generated projection all carry them. |
 | CollectionService tags | `$tags` supported | Full | Full | Full | Imported from Rojo tree metadata when present. |
@@ -137,7 +137,7 @@ properties.
 | `SystemAddress` | `nil/SystemAddress` | read-only | **No** | Engine-only handle. |
 | `AssetContentMap` | `nil/AssetContentMap` | read-only | **No** | Engine-only map of asset contents. |
 | `NetAssetRef` | `nil/NetAssetRef` | read-only | **No** | Internal asset reference. |
-| `UniqueId` | `nil/UniqueId` | read-only | **No** | Session identity, regenerated on every load. |
+| `UniqueId` | `nil/UniqueId` | read-only, `None` hint | **No** | Session identity. Scripts cannot read it and the serializer writes a zeroed id, so the panel shows a locked empty row instead of inventing a value. |
 | `SecurityCapabilities` | `SecurityCapabilities/SecurityCapabilities` | read-only | **No** | Engine security bitset. |
 
 A type marked **No** is displayed with its real value but is excluded from
@@ -147,9 +147,10 @@ string, which silently produces a wrong-typed instance. Studio instead shows
 these rows and simply does not let you edit them.
 
 Read-only values still use their canonical text form rather than a dependency's
-debug output: a `UniqueId` is the 32 hexadecimal characters `UniqueId.fromString`
-accepts (or `nil` for the all-zero id), capabilities are the stored bitset (or
-`None`), and binary handles are a size plus a short hex preview.
+debug output: capabilities are the stored bitset (or `None`), and binary handles
+are a size plus a short hex preview. `UniqueId` is the exception: no script can
+read it, so its row shows a `None` placeholder and never a value that could be
+mistaken for something a project stores.
 
 ## How to inspect generated reflection coverage
 

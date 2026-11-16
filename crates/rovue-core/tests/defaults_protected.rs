@@ -3,7 +3,11 @@
 //! A protected property is excluded from the default rule entirely: even when a
 //! capture says a value is the engine default, it must stay in the file, both
 //! for an exact-class entry (`Lighting.Brightness`) and for an `Instance` entry
-//! reached through the superclass chain (`Model`/`Part` inherit `Archivable`).
+//! reached through the superclass chain (`Model`/`Part` inherit `UniqueId`).
+//!
+//! `Archivable` is deliberately *not* protected: its default is `true`, so a
+//! file that says `Archivable: true` is restating the engine and must lose the
+//! key, while a chosen `false` stays.
 //!
 //! One test per process: the capture is read through a process-wide lookup.
 
@@ -15,10 +19,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 fn install_capture() -> std::path::PathBuf {
-    // Two of these are protected (`Archivable` via `Instance`, `Brightness` on
-    // `Lighting`) and one is an ordinary default (`Part.Color`) that must still
-    // be dropped, so the test fails if the list over-applies as well as if it
-    // under-applies.
+    // `Brightness` is protected (`Lighting`) and one is an ordinary default
+    // (`Part.Color`) that must still be dropped, so the test fails if the list
+    // over-applies as well as if it under-applies.
     let mut registry = DefaultRegistry::with_origin(None, None);
     registry.insert("Part", "Color", json!("#A3A2A5"));
     registry.insert("Part", "Archivable", json!(true));
@@ -43,14 +46,18 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
     let part_properties = BTreeMap::from([
         // Ordinary default: the file must lose it.
         ("Color".to_string(), json!("#A3A2A5")),
-        // Protected via Instance: must stay even though the capture agrees.
+        // Built-in default: `true` must be omitted, not protected.
         ("Archivable".to_string(), json!(true)),
         // A value somebody chose: stays regardless.
         ("Size".to_string(), json!("4, 1, 2")),
     ]);
     let model_properties = BTreeMap::from([
-        // Protected via Instance on a subclass.
+        // Built-in default on another class: must be omitted too.
         ("Archivable".to_string(), json!(true)),
+    ]);
+    let kept_properties = BTreeMap::from([
+        // A chosen `false` is not the engine default and must stay.
+        ("Archivable".to_string(), json!(false)),
     ]);
     let lighting_properties = BTreeMap::from([
         // Exact-class protected entry, and one the panel can edit.
@@ -75,6 +82,14 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
             script_content: None,
         },
         StudioInstanceSnapshot {
+            path: "Workspace/KeepFalse".to_string(),
+            class_name: "Part".to_string(),
+            properties: Some(kept_properties),
+            attributes: None,
+            tags: None,
+            script_content: None,
+        },
+        StudioInstanceSnapshot {
             path: "Lighting".to_string(),
             class_name: "Lighting".to_string(),
             properties: Some(lighting_properties),
@@ -94,8 +109,8 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
         "an ordinary default must still be dropped:\n{part_meta}"
     );
     assert!(
-        part_meta.contains("Archivable"),
-        "Instance.Archivable must never be omitted, even when the capture agrees:\n{part_meta}"
+        !part_meta.contains("Archivable"),
+        "`Archivable: true` is the engine default and must be omitted:\n{part_meta}"
     );
     assert!(
         part_meta.contains("Size"),
@@ -110,8 +125,20 @@ fn protected_defaults_are_never_omitted_on_a_pull() {
     )
     .expect("model meta.yaml");
     assert!(
-        model_meta.contains("Archivable"),
-        "an Instance entry must reach a subclass through the superclass chain:\n{model_meta}"
+        !model_meta.contains("Archivable"),
+        "the built-in default applies to every Instance subclass:\n{model_meta}"
+    );
+
+    let kept_meta = fs::read_to_string(
+        watch_dir
+            .join("Workspace")
+            .join("KeepFalse")
+            .join("meta.yaml"),
+    )
+    .expect("kept meta.yaml");
+    assert!(
+        kept_meta.contains("Archivable: false"),
+        "a chosen `false` is not the default and must stay:\n{kept_meta}"
     );
 
     let lighting_meta = fs::read_to_string(watch_dir.join("Lighting").join("meta.yaml"))

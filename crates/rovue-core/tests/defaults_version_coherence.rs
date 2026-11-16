@@ -172,12 +172,19 @@ async fn a_stale_capture_is_untrusted_and_replaced_by_a_matching_one() {
     // properties, pre-expanded over subclasses and limited to serialized ones.
     let handshake = next_payload(&mut socket).await;
     assert_eq!(handshake.action, SyncAction::SyncHandshake);
-    let protected = handshake.data["protectedProperties"]["Part"]
-        .as_array()
-        .expect("the handshake carries protectedProperties");
+    let protected = &handshake.data["protectedProperties"];
     assert!(
-        protected.iter().any(|property| property == "Archivable"),
-        "Instance.Archivable must be advertised for Part: {protected:?}"
+        protected
+            .as_object()
+            .map(|classes| {
+                classes.values().all(|properties| {
+                    !properties
+                        .as_array()
+                        .is_some_and(|names| names.iter().any(|name| name == "Archivable"))
+                })
+            })
+            .unwrap_or(true),
+        "Archivable is a built-in default, not a protected row: {protected:?}"
     );
 
     // The live engine is generation 741, the capture is 700.
@@ -215,7 +222,10 @@ async fn a_stale_capture_is_untrusted_and_replaced_by_a_matching_one() {
         untrusted.contains("Color"),
         "an untrusted capture must not omit a value:\n{untrusted}"
     );
-    assert!(untrusted.contains("Archivable"), "{untrusted}");
+    assert!(
+        !untrusted.contains("Archivable"),
+        "`Archivable: true` is a built-in default and needs no capture:\n{untrusted}"
+    );
 
     // A capture from the connected engine replaces it and becomes trusted.
     send(
@@ -253,23 +263,44 @@ async fn a_stale_capture_is_untrusted_and_replaced_by_a_matching_one() {
         "a trusted capture must omit its default:\n{trusted}"
     );
 
-    // Protective reset: even with a trusted capture that agrees `Archivable` is
-    // its default, a plugin `ResetProperties` must not remove it.
+    // A chosen `false` is a real value, so it is written first.
     send(
         &mut socket,
         SyncAction::UpdateProperty,
         json!({
             "path": "ReplicatedStorage/U",
             "ClassName": "Part",
-            "Properties": { "Size": "2, 2, 2" },
+            "Properties": { "Size": "2, 2, 2", "Archivable": false },
+        }),
+    )
+    .await;
+    let chosen = wait_for_file(&meta_path, |content| content.contains("Archivable: false")).await;
+    assert!(
+        chosen.contains("Archivable: false"),
+        "a chosen value must be written:\n{chosen}"
+    );
+
+    // Reset: the plugin watched `Archivable` return to its class default.
+    // `true` is the engine default, so the key leaves the file, exactly like
+    // any other default row.
+    send(
+        &mut socket,
+        SyncAction::UpdateProperty,
+        json!({
+            "path": "ReplicatedStorage/U",
+            "ClassName": "Part",
+            "Properties": {},
             "ResetProperties": ["Archivable"],
         }),
     )
     .await;
-    let after_reset = wait_for_file(&meta_path, |content| content.contains("Size")).await;
+    let after_reset = wait_for_file(&meta_path, |content| {
+        content.contains("Size") && !content.contains("Archivable")
+    })
+    .await;
     assert!(
-        after_reset.contains("Archivable"),
-        "a protected property must survive a ResetProperties:\n{after_reset}"
+        !after_reset.contains("Archivable"),
+        "a reset to the built-in default must remove the key:\n{after_reset}"
     );
 
     let _ = socket.close(None).await;

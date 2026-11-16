@@ -211,13 +211,16 @@ async fn a_move_carries_the_whole_instance_to_its_new_path() {
         }),
     )
     .await;
+    // `true` is the built-in engine default, so the key leaves the file rather
+    // than restating what a fresh instance already holds. Wait for the key to
+    // go, which also proves the update was applied.
     let meta = wait_for_file(&new_dir.join("meta.yaml"), |content| {
-        content.contains("Archivable: true")
+        !content.contains("Archivable")
     })
     .await;
     assert!(
-        meta.contains("Archivable: true"),
-        "a move must not end the session:\n{meta}"
+        !meta.contains("Archivable"),
+        "`Archivable: true` is the default and must be omitted:\n{meta}"
     );
 
     // The other order of the same batch: an addition writes the destination
