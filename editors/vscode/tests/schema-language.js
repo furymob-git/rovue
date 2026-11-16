@@ -239,9 +239,24 @@ assert.deepEqual(language.contextKeysForLines(['root: src'], 0, 0), [], 'on the 
 assert.deepEqual(language.contextKeysForLines(['root: src'], 0, 4), [], 'at the colon');
 assert.deepEqual(language.contextKeysForLines(['root: src'], 0, 6), ['root'], 'in the value');
 assert.deepEqual(
-  language.contextKeysForLines(['tree:', '  - name: One'], 1, 10),
+  language.contextKeysForLines(['tree:', '  - name: One'], 1, 4),
   ['tree'],
-  'a sequence entry never becomes a child key in value position'
+  'before the colon a sequence entry completes the entry keys'
+);
+assert.deepEqual(
+  language.contextKeysForLines(['tree:', '  - name: One'], 1, 10),
+  ['tree', 'name'],
+  'after the colon a sequence entry key completes its own value'
+);
+assert.deepEqual(
+  language.contextKeysForLines(['tree:', '  - depth: '], 1, 12),
+  ['tree', 'depth'],
+  'depth inside a sequence entry reaches its values'
+);
+assert.deepEqual(
+  language.contextKeysForLines(['tree:', '  - name: One'], 1),
+  ['tree'],
+  'without a character the line stays the entry itself'
 );
 assert.equal(language.isValuePosition('root: src', 0), false);
 assert.equal(language.isValuePosition('root: src', 4), false);

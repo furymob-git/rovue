@@ -307,9 +307,13 @@ export function contextKeysForLines(
 
   if (current) {
     const valuePosition = cursorCharacter === undefined || cursorCharacter > current.colon;
-    if (!current.sequence && valuePosition) path.push(current.key);
-    // A sequence entry's key is the entry itself: the cursor should complete
-    // the entry's keys, not descend into a key named after it.
+    // On a sequence line (`- src:`) the key belongs to the entry, so its value
+    // is only reachable when the cursor really is after the colon. Without a
+    // character the line is treated as the entry itself, which is what the key
+    // list needs when a new entry starts.
+    if (valuePosition && (!current.sequence || cursorCharacter !== undefined)) {
+      path.push(current.key);
+    }
     anchor = current.column;
   }
 
