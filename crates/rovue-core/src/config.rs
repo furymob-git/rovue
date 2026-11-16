@@ -492,17 +492,24 @@ impl PolicyMatch {
     /// Whether a write in this direction is allowed by mode and ownership.
     ///
     /// An ignored path is never writable, in either direction.
+    ///
+    /// `manual` allows both directions: it means "only an explicit `push` or
+    /// `pull` writes", and the automatic paths already refuse this mode before
+    /// consulting the policy. Treating it as "neither direction" instead made
+    /// `rovue pull` and `rovue push` report success while writing nothing.
     pub fn allows(&self, direction: Direction) -> bool {
         if self.is_ignored() {
             return false;
         }
         let mode_allows = match direction {
-            Direction::DiskToStudio => {
-                matches!(self.mode, SyncMode::Bidirectional | SyncMode::ToStudio)
-            }
-            Direction::StudioToDisk => {
-                matches!(self.mode, SyncMode::Bidirectional | SyncMode::ToDisk)
-            }
+            Direction::DiskToStudio => matches!(
+                self.mode,
+                SyncMode::Bidirectional | SyncMode::ToStudio | SyncMode::Manual
+            ),
+            Direction::StudioToDisk => matches!(
+                self.mode,
+                SyncMode::Bidirectional | SyncMode::ToDisk | SyncMode::Manual
+            ),
         };
         let ownership_allows = match direction {
             Direction::DiskToStudio => !matches!(self.ownership, Ownership::Studio),
@@ -1640,9 +1647,12 @@ mod tests {
 
         let mut manual = config_with(vec![rule("src", "game.ReplicatedStorage.Shared")]);
         manual.tree.as_mut().unwrap()[0].mode = Some(SyncMode::Manual);
+        // `manual` keeps the automatic paths quiet (they check the mode
+        // separately), but an explicit `push`/`pull` must be able to write both
+        // ways; reporting success while doing nothing was the old behavior.
         let policy = manual.policy_for_disk_path("src/Anything.luau");
-        assert!(!policy.allows(Direction::DiskToStudio));
-        assert!(!policy.allows(Direction::StudioToDisk));
+        assert!(policy.allows(Direction::DiskToStudio));
+        assert!(policy.allows(Direction::StudioToDisk));
     }
 
     #[test]
