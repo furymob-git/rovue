@@ -6,6 +6,23 @@ const config = `name: Rovue\nsync:\n  - src: src\n    target: game.Workspace.Rov
 const rules = logic.parseSyncRules(config);
 assert.deepEqual(rules, [{ src: 'src', target: 'game.Workspace.Rovue' }]);
 assert.deepEqual(logic.resolveSyncRoots('C:/project', rules), [path.resolve('C:/project', 'src')]);
+
+// The server is started where serving finds every project: one nested project
+// keeps its own directory, several share the workspace root so the CLI merges
+// their rules. Starting in the first project was what served only one of them.
+const workspaceRoot = path.resolve('C:/workspace');
+assert.equal(logic.serveRootFor(workspaceRoot, []), workspaceRoot);
+assert.equal(
+  logic.serveRootFor(workspaceRoot, [path.resolve('C:/workspace/only')]),
+  path.resolve('C:/workspace/only')
+);
+assert.equal(
+  logic.serveRootFor(workspaceRoot, [
+    path.resolve('C:/workspace/a'),
+    path.resolve('C:/workspace/b')
+  ]),
+  workspaceRoot
+);
 assert.equal(logic.parsePort('name: Rovue\nport: 8080\n'), 8080);
 assert.equal(logic.parsePort('name: Rovue\nport: 7683\n'), 7683);
 assert.equal(logic.parsePort('name: Rovue\n'), undefined);

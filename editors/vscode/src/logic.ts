@@ -115,6 +115,20 @@ export function shouldStripOnSave(
   return project ?? true;
 }
 
+/**
+ * Where `rovue serve` (and therefore Push/Pull) must run.
+ *
+ * The CLI merges every `rovue.yaml` below the directory it is started in, so a
+ * workspace that holds several projects is served from its root: one server,
+ * one Studio connection, one set of rules per project. Starting in the first
+ * discovered project instead watched only that project's sources, and the other
+ * projects never reached Studio. A workspace with a single project serves that
+ * project, so a nested `rovue.yaml` keeps the directory the user opened.
+ */
+export function serveRootFor(workspaceRoot: string, projectDirs: readonly string[]): string {
+  return projectDirs.length === 1 ? projectDirs[0] : workspaceRoot;
+}
+
 export function resolveSyncRoots(workspaceRoot: string, rules: readonly SyncRuleData[]): string[] {
   return [...new Set(rules.map((rule) => path.resolve(workspaceRoot, rule.src)))];
 }

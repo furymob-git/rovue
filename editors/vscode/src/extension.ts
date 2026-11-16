@@ -5,7 +5,7 @@ import { discoverRovueProjects, WorkspaceConfig } from './config';
 import { RovueExplorer } from './explorer';
 import { RovuePropertyEditor } from './propertyEditor';
 import { RovueNode } from './model';
-import { shouldOpenScript } from './logic';
+import { serveRootFor, shouldOpenScript } from './logic';
 import { RovueGitDecorationProvider } from './gitDecorations';
 import { RovueServerManager } from './serverManager';
 import { RovueLanguageFeatures } from './languageFeatures';
@@ -103,6 +103,12 @@ async function refreshProject(context: vscode.ExtensionContext): Promise<void> {
   const configs = projectDirs.map((dir) => new WorkspaceConfig(workspace, dir));
   deactivateProject();
 
+  // Several projects below one folder are served together: the CLI merges
+  // every `rovue.yaml` under the directory it runs in. Starting the server in
+  // the first discovered project served only that one, so the other projects
+  // never synced and Push/Pull touched a single project.
+  const serveConfig = new WorkspaceConfig(workspace, serveRootFor(workspace.uri.fsPath, projectDirs));
+
   const cli = makeCli(configs[0].root, context);
   let resolved: string | undefined;
   try {
@@ -163,7 +169,7 @@ async function refreshProject(context: vscode.ExtensionContext): Promise<void> {
     });
   });
 
-  await initializeRovueProject(context, configs, (cwd) => makeCli(cwd, context), cli);
+  await initializeRovueProject(context, configs, serveConfig, (cwd) => makeCli(cwd, context));
 }
 
 async function publishCliContext(
@@ -360,10 +366,10 @@ function makeCli(cwd: string, context: vscode.ExtensionContext): RovueCli {
 async function initializeRovueProject(
   context: vscode.ExtensionContext,
   configs: WorkspaceConfig[],
-  cliFor: (cwd: string) => RovueCli,
-  cli: RovueCli
+  serveConfig: WorkspaceConfig,
+  cliFor: (cwd: string) => RovueCli
 ): Promise<void> {
-  const config = configs[0];
+  const cli = cliFor(configs[0].root);
   let info: { classes: string[]; explorerOrders: ReadonlyMap<string, number> };
   try {
     const editorInfo = await cli.getEditorInfo();
@@ -381,7 +387,13 @@ async function initializeRovueProject(
 
   const explorer = new RovueExplorer(configs, cliFor, info);
   const propertyEditor = new RovuePropertyEditor(cliFor, explorer, context.extensionUri);
-  const serverManager = new RovueServerManager(config, cli, () => explorer.refresh());
+  // The server and the Push/Pull commands run where the projects live: the
+  // merged workspace root for several projects, the project itself for one.
+  const serverManager = new RovueServerManager(
+    serveConfig,
+    cliFor(serveConfig.root),
+    () => explorer.refresh()
+  );
   const treeView = vscode.window.createTreeView('rovueExplorer', {
     treeDataProvider: explorer,
     dragAndDropController: explorer,
