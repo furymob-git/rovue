@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `rovue.yaml` completion now follows `$ref` and `oneOf`, so the keys of a
+  `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
+  are offered. Sequence lines written as `- src:` are recognised as entries, and
+  a key already present in the current block is not suggested again.
+
 ## 0.3.3 - 2026-11-16
 
 ### Fixed

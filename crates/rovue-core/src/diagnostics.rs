@@ -150,6 +150,7 @@ impl CheckReport {
 /// The spellings `rovue fmt` writes. Only these are offered as "did you mean"
 /// suggestions.
 const CANONICAL_KEYS: &[&str] = &[
+    "$schema",
     "name",
     "version",
     "root",
@@ -159,11 +160,41 @@ const CANONICAL_KEYS: &[&str] = &[
     "priority",
     "sync_roots",
     "reconcile",
+    "depth",
+    "models",
     "watch",
     "defaults",
     "tree",
     "rules",
 ];
+
+/// Keys accepted inside one `tree:` entry.
+const TREE_RULE_KEYS: &[&str] = &[
+    "name",
+    "src",
+    "target",
+    "mode",
+    "ownership",
+    "ignore",
+    "depth",
+    "models",
+    "priority",
+];
+
+/// Keys accepted inside one `rules:` entry.
+const PATH_RULE_KEYS: &[&str] = &[
+    "match",
+    "mode",
+    "ownership",
+    "ignore",
+    "depth",
+    "models",
+    "priority",
+];
+
+const WATCH_KEYS: &[&str] = &["debounce", "ignore"];
+const DEFAULTS_KEYS: &[&str] = &["strip", "onSync"];
+const MODELS_KEYS: &[&str] = &["format", "write"];
 
 /// The only keys accepted at the top level of `rovue.yaml`. Anything else is
 /// `RV002`; there are no aliases to keep, because Rovue has never shipped a
@@ -279,14 +310,73 @@ fn check_config_shape(value: &serde_yaml::Value, report: &mut CheckReport) {
         return;
     };
 
+    report_unknown_keys(mapping, CONFIG_KEYS, report);
+
+    // Nested blocks are checked with the same rule: an unknown key is a warning
+    // with a suggestion, never a parse failure.
+    for key in ["watch", "defaults"] {
+        if let Some(nested) = mapping
+            .get(serde_yaml::Value::String(key.to_string()))
+            .and_then(serde_yaml::Value::as_mapping)
+        {
+            let allowed = if key == "watch" {
+                WATCH_KEYS
+            } else {
+                DEFAULTS_KEYS
+            };
+            report_unknown_keys(nested, allowed, report);
+        }
+    }
+
+    if let Some(models) = mapping.get(serde_yaml::Value::String("models".to_string())) {
+        if let Some(models) = models.as_mapping() {
+            report_unknown_keys(models, MODELS_KEYS, report);
+        }
+    }
+
+    for (key, allowed) in [("tree", TREE_RULE_KEYS), ("rules", PATH_RULE_KEYS)] {
+        let Some(entries) = mapping.get(serde_yaml::Value::String(key.to_string())) else {
+            continue;
+        };
+        // Both `tree: [{...}]` and `tree: {...}` are accepted.
+        match entries {
+            serde_yaml::Value::Sequence(items) => {
+                for item in items {
+                    if let Some(item) = item.as_mapping() {
+                        report_unknown_keys(item, allowed, report);
+                        report_unknown_models(item, report);
+                    }
+                }
+            }
+            serde_yaml::Value::Mapping(item) => {
+                report_unknown_keys(item, allowed, report);
+                report_unknown_models(item, report);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Check the `models:` block of a tree or path rule.
+fn report_unknown_models(mapping: &serde_yaml::Mapping, report: &mut CheckReport) {
+    if let Some(models) = mapping
+        .get(serde_yaml::Value::String("models".to_string()))
+        .and_then(serde_yaml::Value::as_mapping)
+    {
+        report_unknown_keys(models, MODELS_KEYS, report);
+    }
+}
+
+/// Report each key of `mapping` that is not in `allowed` as `RV002`.
+fn report_unknown_keys(mapping: &serde_yaml::Mapping, allowed: &[&str], report: &mut CheckReport) {
     for key in mapping.keys() {
         let Some(key) = key.as_str() else {
             continue;
         };
-        if CONFIG_KEYS.contains(&key) {
+        if allowed.contains(&key) {
             continue;
         }
-        let suggestion = closest_key(key, CANONICAL_KEYS)
+        let suggestion = closest_key(key, allowed)
             .map(|closest| format!(" Did you mean '{closest}'?"))
             .unwrap_or_default();
         report.push(
@@ -601,6 +691,176 @@ fn check_case_collisions(config: &RovueConfig, files: &ProjectFiles, report: &mu
     }
 }
 
+/// Validate packed model folders.
+///
+/// A folder with `pack.rbxm`/`pack.rbxmx` is one atomic instance: the file owns
+/// the class, the properties and the subtree, and the folder owns the name. Any
+/// other entry in that folder is content the sync engine will never see, which
+/// is exactly what these diagnostics say out loud.
+fn check_model_files(
+    project_dir: &Path,
+    config: &RovueConfig,
+    files: &ProjectFiles,
+    report: &mut CheckReport,
+) {
+    use crate::config::ModelWrite;
+    use crate::model_file::{self, PackedModel};
+
+    let mut by_dir: BTreeMap<String, Vec<(String, crate::config::ModelFormat)>> = BTreeMap::new();
+    for path in &files.paths {
+        let Some((directory, name)) = path.rsplit_once('/') else {
+            continue;
+        };
+        let Some(extension) = name.split('.').nth(1) else {
+            continue;
+        };
+        let stem = name.split('.').next().unwrap_or(name);
+        if stem != model_file::MODEL_STEM {
+            continue;
+        }
+        let format = if extension.eq_ignore_ascii_case("rbxm") {
+            crate::config::ModelFormat::Rbxm
+        } else if extension.eq_ignore_ascii_case("rbxmx") {
+            crate::config::ModelFormat::Rbxmx
+        } else {
+            continue;
+        };
+        by_dir
+            .entry(directory.to_string())
+            .or_default()
+            .push((name.to_string(), format));
+    }
+
+    for (directory, mut entries) in by_dir {
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        let absolute_dir = if directory.is_empty() {
+            project_dir.to_path_buf()
+        } else {
+            project_dir.join(&directory)
+        };
+        let policy = config.policy_for_disk_path(&directory);
+
+        if policy.models.is_none() {
+            report.push(
+                Diagnostic::warning(
+                    "RV060",
+                    CONFIG_FILE,
+                    format!(
+                        "'{directory}' holds a packed model but this scope disables models (`models: false`); the file is ignored."
+                    ),
+                )
+                .with_anchor(&entries[0].0),
+            );
+            continue;
+        }
+
+        if entries.len() > 1 {
+            report.push(
+                Diagnostic::error(
+                    "RV061",
+                    CONFIG_FILE,
+                    format!(
+                        "'{directory}' holds both pack.rbxm and pack.rbxmx; keep one, or every run depends on which one is read first."
+                    ),
+                )
+                .with_anchor(&entries[0].0),
+            );
+        }
+
+        // Everything else in the folder is invisible to the sync engine.
+        if let Ok(read) = std::fs::read_dir(&absolute_dir) {
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if entries.iter().any(|(packed, _)| *packed == name) {
+                    continue;
+                }
+                report.push(
+                    Diagnostic::warning(
+                        "RV063",
+                        CONFIG_FILE,
+                        format!(
+                            "'{directory}/{name}' is ignored: a packed model folder holds only pack.rbxm or pack.rbxmx."
+                        ),
+                    )
+                    .with_anchor(&name),
+                );
+            }
+        }
+
+        let (name, format) = &entries[0];
+        match PackedModel::read(&absolute_dir, absolute_dir.join(name), *format) {
+            Err(error) => report.push(
+                Diagnostic::error(
+                    "RV062",
+                    CONFIG_FILE,
+                    format!("Cannot read packed model '{directory}/{name}': {error}"),
+                )
+                .with_anchor(name),
+            ),
+            Ok(packed) => {
+                if packed.roots().len() > 1 {
+                    report.push(
+                        Diagnostic::warning(
+                            "RV061",
+                            CONFIG_FILE,
+                            format!(
+                                "'{directory}/{name}' holds {} root instances; the folder is one instance, so only the first is used.",
+                                packed.roots().len()
+                            ),
+                        )
+                        .with_anchor(name),
+                    );
+                }
+                if let Some(limit) = policy.depth {
+                    let depth = instance_depth(&packed.dom, packed.root_ref);
+                    if depth > limit {
+                        report.push(
+                            Diagnostic::warning(
+                                "RV065",
+                                CONFIG_FILE,
+                                format!(
+                                    "'{directory}/{name}' contains {depth} level(s) below the instance, but the rule manages {limit}; the file is atomic and keeps them."
+                                ),
+                            )
+                            .with_anchor(name),
+                        );
+                    }
+                }
+            }
+        }
+
+        if config.mode == crate::config::SyncMode::ToDisk
+            && policy
+                .models
+                .is_some_and(|models| models.write == ModelWrite::Never)
+        {
+            report.push(
+                Diagnostic::warning(
+                    "RV066",
+                    CONFIG_FILE,
+                    format!(
+                        "`mode: toDisk` writes Studio changes to disk, but '{directory}' uses `models.write: never`; a pull will skip it."
+                    ),
+                )
+                .with_anchor("models:"),
+            );
+        }
+    }
+}
+
+/// Number of levels below `referent` (the root itself is 0).
+fn instance_depth(dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) -> u32 {
+    let Some(instance) = dom.get_by_ref(referent) else {
+        return 0;
+    };
+    instance
+        .children()
+        .iter()
+        .map(|child| 1 + instance_depth(dom, *child))
+        .max()
+        .unwrap_or(0)
+}
+
 fn check_meta_files(
     project_dir: &Path,
     config: &RovueConfig,
@@ -654,6 +914,7 @@ pub fn check_project(project_dir: &Path) -> Result<CheckReport> {
     check_ignore_patterns(&config, &files, &mut report);
     check_unowned_paths(&config, &files, &mut report);
     check_case_collisions(&config, &files, &mut report);
+    check_model_files(project_dir, &config, &files, &mut report);
     check_meta_files(project_dir, &config, &files, &mut report);
 
     // A rule whose source exists but holds nothing is almost always a typo.
@@ -742,6 +1003,69 @@ mod tests {
     }
 
     #[test]
+    fn a_packed_model_folder_is_validated_as_one_instance() {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+        let root = project(
+            "packed-model",
+            "root: src\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
+            &[],
+        );
+        let dir = root.join("src/Tool");
+        fs::create_dir_all(&dir).unwrap();
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        dom.insert(
+            dom.root_ref(),
+            InstanceBuilder::new("Part").with_name("Tool"),
+        );
+        let roots = dom.root().children().to_vec();
+        crate::model_file::write_dom(&dom, &roots, &dir.join("pack.rbxm")).unwrap();
+        // A folder beside the pack is invisible to the engine.
+        fs::write(dir.join("meta.yaml"), "ClassName: Folder\n").unwrap();
+
+        let report = check_project(&root).expect("check runs");
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "RV063"),
+            "extra content is reported: {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "RV062"),
+            "a readable pack is not an error"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unreadable_pack_is_an_error_not_a_silent_empty_instance() {
+        let root = project(
+            "broken-model",
+            "root: src\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n",
+            &[],
+        );
+        let dir = root.join("src/Tool");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pack.rbxm"), b"not a model").unwrap();
+
+        let report = check_project(&root).expect("check runs");
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "RV062"),
+            "got: {:?}",
+            report.diagnostics
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_clean_project_reports_nothing() {
         let root = project(
             "clean",
@@ -787,6 +1111,31 @@ mod tests {
         assert!(unknown
             .iter()
             .any(|diagnostic| diagnostic.anchor.as_deref() == Some("sync:")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_typos_are_reported_without_refusing_the_file() {
+        let root = project(
+            "nested-shape",
+            "root: src\ntree:\n  - src: src\n    target: game.ReplicatedStorage.Shared\n    depht: 1\n    models:\n      formatt: rbxmx\n",
+            &[("src/meta.yaml", "ClassName: Folder\n")],
+        );
+        let report = check_project(&root).expect("the file still loads");
+        let unknown: Vec<&Diagnostic> = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "RV002")
+            .collect();
+        assert_eq!(unknown.len(), 2, "got: {:?}", report.diagnostics);
+        assert!(unknown.iter().any(|diagnostic| {
+            diagnostic.anchor.as_deref() == Some("depht:")
+                && diagnostic.message.contains("Did you mean 'depth'?")
+        }));
+        assert!(unknown.iter().any(|diagnostic| {
+            diagnostic.anchor.as_deref() == Some("formatt:")
+                && diagnostic.message.contains("Did you mean 'format'?")
+        }));
         let _ = fs::remove_dir_all(&root);
     }
 

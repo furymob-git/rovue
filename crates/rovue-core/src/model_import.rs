@@ -401,7 +401,7 @@ fn build_meta(
     (source, meta)
 }
 
-fn variant_to_yaml(
+pub(crate) fn variant_to_yaml(
     value: &Variant,
     project_root: &Path,
     ref_paths: &HashMap<Ref, PathBuf>,

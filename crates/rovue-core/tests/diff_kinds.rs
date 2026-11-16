@@ -26,6 +26,7 @@ fn node(path: &str, class: &str, script: Option<&str>) -> RovueNode {
         attributes: None,
         tags: None,
         children: Vec::new(),
+        model_root: None,
     }
 }
 
@@ -42,14 +43,7 @@ fn studio(path: &str, class: &str, script: Option<&str>) -> StudioInstanceSnapsh
 
 fn rovue_config() -> RovueConfig {
     let mut config = RovueConfig::default_project(Some("Rovue"));
-    config.tree = Some(vec![TreeRule {
-        name: None,
-        src: PathBuf::from("src"),
-        target: "game.Workspace.Rovue".to_string(),
-        mode: None,
-        ownership: None,
-        ignore: Default::default(),
-    }]);
+    config.tree = Some(vec![TreeRule::mapped("src", "game.Workspace.Rovue")]);
     config
 }
 
@@ -113,22 +107,8 @@ fn a_merged_workspace_diffs_each_project_against_its_own_target() {
     config.mode = rovue_core::config::SyncMode::Bidirectional;
     config.priority = rovue_core::config::PriorityOption::Ask;
     config.tree = Some(vec![
-        TreeRule {
-            name: None,
-            src: PathBuf::from("packages/plugin/src"),
-            target: "game.Workspace.Nodeal".to_string(),
-            mode: None,
-            ownership: None,
-            ignore: Default::default(),
-        },
-        TreeRule {
-            name: None,
-            src: PathBuf::from("packages/runtime/src"),
-            target: "game.ReplicatedStorage.Global".to_string(),
-            mode: None,
-            ownership: None,
-            ignore: Default::default(),
-        },
+        TreeRule::mapped("packages/plugin/src", "game.Workspace.Nodeal"),
+        TreeRule::mapped("packages/runtime/src", "game.ReplicatedStorage.Global"),
     ]);
 
     let disk = |relative: &str, class: &str, script: Option<&str>| {

@@ -1,4 +1,4 @@
-use crate::config::{PriorityOption, RovueConfig, SyncMode};
+use crate::config::{ModelWrite, PriorityOption, RovueConfig, SyncMode};
 use crate::parser::ProjectParser;
 use crate::protocol::{
     is_compatible_protocol_version, SyncAction, SyncPayload, CURRENT_PROTOCOL_VERSION,
@@ -762,6 +762,7 @@ impl RovueServer {
                         &watch_dir_clone,
                         &config_state_clone.lock().await.clone(),
                         &clients_clone,
+                        &mut last_payloads,
                         verbose_mode,
                     )
                     .await;
@@ -859,6 +860,48 @@ impl RovueServer {
                     continue;
                 }
 
+                // Packed models are one opaque file. The ordinary file mapper
+                // would invent a `pack` instance from it, and the instances the
+                // file actually holds would stay invisible to Studio. Push the
+                // decoded tree instead; our own writes are locked and skipped.
+                if crate::model_file::is_packed_file(path) {
+                    if !is_removed {
+                        if let Some(directory) = path.parent() {
+                            broadcast_model_to_studio(
+                                directory,
+                                &sync_engine_clone,
+                                &watch_dir_clone,
+                                &current_config,
+                                &clients_clone,
+                                &mut last_payloads,
+                                verbose_mode,
+                            )
+                            .await;
+                        }
+                    }
+                    continue;
+                }
+
+                // Content beside a pack is not an instance: the file owns the
+                // whole folder. `rovue pack` writes the file and then deletes
+                // `meta.yaml`, scripts and subdirectories, and forwarding those
+                // removals would delete the instance in Studio even though the
+                // pack still holds it. Same for `unpack`, which recreates them
+                // before deleting the file.
+                let inside_model = path.parent().is_some_and(|parent| {
+                    crate::model_file::find_ancestor(&watch_dir_clone, parent).is_some()
+                });
+                if inside_model {
+                    if verbose_mode {
+                        println!(
+                            "{} Ignoring {} inside a packed model",
+                            "[watch]".yellow().bold(),
+                            path.display().to_string().dimmed()
+                        );
+                    }
+                    continue;
+                }
+
                 // A brand-new directory is a whole instance subtree: a folder
                 // moved in from outside the project, or a rename whose pair the
                 // platform did not report. Its files are pushed parent-first, so
@@ -870,6 +913,7 @@ impl RovueServer {
                         &watch_dir_clone,
                         &current_config,
                         &clients_clone,
+                        &mut last_payloads,
                         verbose_mode,
                     )
                     .await;
@@ -1093,11 +1137,16 @@ fn unpushed_note(disk_path: &Path, roblox_path: &str) -> String {
 
 /// Parse the disk side of the sync: the declared sources of a merged
 /// workspace, or the single watch directory of a normal project.
-fn parse_disk_tree(watch_dir: &Path, sync_sources: &[PathBuf]) -> Result<crate::dom::RovueDom> {
+fn parse_disk_tree(
+    watch_dir: &Path,
+    sync_sources: &[PathBuf],
+    config: &RovueConfig,
+    project_root: &Path,
+) -> Result<crate::dom::RovueDom> {
     if sync_sources.is_empty() {
-        ProjectParser::parse_directory(watch_dir)
+        ProjectParser::parse_directory_with(watch_dir, Some(config), Some(project_root))
     } else {
-        ProjectParser::parse_sync_sources(sync_sources)
+        ProjectParser::parse_sync_sources_with(sync_sources, Some(config), Some(project_root))
     }
 }
 
@@ -1239,7 +1288,9 @@ async fn handle_connection(
             // missing parent as a Folder and keep that class forever (for
             // example, a Part fixture would become an unusable Folder). Keep the
             // initial tree deterministic.
-            if let Ok(parsed_dom) = parse_disk_tree(&watch_dir, &sync_sources) {
+            if let Ok(parsed_dom) =
+                parse_disk_tree(&watch_dir, &sync_sources, &config, &project_dir)
+            {
                 let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
                 sort_node_paths_parent_first(&mut node_paths);
 
@@ -1369,6 +1420,7 @@ async fn handle_connection(
     };
 
     let watch_dir_clone = watch_dir.clone();
+    let project_dir_clone = project_dir.clone();
     let mut studio_transaction_id = None;
     // One Studio answers the capture request, and only its final chunk writes the
     // file: a half-written `defaults.json` would be worse than none at all.
@@ -1651,6 +1703,7 @@ async fn handle_connection(
                             &clients,
                             &watch_dir_clone,
                             &config_clone,
+                            &project_dir,
                             Some(&complete_instances),
                             &sync_sources,
                         )
@@ -1685,6 +1738,7 @@ async fn handle_connection(
                                     &clients,
                                     &watch_dir_clone,
                                     &config_clone,
+                                    &project_dir,
                                     Some(&complete_instances),
                                     &sync_sources,
                                 )
@@ -1721,8 +1775,13 @@ async fn handle_connection(
                         continue;
                     }
 
-                    let parsed_dom =
-                        parse_disk_tree(&watch_dir_clone, &sync_sources).unwrap_or_default();
+                    let parsed_dom = parse_disk_tree(
+                        &watch_dir_clone,
+                        &sync_sources,
+                        &config_clone,
+                        &project_dir_clone,
+                    )
+                    .unwrap_or_default();
                     let diffs = crate::diff::DiffEngine::compute_diff(
                         &parsed_dom,
                         &complete_instances,
@@ -2077,10 +2136,11 @@ async fn overwrite_studio_from_disk(
     clients: &Arc<ClientRegistry>,
     watch_dir: &Path,
     config: &RovueConfig,
+    project_dir: &Path,
     studio_snapshot: Option<&[crate::diff::StudioInstanceSnapshot]>,
     sync_sources: &[PathBuf],
 ) -> Result<SyncPayload> {
-    let parsed_dom = parse_disk_tree(watch_dir, sync_sources)?;
+    let parsed_dom = parse_disk_tree(watch_dir, sync_sources, config, project_dir)?;
     let mut node_paths: Vec<PathBuf> = parsed_dom.nodes.keys().cloned().collect();
     sort_node_paths_parent_first(&mut node_paths);
 
@@ -2335,6 +2395,127 @@ fn payload_is_in_sync_scope(payload: &SyncPayload, config: &RovueConfig) -> bool
         && crate::diff::allows_disk_to_studio(target, config)
 }
 
+/// Push every instance stored inside a packed model to Studio.
+///
+/// A pack file is one opaque file on disk, but Studio still needs the instances
+/// it holds. They are sent parent-first for the same reason as the initial sync:
+/// a plugin that receives a child before its parent creates the missing parent
+/// as a Folder and keeps that class forever.
+#[allow(clippy::too_many_arguments)]
+async fn broadcast_model_to_studio(
+    directory: &Path,
+    sync_engine: &SyncEngine,
+    watch_dir: &Path,
+    config: &RovueConfig,
+    clients: &Arc<ClientRegistry>,
+    seen: &mut HashMap<PathBuf, (String, Option<u64>, Instant)>,
+    verbose: bool,
+) {
+    let Some((file, format)) = crate::model_file::find_in_dir(directory) else {
+        return;
+    };
+    // A write this server just performed is already reflected in Studio; the
+    // watcher event is an echo, and re-creating the tree would only add noise.
+    if sync_engine.is_locked(&file) {
+        return;
+    }
+
+    let project_root = crate::model_file::project_root_for(watch_dir, config);
+    if crate::model_file::policy_for(Some(config), Some(&project_root), directory).is_none() {
+        // `models: false` means the folder is not an instance at all, so it
+        // must not appear in Studio either.
+        return;
+    }
+
+    let packed = match crate::model_file::PackedModel::read(directory, file.clone(), format) {
+        Ok(packed) => packed,
+        Err(error) => {
+            warn!(
+                "Cannot broadcast packed model '{}': {error}",
+                file.display()
+            );
+            return;
+        }
+    };
+
+    let mut dom = crate::dom::RovueDom::new();
+    crate::model_file::expand_into(&mut dom, &packed, &project_root);
+    let mut node_paths: Vec<PathBuf> = dom.nodes.keys().cloned().collect();
+    sort_node_paths_parent_first(&mut node_paths);
+
+    let mut payloads = Vec::new();
+    let mut outside_scope = Vec::new();
+    for node_path in node_paths {
+        let Some(node) = dom.nodes.get(&node_path) else {
+            continue;
+        };
+        let roblox_path = SyncEngine::map_path_to_roblox(&node.path, watch_dir, config);
+        let normalized = crate::diff::normalize_roblox_path(&roblox_path);
+        if crate::diff::is_ignored_roblox_path(&normalized)
+            || !crate::diff::path_is_in_sync_scope(&roblox_path, config)
+            || !crate::diff::allows_disk_to_studio(&roblox_path, config)
+        {
+            outside_scope.push(unpushed_note(&node.path, &roblox_path));
+            continue;
+        }
+
+        payloads.push(SyncPayload::new(
+            SyncAction::CreateInstance,
+            json!({
+                "path": roblox_path,
+                "ClassName": node.class_name,
+                "Properties": SyncEngine::map_instance_properties_to_roblox(
+                    &node.properties,
+                    &node.class_name,
+                    watch_dir,
+                    config,
+                ),
+                "PropertyTypes": SyncEngine::instance_property_types(
+                    &node.properties,
+                    &node.class_name,
+                ),
+                "Attributes": node.attributes.clone().unwrap_or_default(),
+                "Tags": node.tags.clone().unwrap_or_default()
+            }),
+        ));
+        if let Some(source) = &node.script_content {
+            payloads.push(SyncPayload::new(
+                SyncAction::UpdateScript,
+                json!({ "path": roblox_path, "content": source }),
+            ));
+        }
+    }
+    SyncEngine::report_skipped_paths("disk", &outside_scope);
+
+    if payloads.is_empty() {
+        return;
+    }
+
+    // One write to the pack produces several notifications, and a node inside
+    // the model has no disk file of its own to fingerprint. Hash the whole tree
+    // instead, so a repeated event for the same content is dropped.
+    let signature = payloads
+        .iter()
+        .map(change_key)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !should_forward_change(seen, &file, signature) {
+        return;
+    }
+
+    if verbose {
+        println!(
+            "{} [Disk -> Studio] packed model: {} ({} payloads)",
+            "[sync:out]".cyan().bold(),
+            file.display().to_string().dimmed(),
+            payloads.len()
+        );
+    }
+    for payload in &payloads {
+        broadcast_paced(clients, payload).await;
+    }
+}
+
 /// Push every instance below `directory` into Studio, parent directories first.
 ///
 /// Used when a whole tree appears at once: a folder moved in from outside the
@@ -2347,8 +2528,25 @@ async fn broadcast_directory_to_studio(
     watch_dir: &Path,
     config: &RovueConfig,
     clients: &Arc<ClientRegistry>,
+    seen: &mut HashMap<PathBuf, (String, Option<u64>, Instant)>,
     verbose: bool,
 ) {
+    // A packed folder is one instance in a file; walking it for `meta.yaml`
+    // finds nothing and would leave Studio without the instance.
+    if crate::model_file::find_in_dir(directory).is_some() {
+        broadcast_model_to_studio(
+            directory,
+            sync_engine,
+            watch_dir,
+            config,
+            clients,
+            seen,
+            verbose,
+        )
+        .await;
+        return;
+    }
+
     let mut files: Vec<PathBuf> = WalkDir::new(directory)
         .into_iter()
         .filter_map(|entry| entry.ok())
@@ -2394,6 +2592,7 @@ async fn broadcast_directory_to_studio(
 /// The Studio instance keeps its identity (and every reference to it) when the
 /// plugin renames it; destroying it and recreating the tree would leave the
 /// project disconnected from anything that pointed at it.
+#[allow(clippy::too_many_arguments)]
 async fn forward_disk_rename(
     from: &Path,
     to: &Path,
@@ -2401,6 +2600,7 @@ async fn forward_disk_rename(
     watch_dir: &Path,
     config: &RovueConfig,
     clients: &Arc<ClientRegistry>,
+    seen: &mut HashMap<PathBuf, (String, Option<u64>, Instant)>,
     verbose: bool,
 ) {
     let instance_dir = |path: &Path| -> PathBuf {
@@ -2422,6 +2622,31 @@ async fn forward_disk_rename(
         || sync_engine.is_locked(to)
         || sync_engine.is_locked(&from_dir)
         || sync_engine.is_locked(&to_dir)
+    {
+        return;
+    }
+
+    // An atomic model write publishes `pack.rbxm.<pid>.tmp` over the real file,
+    // so a pack edit arrives as a rename pair. There is no instance-level rename
+    // to report: the destination's whole tree is what changed.
+    if crate::model_file::is_packed_file(to) {
+        if let Some(directory) = to.parent() {
+            broadcast_model_to_studio(
+                directory,
+                sync_engine,
+                watch_dir,
+                config,
+                clients,
+                seen,
+                verbose,
+            )
+            .await;
+        }
+        return;
+    }
+    if crate::model_file::is_packed_file(from)
+        || crate::model_file::is_packed_temp(from)
+        || crate::model_file::is_packed_temp(to)
     {
         return;
     }
@@ -2473,6 +2698,7 @@ async fn forward_disk_rename(
                 watch_dir,
                 config,
                 clients,
+                seen,
                 verbose,
             )
             .await;
@@ -2623,6 +2849,279 @@ fn merge_meta_files(source: &Path, destination: &Path) -> Result<()> {
     destination_meta.save_atomic(destination)
 }
 
+/// Write one Studio change into a packed model, if the path belongs to one.
+///
+/// Returns `Ok(true)` when the payload was about a model at all: the caller must
+/// then stop, because the ordinary writer would create a `<model>/meta.yaml`
+/// beside the pack file and split the instance the file is supposed to own.
+///
+/// `write: onPull` and `write: never` still return `true` (the path is a model);
+/// they simply do not rewrite it. `live` is the only mode that acts on an event.
+fn apply_studio_payload_to_model(
+    payload: &SyncPayload,
+    sync_engine: &SyncEngine,
+    watch_dir: &Path,
+    config: &RovueConfig,
+) -> Result<bool> {
+    let path = payload
+        .data
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let rename = payload.action == SyncAction::RenameInstance;
+    let (old_path, new_path) = if rename {
+        (
+            payload
+                .data
+                .get("oldPath")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            payload
+                .data
+                .get("newPath")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+    } else {
+        (path, path)
+    };
+    if old_path.is_empty() {
+        return Ok(false);
+    }
+
+    let old_dir = SyncEngine::map_roblox_to_disk(old_path, watch_dir, config);
+    let Some((location, models)) = crate::model_file::location_for(watch_dir, config, &old_dir)
+    else {
+        return Ok(false);
+    };
+
+    if models.write != ModelWrite::Live {
+        return Ok(true);
+    }
+
+    if !crate::diff::path_is_in_sync_scope(old_path, config)
+        || !crate::diff::allows_studio_to_disk(old_path, config)
+    {
+        return Ok(true);
+    }
+    if rename
+        && (!crate::diff::path_is_in_sync_scope(new_path, config)
+            || !crate::diff::allows_studio_to_disk(new_path, config))
+    {
+        return Ok(true);
+    }
+
+    sync_engine.lock_path_with_transaction(&location.root_dir, &payload.transaction_id);
+    sync_engine.lock_path_with_transaction(&location.file, &payload.transaction_id);
+
+    let mut packed = match crate::model_file::PackedModel::read(
+        &location.root_dir,
+        location.file.clone(),
+        location.format,
+    ) {
+        Ok(packed) => packed,
+        Err(error) => {
+            warn!(
+                "Refusing to touch unreadable packed model '{}': {error}",
+                location.file.display()
+            );
+            return Ok(true);
+        }
+    };
+
+    let class_name = payload
+        .data
+        .get("ClassName")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            packed
+                .dom
+                .get_by_ref(packed.root_ref)
+                .map(|instance| instance.class.as_str())
+                .unwrap_or("Folder")
+        })
+        .to_string();
+
+    match payload.action {
+        SyncAction::RemoveInstance => {
+            if old_dir == location.root_dir {
+                // Removing the model instance removes the folder that holds the
+                // file: there is no instance left to describe.
+                sync_engine.lock_removal(&location.root_dir);
+                sync_engine.lock_removal(&location.file);
+                let _ = fs::remove_dir_all(&location.root_dir);
+                return Ok(true);
+            }
+            if let Some(referent) = crate::model_file::find_instance_ref(
+                &packed.dom,
+                packed.root_ref,
+                &location.root_dir,
+                &old_dir,
+            ) {
+                packed.dom.destroy(referent);
+            }
+        }
+        SyncAction::RenameInstance => {
+            let new_dir = SyncEngine::map_roblox_to_disk(new_path, watch_dir, config);
+            if old_dir == location.root_dir {
+                if new_dir != old_dir {
+                    if let Some(parent) = new_dir.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
+                    fs::rename(&old_dir, &new_dir)?;
+                    sync_engine.lock_path_with_transaction(&new_dir, &payload.transaction_id);
+                }
+                if let Some(root) = packed.dom.get_by_ref_mut(packed.root_ref) {
+                    root.name = new_dir
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                }
+                let new_file = new_dir.join(
+                    location
+                        .file
+                        .file_name()
+                        .unwrap_or_else(|| std::ffi::OsStr::new("pack.rbxm")),
+                );
+                let roots = packed.dom.root().children().to_vec();
+                crate::model_file::write_dom(&packed.dom, &roots, &new_file)?;
+                sync_engine.lock_path_with_transaction(&new_file, &payload.transaction_id);
+                return Ok(true);
+            }
+            if let Some(referent) = crate::model_file::find_instance_ref(
+                &packed.dom,
+                packed.root_ref,
+                &location.root_dir,
+                &old_dir,
+            ) {
+                let name = new_dir
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if let Some(instance) = packed.dom.get_by_ref_mut(referent) {
+                    instance.name = name;
+                }
+            }
+        }
+        SyncAction::UpdateScript => {
+            if let Some(referent) = crate::model_file::find_instance_ref(
+                &packed.dom,
+                packed.root_ref,
+                &location.root_dir,
+                &old_dir,
+            ) {
+                let source = payload
+                    .data
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                crate::model_file::apply_studio_state(
+                    &mut packed.dom,
+                    referent,
+                    &class_name,
+                    None,
+                    &[],
+                    None,
+                    &[],
+                    None,
+                    Some(source),
+                );
+            }
+        }
+        SyncAction::CreateInstance | SyncAction::UpdateProperty => {
+            let referent = crate::model_file::ensure_instance(
+                &mut packed.dom,
+                packed.root_ref,
+                &location.root_dir,
+                &old_dir,
+                &class_name,
+            );
+            let properties = payload
+                .data
+                .get("Properties")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect::<BTreeMap<_, _>>()
+                });
+            let attributes = payload
+                .data
+                .get("Attributes")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect::<BTreeMap<_, _>>()
+                });
+            let reset: Vec<String> = payload
+                .data
+                .get("ResetProperties")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let removed: Vec<String> = payload
+                .data
+                .get("RemovedAttributes")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tags: Option<Vec<String>> =
+                payload
+                    .data
+                    .get("Tags")
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    });
+            crate::model_file::apply_studio_state(
+                &mut packed.dom,
+                referent,
+                &class_name,
+                properties.as_ref(),
+                &reset,
+                attributes.as_ref(),
+                &removed,
+                tags.as_deref(),
+                None,
+            );
+        }
+        _ => return Ok(true),
+    }
+
+    // The root name is the folder name, never whatever an old export wrote.
+    let root_name = location
+        .root_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Some(root) = packed.dom.get_by_ref_mut(packed.root_ref) {
+        root.name = root_name;
+    }
+    let roots = packed.dom.root().children().to_vec();
+    crate::model_file::write_dom(&packed.dom, &roots, &location.file)?;
+    sync_engine.lock_path_with_transaction(&location.root_dir, &payload.transaction_id);
+    sync_engine.lock_path_with_transaction(&location.file, &payload.transaction_id);
+    Ok(true)
+}
+
 fn handle_incoming_payload(
     payload: SyncPayload,
     sync_engine: &SyncEngine,
@@ -2688,6 +3187,10 @@ fn handle_incoming_payload(
             format!("{:?}", payload.action).yellow().bold(),
             path_str.bold()
         );
+    }
+
+    if apply_studio_payload_to_model(&payload, sync_engine, watch_dir, config)? {
+        return Ok(());
     }
 
     match payload.action {
@@ -3052,7 +3555,8 @@ mod tests {
 
         let workspace = crate::config::load_workspace(root).expect("workspace loads");
         let source = root.join("packages/plugin/src");
-        let dom = parse_disk_tree(root, std::slice::from_ref(&source)).expect("disk tree");
+        let dom = parse_disk_tree(root, std::slice::from_ref(&source), &workspace.config, root)
+            .expect("disk tree");
         let diffs = crate::diff::DiffEngine::compute_diff(&dom, &[], root, &workspace.config);
         let paths: Vec<&str> = diffs.iter().map(|diff| diff.path.as_str()).collect();
 

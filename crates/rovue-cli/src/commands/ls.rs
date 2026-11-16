@@ -41,7 +41,21 @@ pub fn execute(
             let init_lua_path = p.join("init.lua");
             let has_init_script = init_path.exists() || init_lua_path.exists();
 
-            let (class_name, display_name, has_meta) = if is_dir {
+            // A packed folder is one instance whose class and children live in
+            // the file; `meta.yaml` beside it would say "Folder" and lie.
+            let model_tree = if is_dir {
+                rovue_core::model_file::find_in_dir(&p)
+                    .and_then(|(file, format)| {
+                        rovue_core::model_file::PackedModel::read(&p, file, format).ok()
+                    })
+                    .map(|packed| rovue_core::model_file::PackedTreeNode::from_pack(&packed))
+            } else {
+                None
+            };
+
+            let (class_name, display_name, has_meta) = if let Some(tree) = &model_tree {
+                (tree.class_name.clone(), filename.to_string(), true)
+            } else if is_dir {
                 if meta_path.exists() {
                     match MetaFile::load_from_file(&meta_path) {
                         Ok(meta) => (
@@ -60,7 +74,9 @@ pub fn execute(
                 ("File".to_string(), filename.to_string(), false)
             };
 
-            let child_count = if is_dir {
+            let child_count = if let Some(tree) = &model_tree {
+                tree.children.len()
+            } else if is_dir {
                 fs::read_dir(&p)
                     .map(|r| {
                         r.filter_map(|e| e.ok())
@@ -77,6 +93,7 @@ pub fn execute(
                 "DisplayName": display_name,
                 "ClassName": class_name,
                 "IsDir": is_dir,
+                "IsModel": model_tree.is_some(),
                 "HasInitScript": has_init_script,
                 "HasMeta": has_meta,
                 "ChildCount": child_count,
@@ -103,8 +120,13 @@ pub fn execute(
             let is_dir = item["IsDir"].as_bool().unwrap_or(false);
             let has_script = item["HasInitScript"].as_bool().unwrap_or(false);
             let children = item["ChildCount"].as_u64().unwrap_or(0);
+            let is_model = item["IsModel"].as_bool().unwrap_or(false);
 
-            let detail = if is_dir {
+            let detail = if is_dir && is_model {
+                format!("({} children, model)", children)
+                    .dimmed()
+                    .to_string()
+            } else if is_dir {
                 format!("({} children)", children).dimmed().to_string()
             } else if has_script {
                 "(init.luau)".green().to_string()

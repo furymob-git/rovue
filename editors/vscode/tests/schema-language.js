@@ -71,6 +71,88 @@ assert.deepEqual(nestedContext.map((item) => item.label), ['debounce']);
 // Unknown context never throws.
 assert.deepEqual(language.schemaCompletions(configSchema, ['nope']), []);
 
+// --- $ref / union resolution ------------------------------------------------
+// The real CLI schema puts each rule in `definitions` and references it from a
+// `oneOf`, so `tree:` and `rules:` entries only complete when `$ref` is
+// followed. This is the shape that used to leave the list empty.
+const ruleSchema = {
+  type: 'object',
+  properties: {
+    tree: {
+      oneOf: [
+        { type: 'array', items: { $ref: '#/definitions/treeRule' } },
+        { $ref: '#/definitions/treeRule' }
+      ]
+    },
+    rules: {
+      oneOf: [
+        { type: 'array', items: { $ref: '#/definitions/pathRule' } },
+        { $ref: '#/definitions/pathRule' }
+      ]
+    },
+    models: {
+      oneOf: [
+        { type: 'boolean' },
+        { type: 'string', enum: ['rbxm', 'rbxmx'] },
+        {
+          type: 'object',
+          properties: {
+            format: { $ref: '#/definitions/modelFormat' },
+            write: { $ref: '#/definitions/modelWrite' }
+          }
+        }
+      ]
+    }
+  },
+  definitions: {
+    depth: { oneOf: [{ type: 'integer' }, { type: 'string', enum: ['all'] }] },
+    priority: { type: 'string', enum: ['ask', 'disk', 'studio'] },
+    modelFormat: { type: 'string', enum: ['rbxm', 'rbxmx'], default: 'rbxm' },
+    modelWrite: { type: 'string', enum: ['live', 'onPull', 'never'] },
+    treeRule: {
+      type: 'object',
+      properties: {
+        src: { type: 'string' },
+        target: { type: 'string' },
+        depth: { $ref: '#/definitions/depth' },
+        models: { type: 'object', properties: { format: { type: 'string' }, write: { type: 'string' } } },
+        priority: { $ref: '#/definitions/priority' }
+      }
+    },
+    pathRule: {
+      type: 'object',
+      properties: {
+        match: { type: 'string' },
+        depth: { $ref: '#/definitions/depth' },
+        priority: { $ref: '#/definitions/priority' }
+      }
+    }
+  }
+};
+
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['tree']).map((item) => item.label),
+  ['src', 'target', 'depth', 'models', 'priority']
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['rules']).map((item) => item.label),
+  ['match', 'depth', 'priority']
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['tree', 'priority']).map((item) => item.label),
+  ['ask', 'disk', 'studio']
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['models']).map((item) => item.label),
+  ['format', 'write'],
+  'a union with an object branch completes that branch keys'
+);
+assert.deepEqual(
+  language.schemaCompletions(ruleSchema, ['models', 'format']).map((item) => item.label),
+  ['rbxm', 'rbxmx'],
+  'a $ref reaches the enum values too'
+);
+
 // --- contextKeysForLines ----------------------------------------------------
 const lines = [
   '# a comment',
@@ -89,6 +171,25 @@ assert.deepEqual(language.contextKeysForLines(lines, 4), ['tree', 'target']);
 assert.deepEqual(language.contextKeysForLines(lines, 6), ['watch']);
 assert.deepEqual(language.contextKeysForLines(lines, 7), ['watch', 'ignore']);
 assert.deepEqual(language.contextKeysForLines([''], 0), []);
+
+// A blank line inside a list entry stays at the entry level instead of
+// inheriting the sibling above it (`target` is not an ancestor of a new key).
+const entryBlank = [...lines];
+entryBlank.splice(4, 0, '');
+assert.deepEqual(
+  language.contextKeysForLines(entryBlank, 4),
+  ['tree'],
+  'a blank line between src/target completes the entry keys'
+);
+assert.deepEqual(language.writtenKeysForLines(entryBlank, 4), ['src', 'target', 'mode']);
+
+// Only keys of the cursor's own block count as written; ancestors do not.
+assert.deepEqual(language.writtenKeysForLines(lines, 2), ['name', 'watch']);
+
+// The `- src:` sequence marker still names the entry key, at the entry column.
+const sequenceWritten = language.writtenKeysForLines(lines, 4);
+assert.equal(sequenceWritten.includes('mode'), true);
+assert.equal(sequenceWritten.includes('src'), true);
 
 // --- positionForOffset / rangeForAnchor -------------------------------------
 // A CRLF document still puts the squiggle on the right column.

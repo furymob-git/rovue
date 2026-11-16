@@ -65,6 +65,22 @@ fn build_tree_node(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "Root".to_string());
 
+    // A packed folder's children are in its file, not in the directory. Walking
+    // the disk here would show nothing (or the pack file) under an instance
+    // that actually holds a whole subtree.
+    if let Some((file, format)) = rovue_core::model_file::find_in_dir(dir_path) {
+        if let Ok(packed) = rovue_core::model_file::PackedModel::read(dir_path, file, format) {
+            let tree = rovue_core::model_file::PackedTreeNode::from_pack(&packed);
+            return Ok(packed_tree_node(
+                &tree,
+                dir_path,
+                &name,
+                current_depth,
+                max_depth,
+            ));
+        }
+    }
+
     let meta_path = dir_path.join("meta.yaml");
     let storage_name = name.clone();
     let (class_name, display_name, has_meta) = if meta_path.exists() {
@@ -122,8 +138,44 @@ fn build_tree_node(
         "Path": dir_path.display().to_string(),
         "HasInitScript": has_init_script,
         "HasMeta": has_meta,
+        "IsModel": false,
         "Children": children
     }))
+}
+
+/// Render one instance from a pack file.
+///
+/// `Path` stays the instance directory: every child is inside the same file, so
+/// there is no deeper disk path to report.
+fn packed_tree_node(
+    tree: &rovue_core::model_file::PackedTreeNode,
+    dir_path: &Path,
+    display_name: &str,
+    current_depth: usize,
+    max_depth: usize,
+) -> Value {
+    let children: Vec<Value> = if current_depth < max_depth {
+        tree.children
+            .iter()
+            .map(|child| {
+                packed_tree_node(child, dir_path, &child.name, current_depth + 1, max_depth)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    json!({
+        "Name": display_name,
+        "StorageName": tree.name,
+        "DisplayName": display_name,
+        "ClassName": tree.class_name,
+        "Path": dir_path.display().to_string(),
+        "HasInitScript": false,
+        "HasMeta": true,
+        "IsModel": true,
+        "Children": children
+    })
 }
 
 fn render_tree_ascii(node: &Value, prefix: &str, show_class: bool) {

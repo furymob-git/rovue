@@ -23,6 +23,10 @@ pub fn config_schema() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+            "$schema": {
+                "type": "string",
+                "description": "JSON Schema URL. Accepted so the generated header, an editor, or a shared config never trips the unknown-key diagnostic."
+            },
             "name": {
                 "type": "string",
                 "description": "Project name shown in the Studio plugin. Defaults to the folder holding rovue.yaml."
@@ -71,6 +75,12 @@ pub fn config_schema() -> Value {
                 "default": true,
                 "description": "Allow the Studio reconciliation modal for conflicts."
             },
+            "depth": {
+                "$ref": "#/definitions/depth"
+            },
+            "models": {
+                "$ref": "#/definitions/modelsSetting"
+            },
             "watch": {
                 "type": "object",
                 "additionalProperties": false,
@@ -106,14 +116,18 @@ pub fn config_schema() -> Value {
                 }
             },
             "tree": {
-                "type": "array",
                 "description": "The sync tree: one entry per disk directory and Roblox subtree.",
-                "items": { "$ref": "#/definitions/treeRule" }
+                "oneOf": [
+                    { "type": "array", "items": { "$ref": "#/definitions/treeRule" } },
+                    { "$ref": "#/definitions/treeRule" }
+                ]
             },
             "rules": {
-                "type": "array",
                 "description": "Per-path overrides, applied in order after the tree entry matched. The last match wins.",
-                "items": { "$ref": "#/definitions/pathRule" }
+                "oneOf": [
+                    { "type": "array", "items": { "$ref": "#/definitions/pathRule" } },
+                    { "$ref": "#/definitions/pathRule" }
+                ]
             }
         },
         "definitions": {
@@ -131,9 +145,50 @@ pub fn config_schema() -> Value {
                 "enum": ["shared", "disk", "studio", "vendor"],
                 "description": "Who may write: shared (both), disk (Studio may not overwrite the files), studio (disk may not overwrite Studio), vendor (like disk, for third-party files)."
             },
+            "priority": {
+                "type": "string",
+                "enum": ["ask", "disk", "studio"],
+                "description": "Who wins a conflict when both sides changed: ask (open the reconciliation modal), disk, or studio."
+            },
+            "depth": {
+                "oneOf": [
+                    { "type": "integer", "minimum": 0 },
+                    { "type": "string", "enum": ["all"] }
+                ],
+                "description": "How many descendant levels a rule manages. 0 is the instance itself, 1 its direct children, and `all` (the default) the whole subtree. Counted from the rule's source; a path rule counts from the literal prefix of its glob. Model-backed instances are atomic and are never split by depth."
+            },
+            "modelFormat": {
+                "type": "string",
+                "enum": ["rbxm", "rbxmx"],
+                "default": "rbxm",
+                "description": "New model files use this format; an existing pack.rbxm or pack.rbxmx keeps its own extension. rbxm is compact and opaque, rbxmx is text and reviewable."
+            },
+            "modelWrite": {
+                "type": "string",
+                "enum": ["live", "onPull", "never"],
+                "default": "live",
+                "description": "When Studio changes below a model-backed instance are written back: live (debounced), onPull (only an explicit pull or mode: toDisk), never (the model is a read-only source for Studio)."
+            },
+            "modelsConfig": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "format": { "$ref": "#/definitions/modelFormat" },
+                    "write": { "$ref": "#/definitions/modelWrite" }
+                }
+            },
+            "modelsSetting": {
+                "oneOf": [
+                    { "type": "boolean", "description": "false refuses model files in this scope; true enables them with the defaults." },
+                    { "$ref": "#/definitions/modelFormat" },
+                    { "$ref": "#/definitions/modelsConfig" }
+                ],
+                "description": "Model storage policy: false, a format (`rbxm` or `rbxmx`), or a `{ format, write }` block."
+            },
             "ignore": {
                 "oneOf": [
                     { "type": "boolean", "description": "true excludes everything this entry matches." },
+                    { "type": "string", "description": "One pattern excluded inside this entry." },
                     {
                         "type": "array",
                         "items": { "$ref": "#/definitions/glob" },
@@ -160,7 +215,10 @@ pub fn config_schema() -> Value {
                     },
                     "mode": { "$ref": "#/definitions/mode" },
                     "ownership": { "$ref": "#/definitions/ownership" },
-                    "ignore": { "$ref": "#/definitions/ignore" }
+                    "ignore": { "$ref": "#/definitions/ignore" },
+                    "depth": { "$ref": "#/definitions/depth" },
+                    "models": { "$ref": "#/definitions/modelsSetting" },
+                    "priority": { "$ref": "#/definitions/priority" }
                 }
             },
             "pathRule": {
@@ -171,7 +229,10 @@ pub fn config_schema() -> Value {
                     "match": { "$ref": "#/definitions/glob" },
                     "mode": { "$ref": "#/definitions/mode" },
                     "ownership": { "$ref": "#/definitions/ownership" },
-                    "ignore": { "$ref": "#/definitions/ignore" }
+                    "ignore": { "$ref": "#/definitions/ignore" },
+                    "depth": { "$ref": "#/definitions/depth" },
+                    "models": { "$ref": "#/definitions/modelsSetting" },
+                    "priority": { "$ref": "#/definitions/priority" }
                 }
             }
         }
@@ -266,6 +327,7 @@ mod tests {
         assert_eq!(schema["type"], "object");
         // Every key we document has to be present, or completion silently loses it.
         for key in [
+            "$schema",
             "name",
             "version",
             "root",
@@ -275,6 +337,8 @@ mod tests {
             "priority",
             "sync_roots",
             "reconcile",
+            "depth",
+            "models",
             "watch",
             "defaults",
             "tree",
@@ -291,6 +355,22 @@ mod tests {
             "src is optional: omitting it maps the project root"
         );
         assert_eq!(schema["definitions"]["ownership"]["enum"][0], "shared");
+        assert_eq!(
+            schema["definitions"]["modelFormat"]["default"], "rbxm",
+            "new model files default to the compact format"
+        );
+        assert!(
+            schema["definitions"]["treeRule"]["properties"]
+                .get("models")
+                .is_some(),
+            "tree entries must complete `models`"
+        );
+        assert!(
+            schema["properties"]["tree"]["oneOf"]
+                .as_array()
+                .is_some_and(|variants| variants.len() == 2),
+            "a lone tree entry is as valid as a list"
+        );
     }
 
     #[test]

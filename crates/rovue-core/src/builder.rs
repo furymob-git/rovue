@@ -143,7 +143,8 @@ impl ProjectBuilder {
         sources.sort();
         sources.dedup();
 
-        let parsed_dom = ProjectParser::parse_sync_sources(&sources)?;
+        let parsed_dom =
+            ProjectParser::parse_sync_sources_with(&sources, Some(config), Some(project_dir))?;
         let mut path_refs = HashMap::new();
 
         let (mut weak_dom, root_refs) = if is_place {
@@ -181,15 +182,20 @@ impl ProjectBuilder {
             let root_ref = weak_dom.root_ref();
 
             if dir.is_dir() {
-                Self::populate_dom_children(
-                    &parsed_dom,
-                    &dir,
-                    &mut weak_dom,
-                    root_ref,
-                    &HashMap::new(),
-                    root_ref,
-                    &mut path_refs,
-                )?;
+                if let Some(packed) = parsed_dom.models.get(&dir) {
+                    let name = packed.root_name();
+                    Self::insert_packed_model(&mut weak_dom, packed, root_ref, &name);
+                } else {
+                    Self::populate_dom_children(
+                        &parsed_dom,
+                        &dir,
+                        &mut weak_dom,
+                        root_ref,
+                        &HashMap::new(),
+                        root_ref,
+                        &mut path_refs,
+                    )?;
+                }
             }
 
             let children = weak_dom
@@ -298,6 +304,12 @@ impl ProjectBuilder {
 
         // `target: game` puts the source's children directly under the root.
         if segments.is_empty() {
+            if let Some(packed) = parsed_dom.models.get(dir) {
+                let name = packed.root_name();
+                let new_ref = Self::insert_packed_model(weak_dom, packed, root_ref, &name);
+                path_refs.insert(Self::canonical_path(dir), new_ref);
+                return Ok(());
+            }
             return Self::populate_dom_children(
                 parsed_dom, dir, weak_dom, root_ref, services, root_ref, path_refs,
             );
@@ -314,6 +326,15 @@ impl ProjectBuilder {
         }
 
         let leaf = segments.last().expect("segments is not empty").clone();
+
+        // The rule source is itself a packed model: the target names the
+        // instance, and the file carries everything below it.
+        if let Some(packed) = parsed_dom.models.get(dir) {
+            let new_ref = Self::insert_packed_model(weak_dom, packed, parent, &leaf);
+            path_refs.insert(Self::canonical_path(dir), new_ref);
+            return Ok(());
+        }
+
         let existing = Self::find_child(weak_dom, parent, &leaf);
 
         let leaf_ref = match existing {
@@ -408,6 +429,95 @@ impl ProjectBuilder {
                     .is_some_and(|child| child.name == name)
             })
             .copied()
+    }
+
+    /// Write one instance directory as a packed model.
+    ///
+    /// The root folder keeps its on-disk name, which is also the instance name
+    /// in the DataModel. `depth` keeps only that many descendant levels (`0`
+    /// writes the instance alone).
+    pub fn pack_instance(
+        source_dir: &Path,
+        output_file: &Path,
+        config: &crate::config::RovueConfig,
+        project_root: &Path,
+        depth: Option<u32>,
+        use_xml: bool,
+    ) -> Result<()> {
+        // Packing is explicit and its own depth flag is the only limit: a
+        // project-wide `depth` describes syncing, not what the user asked to
+        // capture in a file.
+        let mut config = config.clone();
+        config.depth = None;
+        for rule in config.tree.get_or_insert_with(Vec::new) {
+            rule.depth = None;
+        }
+        for rule in &mut config.rules {
+            rule.depth = None;
+        }
+        let parsed_dom = ProjectParser::parse_sync_sources_with(
+            std::slice::from_ref(&source_dir.to_path_buf()),
+            Some(&config),
+            Some(project_root),
+        )?;
+        let node = parsed_dom.get_node(source_dir).ok_or_else(|| {
+            RovueError::BuildError(format!(
+                "'{}' is not an instance directory",
+                source_dir.display()
+            ))
+        })?;
+
+        let mut builder = InstanceBuilder::new(&node.class_name).with_name(&node.name);
+        if let Some(source) = node.script_content.as_ref() {
+            builder = builder.with_property("Source", Variant::String(source.clone()));
+        }
+        for (property, value) in &node.properties {
+            if property.eq_ignore_ascii_case("Name") || property.eq_ignore_ascii_case("ClassName") {
+                continue;
+            }
+            if let Some(variant) =
+                ReflectionEngine::property_to_variant(&node.class_name, property, value)
+            {
+                builder = builder.with_property(property, variant);
+            }
+        }
+        builder = with_attributes_and_tags(builder, node);
+
+        let mut weak_dom = WeakDom::new(builder);
+        let root_ref = weak_dom.root_ref();
+        let mut path_refs = HashMap::new();
+        Self::populate_dom_children(
+            &parsed_dom,
+            source_dir,
+            &mut weak_dom,
+            root_ref,
+            &HashMap::new(),
+            root_ref,
+            &mut path_refs,
+        )?;
+        Self::apply_instance_references(&parsed_dom, source_dir, &mut weak_dom, &path_refs)?;
+
+        if let Some(depth) = depth {
+            Self::prune_depth(&mut weak_dom, root_ref, depth);
+        }
+
+        Self::write_dom(&weak_dom, &[root_ref], output_file, use_xml)
+    }
+
+    fn prune_depth(weak_dom: &mut WeakDom, referent: Ref, remaining: u32) {
+        let children = weak_dom
+            .get_by_ref(referent)
+            .map(|instance| instance.children().to_vec())
+            .unwrap_or_default();
+        if remaining == 0 {
+            for child in children {
+                weak_dom.destroy(child);
+            }
+        } else {
+            for child in children {
+                Self::prune_depth(weak_dom, child, remaining - 1);
+            }
+        }
     }
 
     fn ensure_child(weak_dom: &mut WeakDom, parent: Ref, name: &str, class_name: &str) -> Ref {
@@ -600,6 +710,30 @@ impl ProjectBuilder {
                     continue;
                 }
 
+                // A packed folder is one atomic instance: graft the decoded
+                // subtree, which preserves every variant, reference, attribute
+                // and tag the file carries. There are no child directories to
+                // walk, by design.
+                if let Some(packed) = parsed_dom.models.get(&p) {
+                    let instance_parent = if parent_ref == weak_dom.root_ref() {
+                        default_target
+                    } else {
+                        parent_ref
+                    };
+                    let instance_name = parsed_dom
+                        .get_node(&p)
+                        .map(|node| node.name.clone())
+                        .unwrap_or_else(|| packed.root_name());
+                    let new_ref = Self::insert_packed_model(
+                        weak_dom,
+                        packed,
+                        instance_parent,
+                        &instance_name,
+                    );
+                    path_refs.insert(Self::canonical_path(&p), new_ref);
+                    continue;
+                }
+
                 if let Some(node) = parsed_dom.get_node(&p) {
                     let is_data_model_root = parent_ref == weak_dom.root_ref();
                     let is_starter_player_root = Some(&parent_ref) == services.get("StarterPlayer");
@@ -711,6 +845,7 @@ impl ProjectBuilder {
                 .map(|entry| entry.path())
                 .filter(|path| {
                     path.is_file()
+                        && !crate::model_file::is_packed_file(path)
                         && (Self::is_model_file(path) || crate::json_model::is_json_model(path))
                 })
                 .collect();
@@ -815,6 +950,22 @@ impl ProjectBuilder {
         Ok(())
     }
 
+    /// Graft a decoded packed model into the build, preserving references
+    /// between the instances of the same file.
+    fn insert_packed_model(
+        weak_dom: &mut WeakDom,
+        packed: &crate::model_file::PackedModel,
+        parent_ref: Ref,
+        name: &str,
+    ) -> Ref {
+        let new_ref = packed.dom.clone_into_external(packed.root_ref, weak_dom);
+        weak_dom.transfer_within(new_ref, parent_ref);
+        if let Some(instance) = weak_dom.get_by_ref_mut(new_ref) {
+            instance.name = name.to_string();
+        }
+        new_ref
+    }
+
     fn insert_instance_tree(
         weak_dom: &mut WeakDom,
         source: &WeakDom,
@@ -898,6 +1049,65 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn pack_and_unpack_round_trip_an_instance_tree() {
+        use crate::config::{ModelFormat, RovueConfig};
+        use crate::model_file::PackedModel;
+        use crate::model_import::InstanceWriter;
+
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("src/Tool");
+        fs::create_dir_all(dir.join("Grip")).unwrap();
+        fs::write(
+            dir.join("meta.yaml"),
+            "ClassName: Part\nProperties:\n  Anchored: true\n",
+        )
+        .unwrap();
+        fs::write(dir.join("Grip/meta.yaml"), "ClassName: Part\n").unwrap();
+
+        let config = RovueConfig::minimal_project(Some("Pack"));
+        let file = dir.join("pack.rbxm");
+        ProjectBuilder::pack_instance(&dir, &file, &config, root, None, false).unwrap();
+
+        let packed = PackedModel::read(&dir, file, ModelFormat::Rbxm).unwrap();
+        let instance = packed.dom.get_by_ref(packed.root_ref).unwrap();
+        assert_eq!(instance.class, "Part");
+        assert_eq!(
+            instance.properties.get("Anchored"),
+            Some(&rbx_dom_weak::types::Variant::Bool(true))
+        );
+        assert_eq!(instance.children().len(), 1);
+
+        let out = root.join("unpacked/Tool");
+        fs::create_dir_all(&out).unwrap();
+        let mut writer = InstanceWriter::new(&packed.dom, root);
+        writer.plan_mount(packed.root_ref, &out);
+        writer.plan_children(packed.root_ref, &out).unwrap();
+        let report = writer.commit().unwrap();
+
+        assert!(report.instances >= 2, "root and child were written");
+        assert!(out.join("meta.yaml").is_file());
+        assert!(out.join("Grip/meta.yaml").is_file());
+    }
+
+    #[test]
+    fn a_pack_file_is_not_a_second_instance() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("src/Tool");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pack.rbxm"), b"not a real model").unwrap();
+
+        // Without a readable model the parser reports the error, but the
+        // builder must never invent a `pack` instance from the file name.
+        let parsed = ProjectParser::parse_directory(&root.join("src"));
+        assert!(
+            parsed.is_err(),
+            "an unreadable pack is an error, not an instance"
+        );
+    }
 
     #[test]
     fn test_place_builder_merges_workspace_and_services_without_duplicates() {

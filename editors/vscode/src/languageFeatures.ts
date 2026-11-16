@@ -14,6 +14,7 @@ import {
   propertyValueAtCursor,
   rangeForAnchor,
   schemaCompletions,
+  writtenKeysForLines,
   JsonSchemaNode
 } from './schemaLanguage';
 
@@ -138,7 +139,9 @@ export class RovueLanguageFeatures implements vscode.Disposable {
 
         if (fileName === ROVUE_YAML) {
           const schema = await this.schemaFor(config);
-          return toCompletionItems(schemaCompletions(schema, contextKeys));
+          return toCompletionItems(
+            schemaCompletions(schema, contextKeys, writtenKeysForLines(lines, position.line))
+          );
         }
 
         if (fileName === META_YAML) {

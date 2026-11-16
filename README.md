@@ -190,6 +190,67 @@ and `--no-strip-defaults` opts a single `serve`/`push`/`pull` run out.
 check` validates the file, `rovue schema --config` prints its JSON Schema, and
 `rovue fmt` formats `meta.yaml` files.
 
+### `depth`, `models` and packed instances
+
+`depth` limits how many descendant levels a rule manages. `0` is the instance
+itself, `1` its direct children, and `all` (the default) the whole subtree.
+Anything below the limit is never created, deleted or reported — it belongs to
+someone else.
+
+`models` chooses how an instance is stored. Models are enabled by default with
+`format: rbxm` and `write: live`; `models: false` refuses packed files for that
+scope. A model is one folder holding `pack.rbxm` (or `pack.rbxmx`):
+
+```text
+src/
+└── Workspace/
+    └── Terrain/
+        └── pack.rbxm     # the whole Terrain instance and its subtree
+```
+
+The file is the instance: class, name, properties, attributes, tags, scripts and
+children. The folder name is the instance name in the DataModel, and the folder
+contains nothing else. Model-backed instances are atomic, so `depth` never
+splits one open.
+
+```yaml
+models: rbxmx                 # shorthand: text format, live writes
+models: false                 # refuse pack files in this scope
+
+# or the full block, globally, on a tree entry, or on a path rule
+models:
+  format: rbxm                # used for new files; an existing pack keeps its extension
+  write: live                 # live | onPull | never
+
+tree:
+  - src: src/World
+    target: game.Workspace.World
+    depth: 1
+    models: rbxmx
+```
+
+- `live` rewrites the pack file as Studio changes arrive (debounced).
+- `onPull` only writes on an explicit `rovue pull` (or `mode: toDisk`).
+- `never` makes the model a read-only source for Studio.
+
+Convert between the two layouts with:
+
+```bash
+rovue pack src/Workspace/Terrain --format rbxm   # folder -> pack.rbxm
+rovue unpack src/Workspace/Terrain               # pack.rbxm -> folders
+```
+
+A packed folder holds only the file, so both commands refuse a folder with
+anything beside it: packing would discard that content, and unpacking would
+write numbered duplicates (`Grip-1`) instead of the instance. `rovue check`
+reports such leftovers. A pack file rewritten by another tool is pushed to
+Studio while `rovue serve` is running.
+
+`rovue pack --depth 0` captures only the instance itself. `rovue check` reports
+a pack file in a `models: false` scope, both extensions in one folder, an
+unreadable model, extra content beside the pack, and a file deeper than the
+rule's `depth`.
+
 ### `meta.yaml`
 
 ```yaml

@@ -15,6 +15,11 @@ export interface JsonSchemaNode {
   enum?: unknown[];
   properties?: Record<string, JsonSchemaNode>;
   items?: JsonSchemaNode;
+  $ref?: string;
+  oneOf?: JsonSchemaNode[];
+  anyOf?: JsonSchemaNode[];
+  allOf?: JsonSchemaNode[];
+  definitions?: Record<string, JsonSchemaNode>;
   /** Accepted on read, never written: completion leaves it out. */
   deprecated?: boolean;
 }
@@ -39,29 +44,34 @@ export interface CompletionSpec {
  */
 export function schemaCompletions(
   schema: JsonSchemaNode,
-  contextKeys: readonly string[]
+  contextKeys: readonly string[],
+  writtenKeys: readonly string[] = []
 ): CompletionSpec[] {
   const node = resolveSchemaNode(schema, contextKeys);
   if (!node) return [];
 
-  if (node.enum) {
-    return node.enum.map((item) => ({
+  const resolved = derefSchema(node, schema);
+  if (resolved.enum) {
+    return resolved.enum.map((item) => ({
       label: describeValue(item),
       kind: 'value' as const,
-      documentation: node.description,
+      documentation: resolved.description,
       detail: 'allowed value'
     }));
   }
 
-  if (node.properties) {
-    const properties = node.properties;
+  // A union such as `models: false | rbxm | { format, write }` has keys on one
+  // of its branches. Offering them at an indented line is what makes the block
+  // discoverable without memorizing its shape.
+  const properties = schemaProperties(resolved, schema);
+  if (Object.keys(properties).length > 0) {
     return Object.keys(properties)
-      .filter((key) => !contextKeys.includes(key))
+      .filter((key) => !contextKeys.includes(key) && !writtenKeys.includes(key))
       // A deprecated key is still accepted on read, but suggesting it would be
       // telling the user to write something Rovue stopped writing.
-      .filter((key) => !(properties[key] as JsonSchemaNode | undefined)?.deprecated)
+      .filter((key) => !(derefSchema(properties[key] ?? {}, schema) as JsonSchemaNode).deprecated)
       .map((key) => {
-        const property: JsonSchemaNode = properties[key] ?? {};
+        const property: JsonSchemaNode = derefSchema(properties[key] ?? {}, schema);
         const detail = describeDefault(property);
         return {
           label: key,
@@ -76,6 +86,56 @@ export function schemaCompletions(
   return [];
 }
 
+/** Resolve one `$ref` (and any chain of them) against the document root. */
+function derefSchema(node: JsonSchemaNode, root: JsonSchemaNode, depth = 0): JsonSchemaNode {
+  if (!node.$ref || depth > 20) return node;
+  const name = node.$ref.replace(/^#\/(?:definitions|components\/schemas)\//, '');
+  const target = root.definitions?.[name];
+  return target ? derefSchema(target, root, depth + 1) : node;
+}
+
+/** The branches of a union, flattened one level. */
+function unionBranches(node: JsonSchemaNode, root: JsonSchemaNode): JsonSchemaNode[] {
+  const direct = derefSchema(node, root);
+  const branches: JsonSchemaNode[] = [direct];
+  for (const branch of [...(direct.oneOf ?? []), ...(direct.anyOf ?? []), ...(direct.allOf ?? [])]) {
+    branches.push(derefSchema(branch, root));
+  }
+  return branches;
+}
+
+/** `items` when the node (or one of its union branches) is an array. */
+function arrayItems(node: JsonSchemaNode, root: JsonSchemaNode): JsonSchemaNode | undefined {
+  for (const branch of unionBranches(node, root)) {
+    if (branch.type === 'array' && branch.items) return derefSchema(branch.items, root);
+    const nested = [...(branch.oneOf ?? []), ...(branch.anyOf ?? [])];
+    for (const candidate of nested) {
+      const items = arrayItems(candidate, root);
+      if (items) return items;
+    }
+  }
+  return undefined;
+}
+
+/** Enter an array property, or keep the object/union node itself. */
+function enterSchema(node: JsonSchemaNode, root: JsonSchemaNode): JsonSchemaNode {
+  return arrayItems(node, root) ?? derefSchema(node, root);
+}
+
+/** Keys declared by the node or by any object branch of its union. */
+function schemaProperties(
+  node: JsonSchemaNode,
+  root: JsonSchemaNode
+): Record<string, JsonSchemaNode> {
+  const properties: Record<string, JsonSchemaNode> = {};
+  for (const branch of unionBranches(node, root)) {
+    for (const [key, value] of Object.entries(branch.properties ?? {})) {
+      if (!(key in properties)) properties[key] = value;
+    }
+  }
+  return properties;
+}
+
 function resolveSchemaNode(
   schema: JsonSchemaNode,
   contextKeys: readonly string[]
@@ -84,15 +144,21 @@ function resolveSchemaNode(
 
   for (const key of contextKeys) {
     if (!node) return undefined;
+    node = derefSchema(node, schema);
     // Explicit type: the schema node type is self-referential, so inference
     // here would be circular.
-    const next: JsonSchemaNode | undefined = node.properties?.[key];
+    let next: JsonSchemaNode | undefined = node.properties?.[key];
+    if (!next) {
+      // The key may belong to an object branch of a union.
+      next = schemaProperties(node, schema)[key];
+    }
     if (!next) return undefined;
-    // A cursor inside an array entry means the entry's own keys.
-    node = next.type === 'array' && next.items ? next.items : next;
+    // A cursor inside an array entry means the entry's own keys; a union that
+    // is an array on one branch resolves the same way.
+    node = enterSchema(next, schema);
   }
 
-  return node;
+  return node ? enterSchema(node, schema) : undefined;
 }
 
 /**
@@ -130,30 +196,106 @@ export function rangeForAnchor(text: string, anchor: string | undefined): TextRa
   return findAnchor(text, anchor);
 }
 
+interface KeyLine {
+  key: string;
+  /** Column the key starts at, so a `- key:` shares its entry's indentation. */
+  column: number;
+  sequence: boolean;
+}
+
+function leadingSpaces(text: string): number {
+  return text.length - text.trimStart().length;
+}
+
+/**
+ * Indentation of the block the cursor is editing.
+ *
+ * An editor auto-indents a new line, but a test or a client can hand us an empty
+ * string. Falling back to the next non-blank key (then the previous one) keeps
+ * a blank line inside `tree:` at the entry level instead of the top level.
+ */
+function cursorIndent(
+  lines: readonly string[],
+  cursorLine: number,
+  current: KeyLine | undefined
+): number {
+  if (current) return current.column;
+  const indent = leadingSpaces(lines[cursorLine] ?? '');
+  if (indent > 0) return indent;
+  for (let line = cursorLine + 1; line < lines.length; line++) {
+    const info = keyAtLine(lines[line] ?? '');
+    if (info && info.column > 0) return info.column;
+  }
+  for (let line = cursorLine - 1; line >= 0; line--) {
+    const info = keyAtLine(lines[line] ?? '');
+    if (info && info.column > 0) return info.column;
+  }
+  return 0;
+}
+
+/** The key a line declares, tolerating the `- ` of a YAML sequence entry. */
+function keyAtLine(text: string): KeyLine | undefined {
+  if (!text.trim() || text.trim().startsWith('#')) return undefined;
+  const match = text.match(/^(\s*)(-\s*)?(\$?[A-Za-z_][A-Za-z0-9_-]*)\s*:/);
+  if (!match) return undefined;
+  return {
+    key: match[3],
+    column: match[1].length + (match[2]?.length ?? 0),
+    sequence: Boolean(match[2])
+  };
+}
+
 /**
  * Schema path of a cursor: the enclosing top-level key, plus any nested key on
  * the way down. `mode:` inside a `tree:` entry therefore completes the mode
  * enum, while a blank line inside that entry completes the entry's own keys.
+ *
+ * Only ancestors are returned. Earlier siblings (the `src:` above a cursor
+ * adding `target:`) are not part of the path, and a `- item:` line is an entry,
+ * not a key below one.
  */
 export function contextKeysForLines(lines: readonly string[], cursorLine: number): string[] {
-  const nested: string[] = [];
+  const path: string[] = [];
+  const current = keyAtLine(lines[cursorLine] ?? '');
+  let anchor = cursorIndent(lines, cursorLine, current);
 
-  for (let line = cursorLine; line >= 0; line--) {
-    const text = lines[line] ?? '';
-    const trimmed = text.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-
-    const match = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*|-[A-Za-z0-9_]+)\s*:/);
-    if (!match) continue;
-
-    const indentation = text.length - text.trimStart().length;
-    if (indentation === 0) {
-      return [match[1], ...nested];
-    }
-    nested.unshift(match[1]);
+  if (current) {
+    if (!current.sequence) path.push(current.key);
+    // A sequence entry's key is the entry itself: the cursor should complete
+    // the entry's keys, not descend into a key named after it.
+    anchor = current.column;
   }
 
-  return nested;
+  for (let line = cursorLine - 1; line >= 0; line--) {
+    const info = keyAtLine(lines[line] ?? '');
+    if (!info) continue;
+    if (info.column < anchor) {
+      path.unshift(info.key);
+      anchor = info.column;
+    }
+  }
+
+  return path;
+}
+
+/**
+ * Keys already written in the block the cursor sits in.
+ *
+ * `contextKeysForLines` answers "where am I" (ancestors only); this answers
+ * "what is already here" (siblings), which is what stops a completion list
+ * from offering `target` on the line below `target:`. A sequence entry and its
+ * sibling keys share the column of the key after `- `, so they group together.
+ */
+export function writtenKeysForLines(lines: readonly string[], cursorLine: number): string[] {
+  const current = keyAtLine(lines[cursorLine] ?? '');
+  const column = cursorIndent(lines, cursorLine, current);
+  const keys = new Set<string>();
+  for (let line = 0; line < lines.length; line++) {
+    if (line === cursorLine) continue;
+    const info = keyAtLine(lines[line] ?? '');
+    if (info && info.column === column) keys.add(info.key);
+  }
+  return [...keys];
 }
 
 /** Slashes to a single form and drops a trailing separator, for comparison. */

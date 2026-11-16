@@ -248,6 +248,30 @@ pub enum Commands {
         format: ImportFormat,
     },
 
+    #[command(about = "Pack an instance directory into pack.rbxm/pack.rbxmx")]
+    Pack {
+        #[arg(help = "Instance directory, relative to the project root")]
+        path: PathBuf,
+
+        #[arg(
+            long,
+            help = "New model format: rbxm (default) or rbxmx; an existing pack keeps its own"
+        )]
+        format: Option<String>,
+
+        #[arg(
+            long,
+            help = "Keep only this many descendant levels (0 packs the instance alone)"
+        )]
+        depth: Option<u32>,
+    },
+
+    #[command(about = "Unpack pack.rbxm/pack.rbxmx back into instance files")]
+    Unpack {
+        #[arg(help = "Instance directory holding the pack file")]
+        path: PathBuf,
+    },
+
     #[command(about = "Generate a project file another toolchain understands")]
     Export {
         #[command(subcommand)]
@@ -882,6 +906,14 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
                 project_root,
             } => commands::import::execute_model(file, output, project_root, json)?,
         },
+
+        Commands::Pack {
+            path,
+            format,
+            depth,
+        } => commands::pack::execute(path, format, depth, json)?,
+
+        Commands::Unpack { path } => commands::unpack::execute(path, json)?,
 
         Commands::Export { format } => match format {
             ExportFormat::Rojo {

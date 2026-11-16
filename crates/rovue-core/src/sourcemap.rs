@@ -160,6 +160,14 @@ impl SourcemapGenerator {
     }
 
     fn parse_dir(dir: &Path, project_dir: &Path) -> Result<SourcemapNode> {
+        // A packed folder holds one instance in a file; reading its `meta.yaml`
+        // would describe the folder as an empty model-less Folder while the
+        // file actually names a Part with a whole subtree. The LSP needs the
+        // class and hierarchy, so the pack is the source of truth here.
+        if let Some((file, format)) = crate::model_file::find_in_dir(dir) {
+            return Ok(Self::parse_packed_dir(dir, file, format));
+        }
+
         let meta = MetaFile::load_from_file(&dir.join("meta.yaml")).ok();
         let init_script = crate::script_files::find_init_script(dir);
 
@@ -197,6 +205,37 @@ impl SourcemapGenerator {
             file_paths,
             children: Self::parse_children(dir, project_dir)?,
         })
+    }
+
+    /// One node per instance stored in a pack file.
+    ///
+    /// Scripts inside a `.rbxm` have no file on disk, so their `filePaths` stay
+    /// empty: luau-lsp cannot open a script it cannot address, but it still
+    /// needs the class and the parent chain around it.
+    fn parse_packed_dir(
+        dir: &Path,
+        file: PathBuf,
+        format: crate::config::ModelFormat,
+    ) -> SourcemapNode {
+        let folder_name = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let Ok(packed) = crate::model_file::PackedModel::read(dir, file, format) else {
+            // `rovue check` reports an unreadable pack as an error; a sourcemap
+            // should still describe the folder rather than fail as a whole.
+            return SourcemapNode::folder(folder_name);
+        };
+        Self::from_packed_tree(&crate::model_file::PackedTreeNode::from_pack(&packed))
+    }
+
+    fn from_packed_tree(tree: &crate::model_file::PackedTreeNode) -> SourcemapNode {
+        SourcemapNode {
+            name: tree.name.clone(),
+            class_name: tree.class_name.clone(),
+            file_paths: Vec::new(),
+            children: tree.children.iter().map(Self::from_packed_tree).collect(),
+        }
     }
 
     pub fn to_json_string(node: &SourcemapNode, pretty: bool) -> Result<String> {
@@ -420,6 +459,32 @@ mod tests {
         );
         let part = map.child_path("Workspace/Part").expect("Part folder");
         assert_eq!(part.class_name, "Folder");
+    }
+
+    #[test]
+    fn a_packed_folder_reports_the_instance_stored_in_the_file() {
+        let dir = project("packed", "name: Demo\n", &[]);
+        let tool = dir.join("src/Tool");
+        fs::create_dir_all(&tool).unwrap();
+        let mut dom = rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel"));
+        let mut part = rbx_dom_weak::InstanceBuilder::new("Part").with_name("StaleName");
+        part.add_child(rbx_dom_weak::InstanceBuilder::new("Part").with_name("Grip"));
+        dom.insert(dom.root_ref(), part);
+        let roots = dom.root().children().to_vec();
+        crate::model_file::write_dom(&dom, &roots, &tool.join("pack.rbxm")).unwrap();
+        // Content beside the pack is invisible to the engine, so it must not
+        // turn the folder into an empty Folder in the map.
+        fs::write(tool.join("meta.yaml"), "ClassName: Folder\n").unwrap();
+
+        let map = generate(&dir, "name: Demo\n");
+        let tool = map.child_path("Tool").expect("Tool");
+        assert_eq!(tool.name, "Tool", "the folder names the instance");
+        assert_eq!(tool.class_name, "Part");
+        assert_eq!(
+            tool.find_child("Grip").expect("Grip").class_name,
+            "Part",
+            "the subtree comes from the file"
+        );
     }
 
     #[test]

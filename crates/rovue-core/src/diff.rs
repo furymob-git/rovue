@@ -1,4 +1,4 @@
-use crate::config::{Direction, PolicyMatch, RovueConfig, Scope};
+use crate::config::{Direction, ModelWrite, PolicyMatch, RovueConfig, Scope};
 use crate::dom::RovueDom;
 use crate::sync::SyncEngine;
 use crate::yaml::MetaFile;
@@ -66,7 +66,13 @@ impl DiffEngine {
             // Studio can already hold junk this project never owned (a Folder
             // chain named after a disk path, for instance). It is not an instance
             // the diff can resolve to disk, so it is not reported as a change.
-            if !is_ignored_roblox_path(&norm_path) && SyncEngine::is_valid_roblox_path(&norm_path) {
+            // Paths beyond a rule's `depth` are equally not part of the project:
+            // reporting them would let the reconciliation window write outside
+            // the policy.
+            if !is_ignored_roblox_path(&norm_path)
+                && SyncEngine::is_valid_roblox_path(&norm_path)
+                && path_is_in_sync_scope(&item.path, config)
+            {
                 studio_by_norm_path.insert(norm_path, item);
             }
         }
@@ -220,6 +226,64 @@ impl DiffEngine {
         // it is written.
         let mut touched: Vec<std::path::PathBuf> = Vec::new();
 
+        // Packed models are one file, not a directory tree: group their Studio
+        // instances by model root and rewrite each file once. Going through the
+        // per-instance writer would create a folder named after the model, which
+        // the next parse would treat as a plain Folder and never reconcile with
+        // the file.
+        let mut model_groups: BTreeMap<
+            std::path::PathBuf,
+            (
+                crate::model_file::ModelFileLocation,
+                crate::config::ModelsConfig,
+                Vec<&StudioInstanceSnapshot>,
+            ),
+        > = BTreeMap::new();
+        for item in studio_snapshot {
+            if !path_is_in_sync_scope(&item.path, config)
+                || !allows_studio_to_disk(&item.path, config)
+            {
+                continue;
+            }
+            let disk_dir = SyncEngine::map_roblox_to_disk(&item.path, watch_dir, config);
+            if let Some((location, models)) =
+                crate::model_file::location_for(watch_dir, config, &disk_dir)
+            {
+                model_groups
+                    .entry(location.root_dir.clone())
+                    .or_insert_with(|| (location, models, Vec::new()))
+                    .2
+                    .push(item);
+            }
+        }
+
+        for (root_dir, (location, models, items)) in model_groups {
+            if models.write == ModelWrite::Never {
+                warn!(
+                    "Skipping pull into '{}': its model policy is `write: never` (RV036).",
+                    location.file.display()
+                );
+                continue;
+            }
+            if let Some(engine) = sync_engine {
+                engine.lock_path(&root_dir);
+                engine.lock_path(&location.file);
+            }
+            if let Err(error) = write_model_snapshot(&location, &items, watch_dir, config) {
+                warn!(
+                    "Failed to update packed model '{}': {error}",
+                    location.file.display()
+                );
+                had_failure = true;
+                continue;
+            }
+            if let Some(engine) = sync_engine {
+                engine.lock_path(&root_dir);
+                engine.lock_path(&location.file);
+                touched.push(location.file.clone());
+            }
+        }
+
         for item in studio_snapshot {
             if !path_is_in_sync_scope(&item.path, config) {
                 outside_scope.push(item.path.clone());
@@ -237,6 +301,12 @@ impl DiffEngine {
             }
 
             let disk_dir = SyncEngine::map_roblox_to_disk(&item.path, watch_dir, config);
+
+            // Handled by the model pre-pass above.
+            if crate::model_file::location_for(watch_dir, config, &disk_dir).is_some() {
+                continue;
+            }
+
             let meta_path = disk_dir.join("meta.yaml");
             let script_path = disk_dir.join("init.luau");
 
@@ -407,6 +477,59 @@ impl DiffEngine {
         }
         Ok(())
     }
+}
+
+/// Write the Studio state of one packed model back to its file.
+///
+/// The existing file is the base: properties Studio did not send (or that this
+/// side cannot represent) stay as they are. That is deliberately conservative —
+/// a pull must never turn a working model into a lossy one. New Studio instances
+/// under the model are created; existing ones are updated in place.
+fn write_model_snapshot(
+    location: &crate::model_file::ModelFileLocation,
+    items: &[&StudioInstanceSnapshot],
+    watch_dir: &Path,
+    config: &RovueConfig,
+) -> Result<()> {
+    let mut packed = crate::model_file::PackedModel::read(
+        &location.root_dir,
+        location.file.clone(),
+        location.format,
+    )?;
+
+    for item in items {
+        let disk_path = SyncEngine::map_roblox_to_disk(&item.path, watch_dir, config);
+        let referent = crate::model_file::ensure_instance(
+            &mut packed.dom,
+            packed.root_ref,
+            &location.root_dir,
+            &disk_path,
+            &item.class_name,
+        );
+        crate::model_file::apply_studio_state(
+            &mut packed.dom,
+            referent,
+            &item.class_name,
+            item.properties.as_ref(),
+            &[],
+            item.attributes.as_ref(),
+            &[],
+            item.tags.as_deref(),
+            item.script_content.as_deref(),
+        );
+    }
+
+    let root_name = location
+        .root_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| crate::model_file::MODEL_STEM.to_string());
+    if let Some(root) = packed.dom.get_by_ref_mut(packed.root_ref) {
+        root.name = root_name;
+    }
+
+    let roots = packed.dom.root().children().to_vec();
+    crate::model_file::write_dom(&packed.dom, &roots, &location.file)
 }
 
 /// Pull is authoritative for instances that Studio reported. Directories that
@@ -697,6 +820,7 @@ mod tests {
                 tags: None,
                 script_content: Some("print('Hello from Disk')".to_string()),
                 children: Vec::new(),
+                model_root: None,
             },
         );
         dom.nodes.insert(
@@ -710,6 +834,7 @@ mod tests {
                 tags: None,
                 script_content: None,
                 children: Vec::new(),
+                model_root: None,
             },
         );
 

@@ -280,7 +280,10 @@ impl CoreWatcher {
 
                             let is_relevant_file = filename == "meta.yaml"
                                 || filename == "init.luau"
-                                || filename == "rovue.yaml";
+                                || filename == "rovue.yaml"
+                                // A pack file is an instance, so its writes and
+                                // deletions are as relevant as a `meta.yaml`.
+                                || crate::model_file::is_packed_path(&path);
                             let is_remove =
                                 matches!(event.kind, EventKind::Remove(_)) || !path.exists();
                             let remove_kind = match event.kind {

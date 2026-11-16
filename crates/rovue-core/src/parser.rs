@@ -1,4 +1,6 @@
+use crate::config::RovueConfig;
 use crate::dom::{RovueDom, RovueNode};
+use crate::model_file::{self, PackedModel};
 use crate::yaml::MetaFile;
 use crate::Result;
 use std::fs;
@@ -9,7 +11,26 @@ pub struct ProjectParser;
 
 impl ProjectParser {
     pub fn parse_directory(root_dir: &Path) -> Result<RovueDom> {
-        Self::parse_sources(&[root_dir.to_path_buf()])
+        Self::parse_directory_with(root_dir, None, None)
+    }
+
+    /// Parse one directory with the project's policy.
+    ///
+    /// `project_root` is the directory `rovue.yaml` paths are relative to, so a
+    /// `depth` or `models` rule can be resolved. Without a config the parser
+    /// recognizes packed models everywhere and never applies a depth limit,
+    /// which keeps the pre-v1 builder behavior.
+    pub fn parse_directory_with(
+        root_dir: &Path,
+        config: Option<&RovueConfig>,
+        project_root: Option<&Path>,
+    ) -> Result<RovueDom> {
+        Self::parse_sources_with(
+            std::slice::from_ref(&root_dir.to_path_buf()),
+            config,
+            project_root,
+            false,
+        )
     }
 
     /// Parse several sync sources into one tree.
@@ -19,11 +40,7 @@ impl ProjectParser {
     /// directory — `.git`, docs, generated files — is not part of the project
     /// and must not become a Roblox instance.
     pub fn parse_sources(sources: &[PathBuf]) -> Result<RovueDom> {
-        let mut dom = RovueDom::new();
-        for source in sources {
-            Self::parse_source_into(&mut dom, source, false)?;
-        }
-        Ok(dom)
+        Self::parse_sources_with(sources, None, None, false)
     }
 
     /// Parse a workspace's sync sources, keeping each source root itself.
@@ -33,9 +50,27 @@ impl ProjectParser {
     /// while its children are the target's descendants. A project like
     /// `packages/runtime/src` that only holds those two files still syncs.
     pub fn parse_sync_sources(sources: &[PathBuf]) -> Result<RovueDom> {
+        Self::parse_sync_sources_with(sources, None, None)
+    }
+
+    /// [`Self::parse_sync_sources`] with the project's `depth`/`models` policy.
+    pub fn parse_sync_sources_with(
+        sources: &[PathBuf],
+        config: Option<&RovueConfig>,
+        project_root: Option<&Path>,
+    ) -> Result<RovueDom> {
+        Self::parse_sources_with(sources, config, project_root, true)
+    }
+
+    fn parse_sources_with(
+        sources: &[PathBuf],
+        config: Option<&RovueConfig>,
+        project_root: Option<&Path>,
+        include_roots: bool,
+    ) -> Result<RovueDom> {
         let mut dom = RovueDom::new();
         for source in sources {
-            Self::parse_source_into(&mut dom, source, true)?;
+            Self::parse_source_into(&mut dom, source, include_roots, config, project_root)?;
         }
         Ok(dom)
     }
@@ -43,7 +78,13 @@ impl ProjectParser {
     /// Insert the directories of `root_dir` into `dom`. `include_root` decides
     /// whether the source itself is an instance (`tree:` rule root) or only a
     /// container (`build`'s source directory).
-    fn parse_source_into(dom: &mut RovueDom, root_dir: &Path, include_root: bool) -> Result<()> {
+    fn parse_source_into(
+        dom: &mut RovueDom,
+        root_dir: &Path,
+        include_root: bool,
+        config: Option<&RovueConfig>,
+        project_root: Option<&Path>,
+    ) -> Result<()> {
         if !root_dir.exists() {
             return Ok(());
         }
@@ -59,7 +100,51 @@ impl ProjectParser {
 
         node_paths.sort_by_key(|p| p.components().count());
 
+        // Directories whose contents belong to a packed model or sit past the
+        // rule's `depth` are not walked. The model is atomic: creating or
+        // deleting a child inside it would contradict the file.
+        let mut excluded: Vec<PathBuf> = Vec::new();
+
         for dir_path in node_paths {
+            if excluded.iter().any(|prefix| dir_path.starts_with(prefix)) {
+                continue;
+            }
+
+            let policy = match (config, project_root) {
+                (Some(config), Some(project_root)) => {
+                    let relative = dir_path
+                        .strip_prefix(project_root)
+                        .map(|path| {
+                            crate::config::normalize_config_path(&path.display().to_string())
+                        })
+                        .unwrap_or_else(|_| {
+                            crate::config::normalize_config_path(&dir_path.display().to_string())
+                        });
+                    Some(config.policy_for_disk_path(&relative))
+                }
+                _ => None,
+            };
+
+            if policy
+                .as_ref()
+                .is_some_and(|policy| policy.depth_exceeded || policy.is_ignored())
+            {
+                excluded.push(dir_path);
+                continue;
+            }
+
+            let models_allowed = policy.as_ref().is_none_or(|policy| policy.models.is_some());
+
+            if models_allowed {
+                if let Some((file, format)) = model_file::find_in_dir(&dir_path) {
+                    let packed = PackedModel::read(&dir_path, file, format)?;
+                    model_file::expand_into(dom, &packed, project_root.unwrap_or(root_dir));
+                    dom.models.insert(dir_path.clone(), packed);
+                    excluded.push(dir_path);
+                    continue;
+                }
+            }
+
             let meta_path = dir_path.join("meta.yaml");
 
             let init_script = crate::script_files::find_init_script(&dir_path);
@@ -123,6 +208,7 @@ impl ProjectParser {
                 attributes: meta.attributes,
                 tags: meta.tags,
                 children: Vec::new(),
+                model_root: None,
             };
 
             dom.insert_node(node);
@@ -202,5 +288,74 @@ mod tests {
         let module = dom.get_node(&root.join("Module")).expect("module node");
         assert_eq!(module.class_name, "ModuleScript");
         assert!(module.properties.is_empty());
+    }
+
+    fn write_packed(dir: &str, root: &std::path::Path) {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+        let dir = root.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let mut tool = InstanceBuilder::new("Part").with_name("WrongName");
+        tool.add_child(InstanceBuilder::new("Part").with_name("Grip"));
+        dom.insert(dom.root_ref(), tool);
+        let roots = dom.root().children().to_vec();
+        crate::model_file::write_dom(&dom, &roots, &dir.join("pack.rbxm")).unwrap();
+    }
+
+    #[test]
+    fn a_packed_folder_is_one_instance_whose_children_come_from_the_file() {
+        let temp = tempdir().unwrap();
+        let project = temp.path();
+        write_packed("src/Tool", project);
+        // Content beside the pack is not a second instance and must not be
+        // treated as the folder's own metadata.
+        std::fs::write(project.join("src/Tool/meta.yaml"), "ClassName: Folder\n").unwrap();
+
+        let config = crate::config::RovueConfig::default_project(Some("Packed"));
+        let dom =
+            ProjectParser::parse_directory_with(&project.join("src"), Some(&config), Some(project))
+                .unwrap();
+
+        let root_node = dom.get_node(&project.join("src/Tool")).expect("model root");
+        assert_eq!(root_node.name, "Tool");
+        assert_eq!(root_node.class_name, "Part");
+        assert_eq!(
+            root_node.model_root.as_deref(),
+            Some(project.join("src/Tool").as_path())
+        );
+        assert!(
+            dom.get_node(&project.join("src/Tool/Grip")).is_some(),
+            "children are expanded from the file"
+        );
+        assert!(dom.models.contains_key(&project.join("src/Tool")));
+    }
+
+    #[test]
+    fn depth_stops_the_parser_at_the_managed_level() {
+        let temp = tempdir().unwrap();
+        let project = temp.path();
+        std::fs::create_dir_all(project.join("src/Tool/Grip/Bolt")).unwrap();
+        std::fs::write(project.join("src/Tool/meta.yaml"), "ClassName: Part\n").unwrap();
+        std::fs::write(project.join("src/Tool/Grip/meta.yaml"), "ClassName: Part\n").unwrap();
+        std::fs::write(
+            project.join("src/Tool/Grip/Bolt/meta.yaml"),
+            "ClassName: Part\n",
+        )
+        .unwrap();
+
+        let config: crate::config::RovueConfig = serde_yaml::from_str(
+            "root: src\ntree:\n  - src: src\n    target: game.Workspace.Rovue\n    depth: 1\n",
+        )
+        .unwrap();
+        let dom =
+            ProjectParser::parse_directory_with(&project.join("src"), Some(&config), Some(project))
+                .unwrap();
+
+        assert!(dom.get_node(&project.join("src/Tool")).is_some());
+        assert!(
+            dom.get_node(&project.join("src/Tool/Grip")).is_none(),
+            "depth: 1 keeps the direct children of src, not their children"
+        );
+        assert!(dom.get_node(&project.join("src/Tool/Grip/Bolt")).is_none());
     }
 }

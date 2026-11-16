@@ -13,6 +13,9 @@ pub struct RovueNode {
     pub attributes: Option<std::collections::BTreeMap<String, serde_yaml::Value>>,
     pub tags: Option<Vec<String>>,
     pub children: Vec<PathBuf>,
+    /// When this node lives inside a packed model, the folder that owns it.
+    /// Its children and values come from the file, not from individual files.
+    pub model_root: Option<PathBuf>,
 }
 
 pub struct RovueDom {
@@ -20,6 +23,8 @@ pub struct RovueDom {
     pub path_to_ref: HashMap<PathBuf, Ref>,
     pub ref_to_path: HashMap<Ref, PathBuf>,
     pub nodes: HashMap<PathBuf, RovueNode>,
+    /// Decoded packed models, keyed by the instance folder that holds them.
+    pub models: HashMap<PathBuf, crate::model_file::PackedModel>,
 }
 
 impl Default for RovueDom {
@@ -46,6 +51,7 @@ impl RovueDom {
             path_to_ref,
             ref_to_path,
             nodes: HashMap::new(),
+            models: HashMap::new(),
         }
     }
 

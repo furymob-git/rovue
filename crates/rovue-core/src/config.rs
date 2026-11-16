@@ -101,6 +101,172 @@ impl std::fmt::Display for Ownership {
     }
 }
 
+/// How a model-backed instance is stored on disk.
+///
+/// The extension is the format: `.rbxm` is compact and opaque, `.rbxmx` is
+/// text and reviewable in a diff.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelFormat {
+    #[default]
+    Rbxm,
+    Rbxmx,
+}
+
+impl ModelFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            ModelFormat::Rbxm => "rbxm",
+            ModelFormat::Rbxmx => "rbxmx",
+        }
+    }
+}
+
+impl std::fmt::Display for ModelFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.extension())
+    }
+}
+
+/// When Studio changes below a model-backed instance are written back.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelWrite {
+    /// Rewrite the model file as changes arrive (debounced by the watcher).
+    #[default]
+    Live,
+    /// Only an explicit `rovue pull` (or `mode: toDisk`) writes the file.
+    OnPull,
+    /// The model is a read-only source for Studio.
+    Never,
+}
+
+/// Model policy. This is what `models: true` resolves to.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsConfig {
+    #[serde(default, skip_serializing_if = "is_default_model_format")]
+    pub format: ModelFormat,
+    #[serde(default, skip_serializing_if = "is_default_model_write")]
+    pub write: ModelWrite,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        Self {
+            format: ModelFormat::Rbxm,
+            write: ModelWrite::Live,
+        }
+    }
+}
+
+/// The `models:` spelling: `false`, a format (`rbxm`/`rbxmx`), or the full block.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ModelsSetting {
+    Enabled(bool),
+    Format(ModelFormat),
+    Config(ModelsConfig),
+}
+
+impl ModelsSetting {
+    /// `None` means model files are refused in this scope.
+    pub fn resolved(&self) -> Option<ModelsConfig> {
+        match self {
+            ModelsSetting::Enabled(false) => None,
+            ModelsSetting::Enabled(true) => Some(ModelsConfig::default()),
+            ModelsSetting::Format(format) => Some(ModelsConfig {
+                format: *format,
+                ..ModelsConfig::default()
+            }),
+            ModelsSetting::Config(config) => Some(*config),
+        }
+    }
+}
+
+fn is_default_model_format(format: &ModelFormat) -> bool {
+    *format == ModelFormat::default()
+}
+
+fn is_default_model_write(write: &ModelWrite) -> bool {
+    *write == ModelWrite::default()
+}
+
+/// How many descendant levels a rule manages.
+///
+/// `0` is the instance alone: its own `meta.yaml`/`init.luau`, nothing below.
+/// `All` is the default and means "the whole subtree".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    Levels(u32),
+    All,
+}
+
+impl Depth {
+    pub fn limit(self) -> Option<u32> {
+        match self {
+            Depth::Levels(levels) => Some(levels),
+            Depth::All => None,
+        }
+    }
+
+    /// True when an instance `levels` below the rule root is managed.
+    pub fn covers(self, levels: u32) -> bool {
+        match self {
+            Depth::Levels(limit) => levels <= limit,
+            Depth::All => true,
+        }
+    }
+}
+
+impl Serialize for Depth {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Depth::Levels(levels) => serializer.serialize_u64(u64::from(*levels)),
+            Depth::All => serializer.serialize_str("all"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Depth {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct DepthVisitor;
+
+        impl Visitor<'_> for DepthVisitor {
+            type Value = Depth;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a descendant count such as 0 or 1, or `all`")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> std::result::Result<Depth, E> {
+                u32::try_from(value)
+                    .map(Depth::Levels)
+                    .map_err(|_| E::custom("a depth is a non-negative integer"))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> std::result::Result<Depth, E> {
+                if value < 0 {
+                    return Err(E::custom("a depth cannot be negative"));
+                }
+                self.visit_u64(value as u64)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> std::result::Result<Depth, E> {
+                if value.trim().eq_ignore_ascii_case("all") {
+                    Ok(Depth::All)
+                } else {
+                    value.trim().parse::<u32>().map(Depth::Levels).map_err(|_| {
+                        E::custom(format!("'{value}' is not a depth (0, 1, ... or all)"))
+                    })
+                }
+            }
+        }
+
+        deserializer.deserialize_any(DepthVisitor)
+    }
+}
+
 /// Which way a write is going.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -203,11 +369,29 @@ impl<'de> Deserialize<'de> for Millis {
 /// ignore: ["**/*.spec.luau"]   # patterns, usable on `tree:` entries
 /// ignore: true                 # exclude everything this entry matches
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IgnoreSpec {
     Disabled(bool),
     Patterns(Vec<String>),
+}
+
+impl<'de> Deserialize<'de> for IgnoreSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Disabled(bool),
+            One(String),
+            Many(Vec<String>),
+        }
+
+        Ok(match Raw::deserialize(deserializer)? {
+            Raw::Disabled(value) => IgnoreSpec::Disabled(value),
+            Raw::One(pattern) => IgnoreSpec::Patterns(vec![pattern]),
+            Raw::Many(patterns) => IgnoreSpec::Patterns(patterns),
+        })
+    }
 }
 
 impl Default for IgnoreSpec {
@@ -271,7 +455,7 @@ pub fn normalize_roblox_path(value: &str) -> String {
 
 /// One `tree:` entry: a disk directory mapped onto a Roblox subtree.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct TreeRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -292,6 +476,18 @@ pub struct TreeRule {
     /// Patterns excluded inside this subtree.
     #[serde(default, skip_serializing_if = "IgnoreSpec::is_empty")]
     pub ignore: IgnoreSpec,
+
+    /// How many descendant levels this rule manages. Omitted means all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<Depth>,
+
+    /// Model storage inside this subtree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelsSetting>,
+
+    /// Conflict priority for this subtree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityOption>,
 }
 
 impl TreeRule {
@@ -305,13 +501,16 @@ impl TreeRule {
             mode: None,
             ownership: None,
             ignore: IgnoreSpec::default(),
+            depth: None,
+            models: None,
+            priority: None,
         }
     }
 }
 
 /// One `rules:` entry: a path-level override applied after `tree:`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct PathRule {
     #[serde(rename = "match")]
     pub pattern: String,
@@ -324,12 +523,21 @@ pub struct PathRule {
 
     #[serde(default, skip_serializing_if = "IgnoreSpec::is_empty")]
     pub ignore: IgnoreSpec,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<Depth>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelsSetting>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityOption>,
 }
 
 /// Watcher tuning. Everything here is optional and defaults to today's
 /// behavior.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct WatchConfig {
     /// How long a burst of events on one path is collapsed before Rovue decides.
     #[serde(default, skip_serializing_if = "is_default_debounce")]
@@ -354,7 +562,7 @@ impl WatchConfig {
 /// capture taken from Studio proves it is a default. No capture means no
 /// comparison and no removal, which is the safe direction.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct DefaultsConfig {
     /// Remove default-valued properties when the editor saves a `meta.yaml`
     /// and when an explicit cleanup runs.
@@ -418,6 +626,19 @@ pub struct RovueConfig {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub reconcile: bool,
 
+    /// JSON Schema URL. Accepted so a generated header or a shared config never
+    /// trips the unknown-key diagnostic; it has no runtime meaning.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+
+    /// Default descendant depth for every rule that does not override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<Depth>,
+
+    /// Default model policy for every rule that does not override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelsSetting>,
+
     #[serde(default, skip_serializing_if = "WatchConfig::is_default")]
     pub watch: WatchConfig,
 
@@ -427,12 +648,60 @@ pub struct RovueConfig {
     pub defaults: DefaultsConfig,
 
     /// The sync tree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_one_or_many",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tree: Option<Vec<TreeRule>>,
 
     /// Per-path overrides, applied in order after the `tree:` entry matched.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_one_or_many_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub rules: Vec<PathRule>,
+}
+
+/// Accept both the list form and the single-entry form:
+///
+/// ```yaml
+/// tree:
+///   - src: src
+///     target: game.Workspace.Rovue
+/// tree:
+///   src: src
+///   target: game.Workspace.Rovue
+/// ```
+fn deserialize_optional_one_or_many<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany<T> {
+        One(T),
+        Many(Vec<T>),
+    }
+
+    Ok(
+        Option::<OneOrMany<T>>::deserialize(deserializer)?.map(|value| match value {
+            OneOrMany::One(one) => vec![one],
+            OneOrMany::Many(many) => many,
+        }),
+    )
+}
+
+fn deserialize_one_or_many_vec<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(deserialize_optional_one_or_many(deserializer)?.unwrap_or_default())
 }
 
 /// Where a path sits with respect to the configured rules.
@@ -463,6 +732,13 @@ pub struct PolicyMatch {
     pub scope: Scope,
     pub mode: SyncMode,
     pub ownership: Ownership,
+    /// Resolved descendant limit for this path; `None` means the whole subtree.
+    pub depth: Option<u32>,
+    /// Resolved model policy; `None` means model files are refused here.
+    pub models: Option<ModelsConfig>,
+    pub priority: PriorityOption,
+    /// True when the path sits below the rule's `depth` and is not managed.
+    pub depth_exceeded: bool,
     /// The pattern that excluded this path, if any.
     pub ignored_by: Option<String>,
 }
@@ -482,6 +758,9 @@ impl PolicyMatch {
     /// True when the path lives under a rule target (the container itself does
     /// not count, because it is not an instance to write or delete).
     pub fn is_inside_rule(&self) -> bool {
+        if self.depth_exceeded {
+            return false;
+        }
         matches!(self.scope, Scope::WholeDataModel)
             || match self.rule_target.as_deref() {
                 Some(target) => self.roblox_path.starts_with(&format!("{target}/")),
@@ -569,6 +848,8 @@ fn is_section_start(line: &str) -> bool {
         "rules:",
         "watch:",
         "defaults:",
+        "models:",
+        "depth:",
         "port:",
         "mode:",
         "priority:",
@@ -610,14 +891,44 @@ pub fn default_service_sync_rules(root: &Path) -> Vec<TreeRule> {
             };
             TreeRule {
                 name: Some(service.to_string()),
-                src: src_path,
-                target: service.to_string(),
-                mode: None,
-                ownership: None,
-                ignore: IgnoreSpec::default(),
+                ..TreeRule::mapped(src_path, service.to_string())
             }
         })
         .collect()
+}
+
+/// Values a `rules:` entry can override. `None` means "not declared here", so
+/// the value inherited from `tree:` (or the project) survives.
+#[derive(Debug, Default)]
+struct RuleOverride {
+    mode: Option<SyncMode>,
+    ownership: Option<Ownership>,
+    ignored_by: Option<String>,
+    depth: Option<Depth>,
+    depth_base: Option<String>,
+    models: Option<ModelsSetting>,
+    priority: Option<PriorityOption>,
+}
+
+/// The literal directory a glob starts with: `src/Weapon/**` -> `src/Weapon`.
+/// `depth` on a path rule is counted from there, not from the project root.
+fn glob_literal_prefix(pattern: &str) -> String {
+    let pattern = pattern.strip_prefix('!').unwrap_or(pattern);
+    let cut = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
+    normalize_config_path(&pattern[..cut])
+}
+
+fn path_levels(path: &str) -> u32 {
+    u32::try_from(
+        path.split('/')
+            .filter(|segment| !segment.is_empty())
+            .count(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+fn relative_levels(path: &str, base: &str) -> u32 {
+    path_levels(path).saturating_sub(path_levels(base))
 }
 
 impl RovueConfig {
@@ -657,6 +968,9 @@ impl RovueConfig {
             priority: PriorityOption::Ask,
             sync_roots: true,
             reconcile: true,
+            schema: None,
+            depth: None,
+            models: None,
             watch: WatchConfig::default(),
             defaults: DefaultsConfig::default(),
             tree: None,
@@ -666,14 +980,7 @@ impl RovueConfig {
 
     pub fn minimal_project(name: Option<&str>) -> Self {
         Self {
-            tree: Some(vec![TreeRule {
-                name: None,
-                src: PathBuf::from("src"),
-                target: "game.ReplicatedStorage".to_string(),
-                mode: None,
-                ownership: None,
-                ignore: IgnoreSpec::default(),
-            }]),
+            tree: Some(vec![TreeRule::mapped("src", "game.ReplicatedStorage")]),
             ..Self::default_project(name)
         }
     }
@@ -732,13 +1039,13 @@ impl RovueConfig {
             .cloned()
     }
 
-    fn rule_override(
-        &self,
-        disk_relative: &str,
-    ) -> (Option<SyncMode>, Option<Ownership>, Option<String>) {
-        let mut mode = None;
-        let mut ownership = None;
-        let mut ignored_by = None;
+    /// Apply `rules:` in order on top of the selected `tree:` entry.
+    ///
+    /// Returns the last value declared for each key: a rule that omits a key
+    /// leaves the inherited value alone, which is what lets a narrow rule tweak
+    /// only `ownership`.
+    fn rule_override(&self, disk_relative: &str) -> RuleOverride {
+        let mut over = RuleOverride::default();
 
         // Last match wins, so a later rule can re-enable a path an earlier one
         // excluded.
@@ -749,29 +1056,51 @@ impl RovueConfig {
                 continue;
             }
             if rule.ignore.is_excluded() {
-                ignored_by = Some(rule.pattern.clone());
-                mode = None;
-                ownership = None;
+                over.ignored_by = Some(rule.pattern.clone());
+                over.mode = None;
+                over.ownership = None;
                 continue;
             }
-            ignored_by = None;
+            over.ignored_by = None;
             if !rule.ignore.patterns().is_empty()
                 && crate::glob::matches_with_negation(rule.ignore.patterns(), disk_relative)
             {
-                ignored_by = Some(rule.pattern.clone());
+                over.ignored_by = Some(rule.pattern.clone());
             }
             if let Some(value) = rule.mode {
-                mode = Some(value);
+                over.mode = Some(value);
             }
             if let Some(value) = rule.ownership {
-                ownership = Some(value);
+                over.ownership = Some(value);
+            }
+            if let Some(value) = rule.depth {
+                over.depth = Some(value);
+                over.depth_base = Some(glob_literal_prefix(&rule.pattern));
+            }
+            if let Some(value) = &rule.models {
+                over.models = Some(value.clone());
+            }
+            if let Some(value) = rule.priority {
+                over.priority = Some(value);
             }
         }
 
-        (mode, ownership, ignored_by)
+        over
     }
 
     fn apply_rule_policy(&self, mut policy: PolicyMatch, rule: Option<&TreeRule>) -> PolicyMatch {
+        // A rule that does not declare `depth`/`models`/`priority` inherits the
+        // project-wide value, so a config only states what it means to change.
+        let mut depth = self.depth;
+        let mut depth_base = rule
+            .map(|rule| normalize_config_path(&rule.src.display().to_string()))
+            .unwrap_or_default();
+        let mut depth_base_roblox = rule
+            .map(|rule| normalize_roblox_path(&rule.target))
+            .unwrap_or_default();
+        let mut models = Some(self.models.clone().unwrap_or(ModelsSetting::Enabled(true)));
+        let mut priority = self.priority;
+
         if let Some(tree_rule) = rule {
             if tree_rule.ignore.is_excluded() {
                 policy.ignored_by = Some(format!(
@@ -795,20 +1124,64 @@ impl RovueConfig {
             if let Some(ownership) = tree_rule.ownership {
                 policy.ownership = ownership;
             }
+            if let Some(value) = tree_rule.depth {
+                depth = Some(value);
+                depth_base = normalize_config_path(&tree_rule.src.display().to_string());
+                depth_base_roblox = normalize_roblox_path(&tree_rule.target);
+            }
+            if let Some(value) = &tree_rule.models {
+                models = Some(value.clone());
+            }
+            if let Some(value) = tree_rule.priority {
+                priority = value;
+            }
         }
 
-        let (mode, ownership, ignored_by) = self.rule_override(&policy.disk_relative);
-        if let Some(ignored_by) = ignored_by {
+        let over = self.rule_override(&policy.disk_relative);
+        if let Some(ignored_by) = over.ignored_by {
             policy.ignored_by = Some(ignored_by);
         }
-        if let Some(mode) = mode {
+        if let Some(mode) = over.mode {
             policy.mode = mode;
         }
-        if let Some(ownership) = ownership {
+        if let Some(ownership) = over.ownership {
             policy.ownership = ownership;
+        }
+        if let Some(value) = over.depth {
+            depth = Some(value);
+            depth_base = over.depth_base.unwrap_or_default();
+        }
+        if let Some(value) = over.models {
+            models = Some(value);
+        }
+        if let Some(value) = over.priority {
+            priority = value;
         }
         if let Some(ignored_by) = self.watch_ignore_pattern(&policy.disk_relative) {
             policy.ignored_by = Some(ignored_by);
+        }
+
+        policy.depth = depth.and_then(Depth::limit);
+        policy.models = models.as_ref().and_then(ModelsSetting::resolved);
+        policy.priority = priority;
+
+        // `depth: 0` on `src/Weapon` manages `src/Weapon` itself and refuses
+        // everything below it. Those paths stay unowned, so no write path can
+        // create, delete or report them.
+        if let Some(limit) = policy.depth {
+            // Disk paths are counted from the rule source; Studio paths have no
+            // disk name of their own and are counted from the rule target.
+            let levels = if !policy.disk_relative.is_empty() {
+                Some(relative_levels(&policy.disk_relative, &depth_base))
+            } else if !policy.roblox_path.is_empty() {
+                Some(relative_levels(&policy.roblox_path, &depth_base_roblox))
+            } else {
+                None
+            };
+            if levels.is_some_and(|levels| levels > limit) {
+                policy.depth_exceeded = true;
+                policy.scope = Scope::Unowned;
+            }
         }
 
         policy
@@ -852,6 +1225,15 @@ impl RovueConfig {
             },
             mode: self.mode,
             ownership: Ownership::Shared,
+            depth: self.depth.and_then(Depth::limit),
+            models: Some(
+                self.models
+                    .as_ref()
+                    .and_then(ModelsSetting::resolved)
+                    .unwrap_or_default(),
+            ),
+            priority: self.priority,
+            depth_exceeded: false,
             ignored_by: None,
         };
 
@@ -925,6 +1307,15 @@ impl RovueConfig {
             },
             mode: self.mode,
             ownership: Ownership::Shared,
+            depth: self.depth.and_then(Depth::limit),
+            models: Some(
+                self.models
+                    .as_ref()
+                    .and_then(ModelsSetting::resolved)
+                    .unwrap_or_default(),
+            ),
+            priority: self.priority,
+            depth_exceeded: false,
             ignored_by: None,
         };
 
@@ -1230,6 +1621,15 @@ fn merge_projects(
             if rule.mode.is_none() && project.config.mode != merged.mode {
                 rule.mode = Some(project.config.mode);
             }
+            if rule.depth.is_none() {
+                rule.depth = project.config.depth;
+            }
+            if rule.models.is_none() {
+                rule.models = project.config.models.clone();
+            }
+            if rule.priority.is_none() && project.config.priority != merged.priority {
+                rule.priority = Some(project.config.priority);
+            }
 
             let target = normalize_roblox_path(&rule.target).to_lowercase();
             let conflict = claimed
@@ -1362,14 +1762,7 @@ mod tests {
     }
 
     fn rule(src: &str, target: &str) -> TreeRule {
-        TreeRule {
-            name: None,
-            src: PathBuf::from(src),
-            target: target.to_string(),
-            mode: None,
-            ownership: None,
-            ignore: IgnoreSpec::default(),
-        }
+        TreeRule::mapped(src, target)
     }
 
     #[test]
@@ -1576,9 +1969,11 @@ mod tests {
         assert!(written.contains("strip: false"), "got:\n{written}");
         assert!(written.contains("onSync: false"), "got:\n{written}");
 
+        // Permissive: a typo in a nested block no longer rejects the file.
+        // `rovue check` reports it as RV002 while the rest of the config loads.
         let unknown = serde_yaml::from_str::<RovueConfig>("defaults:\n  strp: false\n")
-            .expect_err("a typo must not silently change the policy");
-        assert!(unknown.to_string().contains("strp"), "{unknown}");
+            .expect("unknown nested keys are accepted so `check` can point at them");
+        assert!(unknown.defaults.strip);
     }
 
     #[test]
@@ -1695,18 +2090,27 @@ mod tests {
                 mode: None,
                 ownership: Some(Ownership::Vendor),
                 ignore: IgnoreSpec::default(),
+                depth: None,
+                models: None,
+                priority: None,
             },
             PathRule {
                 pattern: "src/third_party/fork/**".to_string(),
                 mode: None,
                 ownership: Some(Ownership::Shared),
                 ignore: IgnoreSpec::default(),
+                depth: None,
+                models: None,
+                priority: None,
             },
             PathRule {
                 pattern: "src/secrets/**".to_string(),
                 mode: None,
                 ownership: None,
                 ignore: IgnoreSpec::Disabled(true),
+                depth: None,
+                models: None,
+                priority: None,
             },
         ];
 
@@ -1872,21 +2276,27 @@ mod tests {
     }
 
     #[test]
-    fn a_typo_in_a_tree_rule_is_rejected() {
-        // `srcc` used to be silently dropped, so the rule lost its source and
-        // the project synced nothing.
-        let error = serde_yaml::from_str::<RovueConfig>(
+    fn a_typo_in_a_tree_rule_is_accepted_and_left_to_check() {
+        // Permissive by design: a typo must not stop the project from loading.
+        // `rovue check` reports it as RV002 with a "did you mean" suggestion.
+        let config = serde_yaml::from_str::<RovueConfig>(
             "name: Typo\ntree:\n  - srcc: src\n    target: game.Workspace.Rovue\n",
         )
-        .expect_err("an unknown nested key must not be silently defaulted");
-        assert!(error.to_string().contains("srcc"), "{error}");
+        .expect("an unknown nested key is ignored here, reported by `rovue check`");
+        let rule = &config.tree.expect("tree parsed")[0];
+        assert_eq!(rule.target, "game.Workspace.Rovue");
+        assert_eq!(
+            rule.src,
+            PathBuf::new(),
+            "the typo leaves src at its default"
+        );
     }
 
     #[test]
-    fn a_typo_in_a_watch_block_is_rejected() {
-        let error = serde_yaml::from_str::<RovueConfig>("watch:\n  debouncee: 2s\n")
-            .expect_err("an unknown watch key must not be silently defaulted");
-        assert!(error.to_string().contains("debouncee"), "{error}");
+    fn a_typo_in_a_watch_block_is_accepted_and_left_to_check() {
+        let config = serde_yaml::from_str::<RovueConfig>("watch:\n  debouncee: 2s\n")
+            .expect("an unknown watch key is ignored here, reported by `rovue check`");
+        assert_eq!(config.watch.debounce, Millis(DEFAULT_DEBOUNCE_MS));
     }
 
     #[test]
@@ -1912,5 +2322,145 @@ mod tests {
         let config: RovueConfig = serde_yaml::from_str("name: Permissive\nporrt: 7683\n")
             .expect("top-level stays lenient");
         assert_eq!(config.name.as_deref(), Some("Permissive"));
+    }
+
+    #[test]
+    fn a_lone_tree_or_rules_entry_does_not_need_a_dash() {
+        let config: RovueConfig = serde_yaml::from_str(
+            "tree:\n  src: src\n  target: game.Workspace.Rovue\n\
+             rules:\n  match: src/generated/**\n  ownership: vendor\n",
+        )
+        .expect("both forms parse");
+        let tree = config.tree.expect("tree present");
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].target, "game.Workspace.Rovue");
+        assert_eq!(config.rules.len(), 1);
+        assert_eq!(config.rules[0].pattern, "src/generated/**");
+        assert_eq!(config.rules[0].ownership, Some(Ownership::Vendor));
+    }
+
+    #[test]
+    fn models_accepts_false_a_format_or_a_full_block() {
+        let default: RovueConfig = serde_yaml::from_str("root: src\n").expect("defaults");
+        let policy = default.policy_for_disk_path("src/Tool");
+        assert_eq!(
+            policy.models,
+            Some(ModelsConfig::default()),
+            "models are enabled by default, with rbxm/live"
+        );
+
+        let off: RovueConfig = serde_yaml::from_str("models: false\n").expect("models: false");
+        assert!(off
+            .models
+            .as_ref()
+            .expect("setting present")
+            .resolved()
+            .is_none());
+
+        let on: RovueConfig = serde_yaml::from_str("models: true\n").expect("models: true");
+        assert_eq!(
+            on.models.as_ref().unwrap().resolved(),
+            Some(ModelsConfig::default()),
+            "the global default is rbxm/live"
+        );
+
+        let shorthand: RovueConfig = serde_yaml::from_str("models: rbxmx\n").expect("bare format");
+        let resolved = shorthand.models.as_ref().unwrap().resolved().unwrap();
+        assert_eq!(resolved.format, ModelFormat::Rbxmx);
+        assert_eq!(resolved.write, ModelWrite::Live);
+
+        let block: RovueConfig =
+            serde_yaml::from_str("models:\n  format: rbxmx\n  write: onPull\n")
+                .expect("full block");
+        let resolved = block.models.as_ref().unwrap().resolved().unwrap();
+        assert_eq!(resolved.format, ModelFormat::Rbxmx);
+        assert_eq!(resolved.write, ModelWrite::OnPull);
+    }
+
+    #[test]
+    fn a_later_rule_owns_the_models_policy_of_its_paths() {
+        let config: RovueConfig = serde_yaml::from_str(
+            "tree:\n\
+             \x20 - src: src\n\
+             \x20   target: game.ReplicatedStorage.Shared\n\
+             \x20   models: false\n\
+             rules:\n\
+             \x20 - match: src/assets/**\n\
+             \x20   models: rbxmx\n",
+        )
+        .expect("config parses");
+
+        let asset = config.policy_for_disk_path("src/assets/Icon");
+        assert_eq!(
+            asset.models.map(|models| models.format),
+            Some(ModelFormat::Rbxmx),
+            "the path rule re-enables models for its own files"
+        );
+
+        let ordinary = config.policy_for_disk_path("src/scripts/Util");
+        assert!(
+            ordinary.models.is_none(),
+            "paths outside the path rule keep the tree's refusal"
+        );
+    }
+
+    #[test]
+    fn depth_counts_from_the_rule_source_or_the_path_rule_prefix() {
+        let tree: RovueConfig = serde_yaml::from_str(
+            "tree:\n  - src: src\n    target: game.Workspace.Rovue\n    depth: 1\n",
+        )
+        .expect("depth parses");
+
+        assert!(tree.policy_for_disk_path("src/Weapon").is_inside_rule());
+        let grip = tree.policy_for_disk_path("src/Weapon/Grip");
+        assert!(
+            !grip.is_inside_rule(),
+            "depth: 1 on src keeps the direct children of the source, not their own children"
+        );
+        assert!(grip.depth_exceeded, "level 2 is past depth: 1");
+        assert_eq!(grip.scope, Scope::Unowned);
+
+        let zero: RovueConfig = serde_yaml::from_str(
+            "tree:\n  - src: src\n    target: game.Workspace.Rovue\n\
+             rules:\n  - match: src/Weapon\n    depth: 0\n",
+        )
+        .expect("path depth parses");
+
+        assert!(zero.policy_for_disk_path("src/Weapon").is_inside_rule());
+        assert!(
+            !zero
+                .policy_for_disk_path("src/Weapon/Grip")
+                .is_inside_rule(),
+            "depth: 0 on src/Weapon keeps the directory but refuses its children"
+        );
+        assert!(
+            zero.policy_for_disk_path("src/Other/Thing")
+                .is_inside_rule(),
+            "the path rule only constrains its own subtree"
+        );
+    }
+
+    #[test]
+    fn depth_accepts_all_and_serializes_as_a_number_or_all() {
+        let config: RovueConfig = serde_yaml::from_str("depth: all\n").expect("depth: all");
+        assert_eq!(config.depth, Some(Depth::All));
+        assert_eq!(serde_yaml::to_string(&config.depth).unwrap().trim(), "all");
+
+        let one: RovueConfig = serde_yaml::from_str("depth: 1\n").expect("depth: 1");
+        assert_eq!(one.depth, Some(Depth::Levels(1)));
+        assert_eq!(serde_yaml::to_string(&one.depth).unwrap().trim(), "1");
+    }
+
+    #[test]
+    fn a_schema_url_is_accepted_and_written_back() {
+        let config: RovueConfig = serde_yaml::from_str(
+            "$schema: https://rovue.dev/schema/v1/rovue.schema.json\nroot: src\n",
+        )
+        .expect("$schema is not an unknown key");
+        assert_eq!(
+            config.schema.as_deref(),
+            Some("https://rovue.dev/schema/v1/rovue.schema.json")
+        );
+        assert!(config.to_yaml_string().unwrap().contains("$schema:"));
     }
 }
