@@ -45,6 +45,9 @@
   class, properties, attributes and tags set directly in `src/meta.yaml` now
   land on the rule's container (such as the `Plugin` folder) instead of being
   dropped.
+- A string attribute read from a binary model reaches `meta.yaml` again:
+  rbx-dom hands those values back as `BinaryString`, which the importer
+  ignored, so `rovue unpack`, `rovue import` and a pull lost them.
 - `rovue.yaml` completion now follows `$ref` and `oneOf`, so the keys of a
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and

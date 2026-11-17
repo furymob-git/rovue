@@ -559,6 +559,11 @@ fn attributes_to_yaml(attributes: &Attributes) -> Option<BTreeMap<String, YamlVa
         let yaml = match value {
             Variant::Bool(value) => Some(YamlValue::Bool(*value)),
             Variant::String(value) => Some(YamlValue::String(value.clone())),
+            // The binary readers hand plain strings back as `BinaryString`, so
+            // a string attribute set in Studio used to vanish from meta.yaml.
+            Variant::BinaryString(value) => Some(YamlValue::String(
+                String::from_utf8_lossy(&value.clone().into_vec()).into_owned(),
+            )),
             Variant::Int32(value) => Some(number_i64(*value as i64)),
             Variant::Int64(value) => Some(number_i64(*value)),
             Variant::Float32(value) => Some(number_f32(*value)),
@@ -765,6 +770,37 @@ mod tests {
         assert_eq!(
             fs::read_to_string(output.join("Imported/Hello/init.luau")).unwrap(),
             "return 1\n"
+        );
+    }
+
+    #[test]
+    fn a_string_attribute_survives_a_binary_import() {
+        let temp = tempdir().unwrap();
+        let model = temp.path().join("model.rbxm");
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let mut attributes = Attributes::new();
+        attributes.insert("Name".into(), Variant::String("Nodeal".to_string()));
+        dom.insert(
+            dom.root_ref(),
+            InstanceBuilder::new("Folder")
+                .with_name("Plugin")
+                .with_property("Attributes", Variant::Attributes(attributes)),
+        );
+        write_binary(&model, &dom);
+
+        let output = temp.path().join("project/src/Target");
+        fs::create_dir_all(&output).unwrap();
+        import_model(&ModelImportOptions {
+            source: model,
+            output_dir: output.clone(),
+            project_root: temp.path().join("project"),
+        })
+        .unwrap();
+
+        let meta = fs::read_to_string(output.join("Plugin/meta.yaml")).unwrap();
+        assert!(
+            meta.contains("Name: Nodeal"),
+            "the binary reader's BinaryString attribute must reach the YAML: {meta}"
         );
     }
 
