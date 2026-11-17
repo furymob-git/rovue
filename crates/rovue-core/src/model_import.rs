@@ -5,8 +5,8 @@ use crate::reflection::ReflectionEngine;
 use crate::yaml::MetaFile;
 use crate::{Result, RovueError};
 use rbx_dom_weak::types::{
-    Attributes, Axes, CFrame, Color3, Faces, Font, PhysicalProperties, Ref, Tags, UDim, UDim2,
-    Variant,
+    Attributes, Axes, CFrame, Color3, ContentType, Faces, Font, PhysicalProperties, Ref, Tags,
+    UDim, UDim2, Variant,
 };
 use rbx_dom_weak::{Instance, WeakDom};
 use serde::{Deserialize, Serialize};
@@ -170,7 +170,7 @@ impl<'a> InstanceWriter<'a> {
                 ))
             })?;
             fs::create_dir_all(&node.directory)?;
-            let mut placeholder = MetaFile::new(&instance.class);
+            let mut placeholder = MetaFile::new(instance.class.to_string());
             if !instance.name.is_empty() {
                 placeholder.name = Some(instance.name.clone());
             }
@@ -318,7 +318,7 @@ fn build_meta(
     ref_paths: &HashMap<Ref, PathBuf>,
     warnings: &mut Vec<ModelImportWarning>,
 ) -> (Option<String>, MetaFile) {
-    let mut meta = MetaFile::new(&instance.class);
+    let mut meta = MetaFile::new(instance.class.to_string());
     let mut source = None;
 
     for (key, value) in &instance.properties {
@@ -486,10 +486,11 @@ pub(crate) fn variant_to_yaml(
         Variant::Axes(value) => Some(flags_to_yaml(axes_names(*value))),
         Variant::Font(value) => Some(YamlValue::String(font_to_string(value))),
         Variant::PhysicalProperties(value) => Some(physical_properties_to_yaml(*value)),
-        Variant::Content(value) => {
-            let content: &str = value.as_ref();
-            Some(YamlValue::String(content.to_string()))
-        }
+        Variant::Content(value) => match value.value() {
+            ContentType::Uri(uri) => Some(YamlValue::String(uri.clone())),
+            ContentType::Object(referent) => ref_to_yaml(*referent, project_root, ref_paths),
+            _ => Some(YamlValue::String(String::new())),
+        },
         Variant::Ref(value) => ref_to_yaml(*value, project_root, ref_paths),
         Variant::Tags(_) | Variant::Attributes(_) | Variant::UniqueId(_) => None,
         Variant::BinaryString(_) | Variant::SharedString(_) => None,
@@ -537,11 +538,11 @@ fn physical_properties_to_yaml(value: PhysicalProperties) -> YamlValue {
     match value {
         PhysicalProperties::Default => YamlValue::String("default".to_string()),
         PhysicalProperties::Custom(custom) => sequence_f32(&[
-            custom.density,
-            custom.friction,
-            custom.elasticity,
-            custom.friction_weight,
-            custom.elasticity_weight,
+            custom.density(),
+            custom.friction(),
+            custom.elasticity(),
+            custom.friction_weight(),
+            custom.elasticity_weight(),
         ]),
     }
 }

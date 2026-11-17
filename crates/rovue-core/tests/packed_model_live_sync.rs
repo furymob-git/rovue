@@ -69,7 +69,7 @@ async fn a_live_studio_update_rewrites_the_pack_file() {
     tool.add_child(InstanceBuilder::new("Part").with_name("Grip"));
     dom.insert(dom.root_ref(), tool);
     let roots = dom.root().children().to_vec();
-    model_file::write_dom(&dom, &roots, &model_dir.join("pack.rbxm")).expect("pack");
+    model_file::write_dom(&mut dom, &roots, &model_dir.join("pack.rbxm")).expect("pack");
 
     let port = free_port();
     let config = RovueConfig::default_project(Some("PackedLive"));
@@ -115,7 +115,7 @@ async fn a_live_studio_update_rewrites_the_pack_file() {
             if packed
                 .dom
                 .get_by_ref(packed.root_ref)
-                .and_then(|instance| instance.properties.get("Anchored"))
+                .and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr("Anchored")))
                 == Some(&Variant::Bool(false))
             {
                 updated = Some(packed);

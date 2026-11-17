@@ -2985,7 +2985,7 @@ fn apply_studio_payload_to_model(
                         .unwrap_or_else(|| std::ffi::OsStr::new("pack.rbxm")),
                 );
                 let roots = packed.dom.root().children().to_vec();
-                crate::model_file::write_dom(&packed.dom, &roots, &new_file)?;
+                crate::model_file::write_dom(&mut packed.dom, &roots, &new_file)?;
                 sync_engine.lock_path_with_transaction(&new_file, &payload.transaction_id);
                 return Ok(true);
             }
@@ -3116,7 +3116,7 @@ fn apply_studio_payload_to_model(
         root.name = root_name;
     }
     let roots = packed.dom.root().children().to_vec();
-    crate::model_file::write_dom(&packed.dom, &roots, &location.file)?;
+    crate::model_file::write_dom(&mut packed.dom, &roots, &location.file)?;
     sync_engine.lock_path_with_transaction(&location.root_dir, &payload.transaction_id);
     sync_engine.lock_path_with_transaction(&location.file, &payload.transaction_id);
     Ok(true)

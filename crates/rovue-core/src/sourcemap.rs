@@ -471,7 +471,7 @@ mod tests {
         part.add_child(rbx_dom_weak::InstanceBuilder::new("Part").with_name("Grip"));
         dom.insert(dom.root_ref(), part);
         let roots = dom.root().children().to_vec();
-        crate::model_file::write_dom(&dom, &roots, &tool.join("pack.rbxm")).unwrap();
+        crate::model_file::write_dom(&mut dom, &roots, &tool.join("pack.rbxm")).unwrap();
         // Content beside the pack is invisible to the engine, so it must not
         // turn the folder into an empty Folder in the map.
         fs::write(tool.join("meta.yaml"), "ClassName: Folder\n").unwrap();

@@ -95,7 +95,7 @@ async fn replacing_a_pack_file_pushes_its_tree_to_studio() {
     dom.insert(dom.root_ref(), tool);
     let roots = dom.root().children().to_vec();
     let file = model_dir.join("pack.rbxm");
-    model_file::write_dom(&dom, &roots, &file).expect("pack");
+    model_file::write_dom(&mut dom, &roots, &file).expect("pack");
 
     let port = free_port();
     let config = RovueConfig::default_project(Some("PackedBroadcast"));
@@ -129,9 +129,9 @@ async fn replacing_a_pack_file_pushes_its_tree_to_studio() {
         .get_by_ref_mut(packed.root_ref)
         .expect("root")
         .properties
-        .insert("Anchored".to_string(), Variant::Bool(false));
+        .insert(rbx_dom_weak::ustr("Anchored"), Variant::Bool(false));
     let roots = packed.dom.root().children().to_vec();
-    model_file::write_dom(&packed.dom, &roots, &file).expect("rewrite");
+    model_file::write_dom(&mut packed.dom, &roots, &file).expect("rewrite");
 
     let mut order: Vec<String> = Vec::new();
     let mut saw_update = false;

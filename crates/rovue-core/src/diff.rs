@@ -529,7 +529,7 @@ fn write_model_snapshot(
     }
 
     let roots = packed.dom.root().children().to_vec();
-    crate::model_file::write_dom(&packed.dom, &roots, &location.file)
+    crate::model_file::write_dom(&mut packed.dom, &roots, &location.file)
 }
 
 /// Pull is authoritative for instances that Studio reported. Directories that

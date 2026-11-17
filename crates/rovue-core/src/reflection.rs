@@ -1,4 +1,4 @@
-use rbx_reflection::{ClassTag, PropertyTag};
+use rbx_reflection::{ClassTag, PropertyKind, PropertySerialization, PropertyTag};
 use rbx_reflection_database::get as get_database;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -1757,6 +1757,55 @@ impl ReflectionEngine {
         ]
     }
 
+    /// Whether `class_name.property_name` is a migration source whose target
+    /// the current reflection database marks as never serialized.
+    ///
+    /// A few legacy aliases migrate to properties Roblox stopped writing
+    /// (today: `Decal.ColorMap` -> `ColorMapContent`). `rbx_binary` panics on
+    /// those instead of skipping them, and the target cannot reach Studio
+    /// anyway, so writers resolve the source before encoding; see
+    /// [`crate::model_file::resolve_unserializable_migrations`].
+    pub fn is_unserializable_migration(class_name: &str, property_name: &str) -> bool {
+        let Ok(db) = get_database() else {
+            return false;
+        };
+        let Some(class) = db.classes.get(class_name) else {
+            return false;
+        };
+        // rbx_binary resolves the source on the class that declares it and
+        // assumes the migration target lives on that same class.
+        let Some(declaring) = db
+            .superclasses_iter(class)
+            .find(|descriptor| descriptor.properties.contains_key(property_name))
+        else {
+            return false;
+        };
+        let Some(property) = declaring.properties.get(property_name) else {
+            return false;
+        };
+        let PropertyKind::Canonical {
+            serialization: PropertySerialization::Migrate(migration),
+        } = &property.kind
+        else {
+            return false;
+        };
+
+        migration.new_property_names().iter().any(|target| {
+            match declaring
+                .properties
+                .get(target)
+                .map(|property| &property.kind)
+            {
+                // rbx_binary panics when the target descriptor is missing too.
+                None => true,
+                Some(PropertyKind::Canonical { serialization }) => {
+                    matches!(serialization, PropertySerialization::DoesNotSerialize)
+                }
+                _ => false,
+            }
+        })
+    }
+
     /// Whether this exact property is one a default comparison must never
     /// remove. Entries are `(class, property)` pairs; the superclass chain is
     /// walked so an `Instance` entry covers every subclass, the same way
@@ -2039,13 +2088,10 @@ impl ReflectionEngine {
                                         let nums = parse_number_seq(val)?;
                                         if nums.len() >= 5 {
                                             return Some(Variant::PhysicalProperties(
-                                                CustomPhysicalProperties {
-                                                    density: nums[0],
-                                                    friction: nums[1],
-                                                    elasticity: nums[2],
-                                                    friction_weight: nums[3],
-                                                    elasticity_weight: nums[4],
-                                                }
+                                                CustomPhysicalProperties::new(
+                                                    nums[0], nums[1], nums[2], nums[3], nums[4],
+                                                    0.0,
+                                                )
                                                 .into(),
                                             ));
                                         }
@@ -2869,14 +2915,8 @@ fn catalogue_variant(
             let nums = parse_number_seq(val)?;
             (nums.len() >= 5).then(|| {
                 Variant::PhysicalProperties(
-                    CustomPhysicalProperties {
-                        density: nums[0],
-                        friction: nums[1],
-                        elasticity: nums[2],
-                        friction_weight: nums[3],
-                        elasticity_weight: nums[4],
-                    }
-                    .into(),
+                    CustomPhysicalProperties::new(nums[0], nums[1], nums[2], nums[3], nums[4], 0.0)
+                        .into(),
                 )
             })
         }

@@ -299,7 +299,7 @@ mod tests {
         tool.add_child(InstanceBuilder::new("Part").with_name("Grip"));
         dom.insert(dom.root_ref(), tool);
         let roots = dom.root().children().to_vec();
-        crate::model_file::write_dom(&dom, &roots, &dir.join("pack.rbxm")).unwrap();
+        crate::model_file::write_dom(&mut dom, &roots, &dir.join("pack.rbxm")).unwrap();
     }
 
     #[test]

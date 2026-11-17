@@ -72,10 +72,11 @@ fn model_root_name(config: Option<&RovueConfig>, project_dir: &Path) -> Option<S
 /// The source folder usually lives inside the project, so the project file is
 /// one directory above it: a build of `plugin/src` has to see `plugin/rovue.yaml`,
 /// or the model is named after the folder instead of after the project.
+///
+/// A named path outranks the working directory, so `rovue build other-project`
+/// from inside this one builds the project that was asked for rather than the
+/// one the shell happens to be in.
 fn resolve_config(path: &Path) -> (Option<RovueConfig>, PathBuf) {
-    if let Ok(cfg) = RovueConfig::load_from_dir(Path::new(".")) {
-        return (Some(cfg), PathBuf::from("."));
-    }
     if let Ok(cfg) = RovueConfig::load_from_dir(path) {
         return (Some(cfg), path.to_path_buf());
     }
@@ -84,7 +85,30 @@ fn resolve_config(path: &Path) -> (Option<RovueConfig>, PathBuf) {
             return (Some(cfg), parent.to_path_buf());
         }
     }
+    if let Ok(cfg) = RovueConfig::load_from_dir(Path::new(".")) {
+        return (Some(cfg), PathBuf::from("."));
+    }
     (None, PathBuf::from("."))
+}
+
+/// Work out what the positional `[FILE]` argument means.
+///
+/// `rovue build <dir>` is the natural way to build a project that is not the
+/// working directory, so an existing directory is the source. Anything else
+/// keeps the historical meaning: the output file.
+pub fn resolve_build_args(
+    file: Option<PathBuf>,
+    output: Option<PathBuf>,
+    path: Option<PathBuf>,
+) -> (Option<PathBuf>, PathBuf) {
+    let mut output = output;
+    let mut input = path;
+    match file {
+        Some(candidate) if input.is_none() && candidate.is_dir() => input = Some(candidate),
+        Some(candidate) => output = output.or(Some(candidate)),
+        None => {}
+    }
+    (output, input.unwrap_or_else(|| PathBuf::from("src")))
 }
 
 pub fn execute(
@@ -434,6 +458,85 @@ mod tests {
 
         let (config_opt, _) = resolve_config(&src);
         assert!(config_opt.is_none(), "expected no config");
+        let _ = temp.close();
+    }
+
+    #[test]
+    fn an_explicit_project_directory_builds_the_project_not_a_folder_named_src() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let project = temp.path().join("MyPlugin");
+        let src = project.join("src");
+        std::fs::create_dir_all(src.join("Thing")).expect("src dir");
+        std::fs::create_dir_all(src.join("Other")).expect("src dir");
+        std::fs::write(
+            project.join("rovue.yaml"),
+            "name: MyPlugin\nroot: src\ntree:\n  - src: src\n    target: game.Workspace.MyPlugin\n",
+        )
+        .expect("config written");
+        std::fs::write(src.join("Thing").join("meta.yaml"), "ClassName: Folder\n")
+            .expect("instance written");
+        std::fs::write(src.join("Other").join("meta.yaml"), "ClassName: Folder\n")
+            .expect("instance written");
+
+        let out = temp.path().join("MyPlugin.rbxm");
+        build_once(
+            Some(out.clone()),
+            project.clone(),
+            Some("model".to_string()),
+            false,
+            true,
+        )
+        .expect("build");
+
+        let dom = rovue_core::model_file::read_dom(&out).expect("read the model back");
+        let names: Vec<String> = dom.descendants().map(|inst| inst.name.clone()).collect();
+        assert!(
+            names.iter().any(|name| name == "MyPlugin"),
+            "the project should be the root: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "src"),
+            "the source folder name leaked into the model: {names:?}"
+        );
+        let _ = temp.close();
+    }
+
+    #[test]
+    fn a_directory_positional_is_the_source_and_a_file_is_the_output() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let directory = temp.path().join("plugin");
+        std::fs::create_dir_all(&directory).expect("plugin dir");
+
+        let (output, input) = resolve_build_args(Some(directory.clone()), None, None);
+        assert_eq!(input, directory, "an existing directory is the source");
+        assert_eq!(output, None, "and leaves the output name to the project");
+
+        let file = temp.path().join("out.rbxm");
+        std::fs::write(&file, []).expect("output file");
+        let (output, input) = resolve_build_args(Some(file.clone()), None, None);
+        assert_eq!(input, PathBuf::from("src"), "a file is still the output");
+        assert_eq!(output, Some(file));
+
+        // An explicit -o always wins, and -p always names the source.
+        let (output, input) = resolve_build_args(
+            Some(directory.clone()),
+            Some(PathBuf::from("named.rbxm")),
+            None,
+        );
+        assert_eq!(
+            output,
+            Some(PathBuf::from("named.rbxm")),
+            "-o names the output"
+        );
+        assert_eq!(input, directory, "the directory is still the source");
+
+        let (output, input) = resolve_build_args(
+            Some(PathBuf::from("out.rbxm")),
+            None,
+            Some(directory.clone()),
+        );
+        assert_eq!(input, directory, "-p is the source");
+        assert_eq!(output, Some(PathBuf::from("out.rbxm")));
         let _ = temp.close();
     }
 }

@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- Built `.rbxm` models open in Studio again. The rbx-dom stack is now 4.x/3.x,
+  which writes `Content` properties (`Decal.TextureContent`,
+  `ImageLabel.ImageContent`, `ScrollingFrame.TopImageContent`, …) as the binary
+  type Studio expects instead of the old String type. Files built by earlier
+  versions were reported as corrupted (`Unexpected format 1 (expected 34) <<
+  Content`), so the whole model could not be opened.
+- A legacy `Decal.ColorMap` no longer aborts a binary build. Its value moves to
+  `TextureContent` when that is unset, because the database migrates it to
+  `ColorMapContent`, a property the binary format never writes. Only a value
+  that cannot be represented is dropped, instead of panicking the serializer.
+- `rovue build <dir>` builds the project in `<dir>` instead of treating the
+  directory as the output path (which built an empty `Folder` named `src`). A
+  named path's `rovue.yaml` also outranks the working directory's, so building
+  another project from inside one builds the project that was named.
 - `rovue.yaml` completion now follows `$ref` and `oneOf`, so the keys of a
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and

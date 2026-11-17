@@ -45,7 +45,7 @@ fn assert_thing_intact(dom: &WeakDom) {
     let thing = dom.get_by_ref(thing_ref).expect("instance");
     assert_eq!(thing.class, "Part");
 
-    match thing.properties.get("Tags") {
+    match thing.properties.get(&rbx_dom_weak::ustr("Tags")) {
         Some(Variant::Tags(tags)) => {
             let names: Vec<&str> = tags.iter().collect();
             assert_eq!(
@@ -57,7 +57,7 @@ fn assert_thing_intact(dom: &WeakDom) {
         other => panic!("expected Tags, got {other:?}"),
     }
 
-    match thing.properties.get("Attributes") {
+    match thing.properties.get(&rbx_dom_weak::ustr("Attributes")) {
         Some(Variant::Attributes(attributes)) => {
             // The rbx-dom readers normalize strings to `BinaryString`, so accept
             // either representation of a string attribute.

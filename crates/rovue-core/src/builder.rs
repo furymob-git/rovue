@@ -101,13 +101,13 @@ impl ProjectBuilder {
     ) -> Result<()> {
         let parsed_dom = ProjectParser::parse_directory(source_dir)?;
 
-        let (weak_dom, root_refs) = if is_place {
+        let (mut weak_dom, root_refs) = if is_place {
             Self::build_place_dom(&parsed_dom, source_dir)?
         } else {
             Self::build_model_dom(&parsed_dom, source_dir, output_file, root_name)?
         };
 
-        Self::write_dom(&weak_dom, &root_refs, output_file, use_xml)
+        Self::write_dom(&mut weak_dom, &root_refs, output_file, use_xml)
     }
 
     /// Build from a project's `tree:` rules instead of from directory names.
@@ -250,7 +250,7 @@ impl ProjectBuilder {
             Self::apply_instance_references(&parsed_dom, project_dir, &mut weak_dom, &path_refs)?;
         }
 
-        Self::write_dom(&weak_dom, &root_refs, output_file, use_xml)
+        Self::write_dom(&mut weak_dom, &root_refs, output_file, use_xml)
     }
 
     fn model_container_name(
@@ -501,7 +501,7 @@ impl ProjectBuilder {
             Self::prune_depth(&mut weak_dom, root_ref, depth);
         }
 
-        Self::write_dom(&weak_dom, &[root_ref], output_file, use_xml)
+        Self::write_dom(&mut weak_dom, &[root_ref], output_file, use_xml)
     }
 
     fn prune_depth(weak_dom: &mut WeakDom, referent: Ref, remaining: u32) {
@@ -528,7 +528,7 @@ impl ProjectBuilder {
     }
 
     fn write_dom(
-        weak_dom: &WeakDom,
+        weak_dom: &mut WeakDom,
         root_refs: &[Ref],
         output_file: &Path,
         use_xml: bool,
@@ -554,6 +554,7 @@ impl ProjectBuilder {
             rbx_xml::to_writer_default(&mut writer, weak_dom, root_refs)
                 .map_err(|e| RovueError::BuildError(format!("XML export error: {:?}", e)))?;
         } else {
+            crate::model_file::resolve_unserializable_migrations(weak_dom);
             rbx_binary::to_writer(&mut writer, weak_dom, root_refs)
                 .map_err(|e| RovueError::BuildError(format!("Binary export error: {:?}", e)))?;
         }
@@ -978,9 +979,9 @@ impl ProjectBuilder {
         };
 
         let name = name_override.unwrap_or(instance.name.as_str());
-        let mut builder = InstanceBuilder::new(&instance.class).with_name(name);
+        let mut builder = InstanceBuilder::new(instance.class).with_name(name);
         for (property, value) in &instance.properties {
-            builder = builder.with_property(property.clone(), value.clone());
+            builder = builder.with_property(*property, value.clone());
         }
 
         let new_ref = weak_dom.insert(parent_ref, builder);
@@ -1075,7 +1076,7 @@ mod tests {
         let instance = packed.dom.get_by_ref(packed.root_ref).unwrap();
         assert_eq!(instance.class, "Part");
         assert_eq!(
-            instance.properties.get("Anchored"),
+            instance.properties.get(&rbx_dom_weak::ustr("Anchored")),
             Some(&rbx_dom_weak::types::Variant::Bool(true))
         );
         assert_eq!(instance.children().len(), 1);
@@ -1389,7 +1390,7 @@ mod tests {
 
         assert_eq!(widget.class, "Part");
         assert_eq!(
-            widget.properties.get("Size"),
+            widget.properties.get(&rbx_dom_weak::ustr("Size")),
             Some(&Variant::Vector3(rbx_dom_weak::types::Vector3::new(
                 4.0, 2.0, 1.0
             )))

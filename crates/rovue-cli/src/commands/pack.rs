@@ -57,7 +57,7 @@ pub fn execute(
             root.name = root_name;
         }
         let roots = packed.dom.root().children().to_vec();
-        model_file::write_dom(&packed.dom, &roots, &file)?;
+        model_file::write_dom(&mut packed.dom, &roots, &file)?;
         if old_file != file {
             fs::remove_file(&old_file)?;
         }

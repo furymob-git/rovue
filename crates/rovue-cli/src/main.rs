@@ -220,7 +220,7 @@ pub enum Commands {
 
     #[command(about = "Build place file (.rbxl) or model file (.rbxm)")]
     Build {
-        #[arg(help = "Output target file path")]
+        #[arg(help = "Output file, or an existing project directory to build")]
         file: Option<PathBuf>,
 
         #[arg(short = 'o', long = "output", help = "Output target file path")]
@@ -881,8 +881,7 @@ async fn run(cli: Cli, json: bool) -> Result<()> {
             xml,
             watch,
         } => {
-            let out = output.or(file);
-            let input_path = path.unwrap_or_else(|| PathBuf::from("src"));
+            let (out, input_path) = commands::build::resolve_build_args(file, output, path);
             commands::build::execute(out, input_path, target, xml, watch, json)?;
         }
 

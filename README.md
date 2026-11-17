@@ -336,6 +336,7 @@ rovue info --project
 rovue get src/Shared --schema
 rovue set src/Spawn --Anchored true --Color "#00FF00"
 rovue build --path src --output build/MyGame.rbxl --target place
+rovue build packages/plugin --target model   # build a project in another directory
 rovue check
 rovue test --suite advanced-types
 ```

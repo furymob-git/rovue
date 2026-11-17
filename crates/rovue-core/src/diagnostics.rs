@@ -1019,7 +1019,7 @@ mod tests {
             InstanceBuilder::new("Part").with_name("Tool"),
         );
         let roots = dom.root().children().to_vec();
-        crate::model_file::write_dom(&dom, &roots, &dir.join("pack.rbxm")).unwrap();
+        crate::model_file::write_dom(&mut dom, &roots, &dir.join("pack.rbxm")).unwrap();
         // A folder beside the pack is invisible to the engine.
         fs::write(dir.join("meta.yaml"), "ClassName: Folder\n").unwrap();
 

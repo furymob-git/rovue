@@ -17,7 +17,7 @@ use crate::dom::{RovueDom, RovueNode};
 use crate::reflection::ReflectionEngine;
 use crate::{Result, RovueError};
 use rbx_dom_weak::types::{Ref, Tags, Variant};
-use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
+use rbx_dom_weak::{ustr, Instance, InstanceBuilder, WeakDom};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -116,7 +116,7 @@ impl PackedTreeNode {
         let instance = dom.get_by_ref(referent)?;
         Some(Self {
             name: instance.name.clone(),
-            class_name: instance.class.clone(),
+            class_name: instance.class.to_string(),
             children: instance
                 .children()
                 .iter()
@@ -369,13 +369,13 @@ fn expand_instance(
             continue;
         }
         if let Some(value) = crate::model_import::variant_to_yaml(value, project_root, ref_paths) {
-            properties.insert(key.clone(), value);
+            properties.insert(key.to_string(), value);
         }
     }
 
     dom.insert_node(RovueNode {
         name,
-        class_name: instance.class.clone(),
+        class_name: instance.class.to_string(),
         path: path.to_path_buf(),
         script_content,
         properties,
@@ -420,7 +420,7 @@ type NodeState = (
 fn node_state(instance: &Instance) -> NodeState {
     let script = instance
         .properties
-        .get("Source")
+        .get(&ustr("Source"))
         .and_then(|value| match value {
             Variant::String(source) => Some(source.clone()),
             _ => None,
@@ -428,7 +428,7 @@ fn node_state(instance: &Instance) -> NodeState {
 
     let attributes = instance
         .properties
-        .get(ATTRIBUTES_PROPERTY)
+        .get(&ustr(ATTRIBUTES_PROPERTY))
         .and_then(|value| match value {
             Variant::Attributes(map) => {
                 let mut converted = std::collections::BTreeMap::new();
@@ -448,7 +448,7 @@ fn node_state(instance: &Instance) -> NodeState {
 
     let tags = instance
         .properties
-        .get(TAGS_PROPERTY)
+        .get(&ustr(TAGS_PROPERTY))
         .and_then(|value| match value {
             Variant::Tags(tags) => {
                 let list: Vec<String> = tags.iter().map(str::to_string).collect();
@@ -504,13 +504,63 @@ pub fn read_dom(path: &Path) -> Result<WeakDom> {
     crate::model_import::read_dom(path)
 }
 
+/// Resolve migration sources that the binary format cannot represent.
+///
+/// `rbx_binary` panics when a migration source points at a property the
+/// reflection database says never serializes. The only such pair today is
+/// `Decal.ColorMap` -> `ColorMapContent`, and `ColorMap` is Studio's legacy
+/// spelling of `Texture`, so its value is carried over to `TextureContent`
+/// instead of being lost. Anything else is dropped, since it cannot reach
+/// Studio in any form.
+pub fn resolve_unserializable_migrations(dom: &mut WeakDom) {
+    let doomed: Vec<(Ref, rbx_dom_weak::Ustr)> = dom
+        .descendants()
+        .flat_map(|instance| {
+            instance
+                .properties
+                .keys()
+                .filter(|name| {
+                    crate::reflection::ReflectionEngine::is_unserializable_migration(
+                        instance.class.as_str(),
+                        name.as_str(),
+                    )
+                })
+                .map(|name| (instance.referent(), *name))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    for (referent, name) in doomed {
+        let Some(instance) = dom.get_by_ref_mut(referent) else {
+            continue;
+        };
+        let value = instance.properties.remove(&name);
+
+        if instance.class.as_str() == "Decal" && name.as_str() == "ColorMap" {
+            let content = match value {
+                Some(Variant::String(uri)) if !uri.trim().is_empty() => {
+                    Some(rbx_dom_weak::types::Content::from(uri))
+                }
+                Some(Variant::Content(content)) => Some(content),
+                _ => None,
+            };
+            if let Some(content) = content {
+                instance
+                    .properties
+                    .entry(ustr("TextureContent"))
+                    .or_insert(Variant::Content(content));
+            }
+        }
+    }
+}
+
 /// Write `roots` to `path`, atomically.
 ///
 /// The temporary file lives beside the destination so the rename stays on one
 /// volume. On Windows a rename onto an existing file fails, so the destination
 /// is removed first; the watcher sees one creation event for the final name,
 /// not a stream of partial writes.
-pub fn write_dom(dom: &WeakDom, roots: &[Ref], path: &Path) -> Result<()> {
+pub fn write_dom(dom: &mut WeakDom, roots: &[Ref], path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -536,6 +586,7 @@ pub fn write_dom(dom: &WeakDom, roots: &[Ref], path: &Path) -> Result<()> {
             rbx_xml::to_writer_default(&mut writer, dom, roots)
                 .map_err(|error| RovueError::Generic(format!("XML model encode error: {error}")))
         } else {
+            resolve_unserializable_migrations(dom);
             rbx_binary::to_writer(&mut writer, dom, roots)
                 .map_err(|error| RovueError::Generic(format!("Binary model encode error: {error}")))
         };
@@ -677,7 +728,7 @@ pub fn apply_studio_state(
                 && ReflectionEngine::is_captured_default(class_name, key, value)
             {
                 if let Some(instance) = dom.get_by_ref_mut(referent) {
-                    instance.properties.remove(canonical_key.as_str());
+                    instance.properties.remove(&ustr(canonical_key.as_str()));
                 }
                 continue;
             }
@@ -691,7 +742,7 @@ pub fn apply_studio_state(
                 continue;
             };
             if let Some(instance) = dom.get_by_ref_mut(referent) {
-                instance.properties.insert(canonical_key.clone(), variant);
+                instance.properties.insert(ustr(&canonical_key), variant);
             }
         }
     }
@@ -704,14 +755,14 @@ pub fn apply_studio_state(
         }
         let canonical = ReflectionEngine::canonicalize_property_name(class_name, name);
         if let Some(instance) = dom.get_by_ref_mut(referent) {
-            instance.properties.remove(canonical.as_str());
+            instance.properties.remove(&ustr(canonical.as_str()));
         }
     }
 
     if attributes.is_some() || !removed_attributes.is_empty() {
         let mut map = dom
             .get_by_ref(referent)
-            .and_then(|instance| instance.properties.get(ATTRIBUTES_PROPERTY))
+            .and_then(|instance| instance.properties.get(&ustr(ATTRIBUTES_PROPERTY)))
             .and_then(|value| match value {
                 Variant::Attributes(map) => Some(map.clone()),
                 _ => None,
@@ -733,11 +784,11 @@ pub fn apply_studio_state(
         }
         if let Some(instance) = dom.get_by_ref_mut(referent) {
             if map.is_empty() {
-                instance.properties.remove(ATTRIBUTES_PROPERTY);
+                instance.properties.remove(&ustr(ATTRIBUTES_PROPERTY));
             } else {
                 instance
                     .properties
-                    .insert(ATTRIBUTES_PROPERTY.into(), Variant::Attributes(map));
+                    .insert(ustr(ATTRIBUTES_PROPERTY), Variant::Attributes(map));
             }
         }
     }
@@ -745,10 +796,10 @@ pub fn apply_studio_state(
     if let Some(tags) = tags {
         if let Some(instance) = dom.get_by_ref_mut(referent) {
             if tags.is_empty() {
-                instance.properties.remove(TAGS_PROPERTY);
+                instance.properties.remove(&ustr(TAGS_PROPERTY));
             } else {
                 instance.properties.insert(
-                    TAGS_PROPERTY.into(),
+                    ustr(TAGS_PROPERTY),
                     Variant::Tags(Tags::from(tags.to_vec())),
                 );
             }
@@ -785,9 +836,9 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let file = dir.join(format!("{MODEL_STEM}.{}", format.extension()));
 
-            let dom = packed_part();
+            let mut dom = packed_part();
             let roots = dom.root().children().to_vec();
-            write_dom(&dom, &roots, &file).unwrap();
+            write_dom(&mut dom, &roots, &file).unwrap();
 
             let found = find_in_dir(&dir).expect("pack is recognized");
             assert_eq!(found.1, format);
@@ -866,10 +917,10 @@ mod tests {
 
         let instance = dom.get_by_ref(root).unwrap();
         assert_eq!(
-            instance.properties.get("Anchored"),
+            instance.properties.get(&ustr("Anchored")),
             Some(&Variant::Bool(false))
         );
-        match instance.properties.get(TAGS_PROPERTY) {
+        match instance.properties.get(&ustr(TAGS_PROPERTY)) {
             Some(Variant::Tags(tags)) => assert!(tags.iter().any(|tag| tag == "Edited")),
             other => panic!("tags missing: {other:?}"),
         }
@@ -912,5 +963,113 @@ mod tests {
         );
         assert!(is_packed_temp(Path::new("src/Tool/pack.rbxm.12.tmp")));
         assert!(!is_packed_temp(Path::new("src/Tool/pack.rbxm")));
+    }
+
+    /// Studio rejects a `.rbxm` whose `Content` properties are written with
+    /// the old String type, reporting `Unexpected format 1 (expected 34)` and
+    /// refusing to open the file. Inspect the chunks so the assertion is about
+    /// bytes on disk: an older writer could read back what it wrote.
+    #[test]
+    fn content_properties_are_written_with_the_content_binary_type() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("pack.rbxm");
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let decal = InstanceBuilder::new("Decal")
+            .with_name("Icon")
+            .with_property(
+                "TextureContent",
+                Variant::Content(rbx_dom_weak::types::Content::from(
+                    "rbxassetid://7072718412",
+                )),
+            )
+            // A legacy alias that migrates to a property the database marks as
+            // never serialized; writing it used to panic the serializer.
+            .with_property(
+                "ColorMap",
+                Variant::String("rbxassetid://7072718412".to_string()),
+            );
+        dom.insert(dom.root_ref(), decal);
+        let roots = dom.root().children().to_vec();
+        write_dom(&mut dom, &roots, &file).unwrap();
+
+        let properties = binary_property_types(&fs::read(&file).unwrap());
+        assert_eq!(
+            properties.get("TextureContent").copied(),
+            Some(0x22),
+            "Content properties must use binary type 0x22"
+        );
+        assert!(
+            !properties.contains_key("ColorMap"),
+            "an unserializable migration source must be dropped, not written"
+        );
+    }
+
+    /// `Decal.ColorMap` is the legacy spelling of `Decal.Texture`. The
+    /// database's migration target (`ColorMapContent`) never serializes, so the
+    /// image has to move to `TextureContent` rather than being dropped.
+    #[test]
+    fn a_legacy_decal_color_map_survives_as_texture_content() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("pack.rbxm");
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let decal = InstanceBuilder::new("Decal")
+            .with_name("Icon")
+            .with_property("ColorMap", Variant::String("rbxassetid://42".to_string()));
+        dom.insert(dom.root_ref(), decal);
+        let roots = dom.root().children().to_vec();
+        write_dom(&mut dom, &roots, &file).unwrap();
+
+        let packed = read_dom(&file).unwrap();
+        let decal = packed
+            .descendants()
+            .find(|instance| instance.class.as_str() == "Decal")
+            .expect("the decal round-trips");
+        assert_eq!(
+            decal.properties.get(&ustr("TextureContent")),
+            Some(&Variant::Content(rbx_dom_weak::types::Content::from(
+                "rbxassetid://42"
+            ))),
+            "the legacy spelling must not lose the image"
+        );
+        assert!(
+            !decal.properties.contains_key(&ustr("ColorMap")),
+            "the property the binary format cannot express must not be written"
+        );
+    }
+
+    /// `property name -> type byte` for every PROP chunk in a binary model.
+    fn binary_property_types(bytes: &[u8]) -> std::collections::HashMap<String, u8> {
+        let mut properties = std::collections::HashMap::new();
+        // Header: magic, version, class count, instance count, reserved.
+        let mut offset = 32;
+        while offset + 16 <= bytes.len() {
+            let name = &bytes[offset..offset + 4];
+            let compressed =
+                u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+            let uncompressed =
+                u32::from_le_bytes(bytes[offset + 8..offset + 12].try_into().unwrap()) as usize;
+            offset += 16;
+
+            let raw = if compressed == 0 {
+                let data = bytes[offset..offset + uncompressed].to_vec();
+                offset += uncompressed;
+                data
+            } else {
+                let data =
+                    lz4_flex::block::decompress(&bytes[offset..offset + compressed], uncompressed)
+                        .expect("chunk decompresses");
+                offset += compressed;
+                data
+            };
+
+            if name == b"PROP".as_slice() {
+                let name_len = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
+                let property = String::from_utf8(raw[8..8 + name_len].to_vec()).unwrap();
+                properties.insert(property, raw[8 + name_len]);
+            } else if name == b"END".as_slice() {
+                break;
+            }
+        }
+        properties
     }
 }
