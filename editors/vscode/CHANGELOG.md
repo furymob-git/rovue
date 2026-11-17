@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.3.4 - 2026-11-17
+
+### Added
+
+- Packed instances: a folder can hold one `pack.rbxm` / `pack.rbxmx`, and that
+  file owns the class, name, properties, attributes, tags, scripts and subtree.
+  The folder names the instance and holds nothing else. `models` turns them on
+  (default `format: rbxm`, `write: live`) globally, on a `tree:` entry or on a
+  path rule, and `models: false` refuses pack files in that scope. A model is
+  atomic, so a rule's `depth` never splits one open, and a pack rewritten by
+  another tool is pushed to Studio.
+- `depth` on a rule limits how much of the subtree the rule manages: `0` is the
+  instance, `1` its direct children, `all` the whole subtree. Content below the
+  limit is never created, deleted or reported.
+- `rovue pack` and `rovue unpack` convert a folder to a pack and back. Both
+  refuse a folder with anything beside the file, so packing cannot discard
+  content and unpacking cannot write `Name-1` duplicates.
+- `rovue check` reports `RV060`–`RV066` for packs: a pack in a scope with
+  `models: false`, both extensions in one folder, unreadable or multi-root
+  packs, content beside the pack, deeper content than the rule manages, and
+  `mode: toDisk` with `models.write: never`. `sourcemap`, `ls`, `tree` and the
+  editor path pick up packed instances too.
+- A typo in a nested `rovue.yaml` block no longer rejects the file: unknown keys
+  are accepted so `rovue check` can point at them, and `$schema` is allowed.
 
 ### Fixed
 
