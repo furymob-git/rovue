@@ -177,8 +177,36 @@ impl ProjectBuilder {
             let dir = project_dir.join(&rule.src);
             let container_name = Self::model_container_name(root_name, rule, &dir, output_file);
 
-            let mut weak_dom =
-                WeakDom::new(InstanceBuilder::new("Folder").with_name(container_name.as_str()));
+            // The rule names the container, but the source folder's own
+            // `meta.yaml` still owns its class, properties, attributes and
+            // tags: without this, everything set directly in `src/meta.yaml`
+            // is silently dropped from the built model.
+            let node = dir.is_dir().then(|| parsed_dom.get_node(&dir)).flatten();
+            let mut builder = InstanceBuilder::new(
+                node.map(|node| node.class_name.as_str())
+                    .unwrap_or("Folder"),
+            )
+            .with_name(container_name.as_str());
+            if let Some(node) = node {
+                if let Some(source) = node.script_content.as_ref() {
+                    builder = builder.with_property("Source", Variant::String(source.clone()));
+                }
+                for (property, value) in &node.properties {
+                    if property.eq_ignore_ascii_case("Name")
+                        || property.eq_ignore_ascii_case("ClassName")
+                    {
+                        continue;
+                    }
+                    if let Some(variant) =
+                        ReflectionEngine::property_to_variant(&node.class_name, property, value)
+                    {
+                        builder = builder.with_property(property, variant);
+                    }
+                }
+                builder = with_attributes_and_tags(builder, node);
+            }
+
+            let mut weak_dom = WeakDom::new(builder);
             let root_ref = weak_dom.root_ref();
 
             if dir.is_dir() {
@@ -1301,6 +1329,55 @@ mod tests {
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].name, "Shared");
         assert_eq!(children[0].children().len(), 2);
+    }
+
+    #[test]
+    fn a_model_rule_keeps_the_source_folders_attributes_and_tags() {
+        let (temp, config) = tree_project(
+            "name: Demo\ntree:\n  - name: Plugin\n    src: src\n    target: game.Workspace.Nodeal\n",
+            &[
+                (
+                    "src/meta.yaml",
+                    "ClassName: Folder\nAttributes:\n  Name: Nodeal\nTags:\n  - Nodeal:Root\n",
+                ),
+                ("src/A/meta.yaml", "ClassName: Folder\n"),
+                ("src/B/meta.yaml", "ClassName: Folder\n"),
+            ],
+        );
+
+        let output = temp.path().join("model.rbxmx");
+        ProjectBuilder::build_with_config(&config, temp.path(), &output, false, true, None)
+            .expect("model builds");
+
+        let weak_dom = rbx_xml::from_reader_default(std::fs::File::open(&output).unwrap())
+            .expect("model reads back");
+        let root = weak_dom.get_by_ref(weak_dom.root_ref()).unwrap();
+        let plugin = root
+            .children()
+            .iter()
+            .filter_map(|&referent| weak_dom.get_by_ref(referent))
+            .find(|instance| instance.name == "Plugin")
+            .expect("the rule names the container");
+
+        match plugin.properties.get(&rbx_dom_weak::ustr("Tags")) {
+            Some(Variant::Tags(tags)) => {
+                let names: Vec<&str> = tags.iter().collect();
+                assert_eq!(names, vec!["Nodeal:Root"], "tags must reach the model root");
+            }
+            other => panic!("expected Tags, got {other:?}"),
+        }
+
+        match plugin.properties.get(&rbx_dom_weak::ustr("Attributes")) {
+            Some(Variant::Attributes(attributes)) => {
+                let value = match attributes.get("Name") {
+                    Some(Variant::String(value)) => value.as_bytes().to_vec(),
+                    Some(Variant::BinaryString(value)) => value.clone().into(),
+                    other => panic!("expected a string attribute, got {other:?}"),
+                };
+                assert_eq!(value, b"Nodeal", "attributes must reach the model root");
+            }
+            other => panic!("expected Attributes, got {other:?}"),
+        }
     }
 
     #[test]

@@ -41,6 +41,10 @@
   directory as the output path (which built an empty `Folder` named `src`). A
   named path's `rovue.yaml` also outranks the working directory's, so building
   another project from inside one builds the project that was named.
+- A model built from a `tree:` rule keeps the source folder's own `meta.yaml`:
+  class, properties, attributes and tags set directly in `src/meta.yaml` now
+  land on the rule's container (such as the `Plugin` folder) instead of being
+  dropped.
 - `rovue.yaml` completion now follows `$ref` and `oneOf`, so the keys of a
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and
