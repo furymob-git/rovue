@@ -48,6 +48,11 @@
 - A string attribute read from a binary model reaches `meta.yaml` again:
   rbx-dom hands those values back as `BinaryString`, which the importer
   ignored, so `rovue unpack`, `rovue import` and a pull lost them.
+- `depth` now counts instances, so a file that defines its directory
+  (`init.luau`, `meta.yaml`, `pack.rbxm`/`pack.rbxmx`) sits at that
+  directory's level instead of one below it. A rule with `depth: 0` on `src`
+  no longer reported `src/init.luau` and `src/meta.yaml` as outside every rule
+  (`RV030`), and `depth: 1` keeps the definition files of a direct child.
 - `rovue.yaml` completion now follows `$ref` and `oneOf`, so the keys of a
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and

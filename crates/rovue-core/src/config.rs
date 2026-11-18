@@ -931,6 +931,26 @@ fn relative_levels(path: &str, base: &str) -> u32 {
     path_levels(path).saturating_sub(path_levels(base))
 }
 
+/// The level a disk path occupies in the rule's instance tree.
+///
+/// A file that describes the directory holding it — `init.luau`, `meta.yaml`,
+/// `pack.rbxm` — *is* that directory's instance, so it sits one level above the
+/// plain segment count. Counting segments made `src/init.luau` look like a
+/// child of `src`, so a rule with `depth: 0` refused the very files that define
+/// its own instance and `rovue check` reported them as outside every rule.
+fn disk_levels(path: &str, base: &str) -> u32 {
+    let levels = relative_levels(path, base);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let describes_its_directory = crate::script_files::init_script_kind(name).is_some()
+        || name.eq_ignore_ascii_case("meta.yaml")
+        || crate::model_file::is_packed_path(Path::new(name));
+    if describes_its_directory {
+        levels.saturating_sub(1)
+    } else {
+        levels
+    }
+}
+
 impl RovueConfig {
     /// The name to show for this project.
     ///
@@ -1172,7 +1192,7 @@ impl RovueConfig {
             // Disk paths are counted from the rule source; Studio paths have no
             // disk name of their own and are counted from the rule target.
             let levels = if !policy.disk_relative.is_empty() {
-                Some(relative_levels(&policy.disk_relative, &depth_base))
+                Some(disk_levels(&policy.disk_relative, &depth_base))
             } else if !policy.roblox_path.is_empty() {
                 Some(relative_levels(&policy.roblox_path, &depth_base_roblox))
             } else {
@@ -2438,6 +2458,69 @@ mod tests {
                 .is_inside_rule(),
             "the path rule only constrains its own subtree"
         );
+    }
+
+    #[test]
+    fn a_file_that_defines_its_directory_sits_at_the_directorys_level() {
+        let zero: RovueConfig = serde_yaml::from_str(
+            "tree:\n  - src: src\n    target: game.ReplicatedStorage.Global\n    depth: 0\n",
+        )
+        .expect("depth parses");
+
+        // `depth: 0` manages the instance itself, so the files that describe
+        // `src` are inside the rule, not below it.
+        for file in [
+            "src/init.luau",
+            "src/init.server.luau",
+            "src/meta.yaml",
+            "src/pack.rbxm",
+            "src/pack.rbxmx",
+        ] {
+            let policy = zero.policy_for_disk_path(file);
+            assert!(
+                !policy.depth_exceeded,
+                "{file} defines the rule's own instance, so depth: 0 keeps it"
+            );
+            assert_eq!(
+                policy.scope,
+                Scope::Owned,
+                "{file} is managed by the rule, not unowned"
+            );
+        }
+
+        // A child is level 1: its own definition files are past `depth: 0`.
+        for file in [
+            "src/Foo/init.luau",
+            "src/Foo/meta.yaml",
+            "src/Foo/pack.rbxm",
+        ] {
+            assert!(
+                zero.policy_for_disk_path(file).depth_exceeded,
+                "{file} belongs to a child, which depth: 0 refuses"
+            );
+        }
+
+        let one: RovueConfig = serde_yaml::from_str(
+            "tree:\n  - src: src\n    target: game.ReplicatedStorage.Global\n    depth: 1\n",
+        )
+        .expect("depth parses");
+
+        for file in [
+            "src/Foo/init.luau",
+            "src/Foo/meta.yaml",
+            "src/Foo/pack.rbxm",
+        ] {
+            assert!(
+                !one.policy_for_disk_path(file).depth_exceeded,
+                "{file} defines a direct child, which depth: 1 keeps"
+            );
+        }
+        for file in ["src/Foo/Bar/init.luau", "src/Foo/Bar.luau"] {
+            assert!(
+                one.policy_for_disk_path(file).depth_exceeded,
+                "{file} is content of a direct child, which depth: 1 refuses"
+            );
+        }
     }
 
     #[test]
