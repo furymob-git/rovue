@@ -113,6 +113,13 @@ assert.deepEqual(logic.resolveSyncRoots('/workspace', multiRoot), [
 ]);
 assert.equal(logic.shouldShowSyncRoot(true), true);
 assert.equal(logic.shouldShowSyncRoot(false), false);
+// Only a source root's own metadata changes the shape of the tree: a
+// `meta.yaml` created after activation used to leave the root hidden forever.
+assert.equal(logic.isRootMetadataFile('meta.yaml'), true);
+assert.equal(logic.isRootMetadataFile('init.luau'), true);
+assert.equal(logic.isRootMetadataFile('init.lua'), true);
+assert.equal(logic.isRootMetadataFile('init.server.luau'), false);
+assert.equal(logic.isRootMetadataFile('Child'), false);
 assert.equal(logic.shouldOpenScript('Script', true), true);
 assert.equal(logic.shouldOpenScript('LocalScript', true), true);
 assert.equal(logic.shouldOpenScript('ModuleScript', true), true);

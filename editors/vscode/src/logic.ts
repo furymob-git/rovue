@@ -139,6 +139,17 @@ export function shouldShowSyncRoot(hasMetadata: boolean): boolean {
 }
 
 /**
+ * A file that describes a source root itself.
+ *
+ * Adding or removing one changes whether that folder is an instance or only
+ * the technical place where its children live, so the explorer has to rebuild
+ * the tree instead of refreshing a node.
+ */
+export function isRootMetadataFile(fileName: string): boolean {
+  return fileName === 'meta.yaml' || fileName === 'init.luau' || fileName === 'init.lua';
+}
+
+/**
  * How Git status reaches the tree: only the instance whose own files changed,
  * or every ancestor folder like the built-in Git explorer decorations.
  */

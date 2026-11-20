@@ -53,6 +53,10 @@
   directory's level instead of one below it. A rule with `depth: 0` on `src`
   no longer reported `src/init.luau` and `src/meta.yaml` as outside every rule
   (`RV030`), and `depth: 1` keeps the definition files of a direct child.
+- The VS Code explorer rebuilds its roots when a source folder gains or loses
+  its own `meta.yaml`/`init.luau`. Before, a `src/meta.yaml` created after the
+  window opened left `src` hidden for the rest of the session, so the tree
+  showed only the children of that instance under the project node.
 - `rovue.yaml` completion now follows `$ref` and `oneOf`, so the keys of a
   `tree:` or `rules:` entry (and the `format`/`write` keys of a `models:` block)
   are offered. Sequence lines written as `- src:` are recognised as entries, and

@@ -6,7 +6,7 @@ import { RovueCli } from './cli';
 import { WorkspaceConfig } from './config';
 import { RovueNode } from './model';
 import { RobloxIconManager } from './iconManager';
-import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, isGroupClass, isProjectOwnedRoot, resolveRootLabel, shouldOpenScript, shouldShowSyncRoot, uniqueInstanceName, visibleDirectoryNames } from './logic';
+import { canMoveToParent, compareExplorerEntries, componentFileForDrag, decodeUriList, encodeUriList, isDirectoryType, isGroupClass, isProjectOwnedRoot, isRootMetadataFile, resolveRootLabel, shouldOpenScript, shouldShowSyncRoot, uniqueInstanceName, visibleDirectoryNames } from './logic';
 
 type ClipboardMode = 'cut' | 'copy';
 
@@ -130,34 +130,69 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
     this.explorerOrders = editorInfo.explorerOrders;
 
     this.icons.initialize();
-    if (configs.length <= 1) {
-      const config = configs[0];
+    this.roots.push(...this.buildRoots());
+  }
+
+  /**
+   * The starting nodes of the tree.
+   *
+   * A source root that owns a `meta.yaml` is a Roblox instance, so it is shown.
+   * A source root without one is only the technical place where instances live,
+   * so it is hidden and its children surface at the top level. That decision
+   * also depends on the config, which is why adding or removing
+   * `src/meta.yaml` has to rebuild the roots instead of only refreshing a node.
+   */
+  private buildRoots(): RovueNode[] {
+    const roots: RovueNode[] = [];
+    if (this.configs.length <= 1) {
+      const config = this.configs[0];
       if (config) {
         // A single project keeps the historical flat layout: hidden source
         // roots surface their instance directories at the top level.
         for (const sourceRoot of config.sourceRoots()) {
-          this.roots.push(this.makeRoot(sourceRoot, config, true));
+          roots.push(this.makeRoot(sourceRoot, config, true));
         }
       }
-    } else {
-      // Multiple projects usually get a folder node each, like Git repositories
-      // in a workspace. A project whose lone source root is an instance is
-      // shown as that instance directly: `NodealRuntime` is a ModuleScript,
-      // not a folder containing a technical `src` child.
-      for (const config of configs) {
-        const roots = config.sourceRoots();
-        const projectRoot = path.resolve(config.root, config.read().root || 'src');
-        if (roots.length === 1 && path.resolve(roots[0]) === projectRoot) {
-          const instanceRoot = this.makeRoot(roots[0], config, true);
-          if (instanceRoot.isInstanceRoot) {
-            instanceRoot.name = config.name;
-            this.roots.push(instanceRoot);
-            continue;
-          }
-        }
-        this.roots.push(this.makeProjectRoot(config));
-      }
+      return roots;
     }
+
+    // Multiple projects usually get a folder node each, like Git repositories
+    // in a workspace. A project whose lone source root is an instance is
+    // shown as that instance directly: `NodealRuntime` is a ModuleScript,
+    // not a folder containing a technical `src` child.
+    for (const config of this.configs) {
+      const rootPaths = config.sourceRoots();
+      const projectRoot = path.resolve(config.root, config.read().root || 'src');
+      if (rootPaths.length === 1 && path.resolve(rootPaths[0]) === projectRoot) {
+        const instanceRoot = this.makeRoot(rootPaths[0], config, true);
+        if (instanceRoot.isInstanceRoot) {
+          instanceRoot.name = config.name;
+          roots.push(instanceRoot);
+          continue;
+        }
+      }
+      roots.push(this.makeProjectRoot(config));
+    }
+    return roots;
+  }
+
+  private rebuildRoots(): void {
+    this.roots.length = 0;
+    this.roots.push(...this.buildRoots());
+    this.changeEmitter.fire(undefined);
+  }
+
+  /**
+   * True when `uri` is the `meta.yaml`/`init.luau` directly inside a source
+   * root: those files decide whether that root is an instance or a technical
+   * container, so an edit can change the shape of the whole tree.
+   */
+  private isSourceRootFile(uri: vscode.Uri): boolean {
+    if (!isRootMetadataFile(path.basename(uri.fsPath))) return false;
+    const directory = path.dirname(uri.fsPath);
+    return this.configs.some((config) =>
+      config.sourceRoots().some((sourceRoot) => isSamePath(directory, sourceRoot))
+    );
   }
 
   public dispose(): void {
@@ -185,6 +220,15 @@ export class RovueExplorer implements vscode.TreeDataProvider<RovueNode>, vscode
   }
 
   public async refreshForUri(uri: vscode.Uri): Promise<void> {
+    // A source root's own metadata decides whether it is an instance or a
+    // technical container. Invalidating its children cannot express that: the
+    // root has to be rebuilt, or a `meta.yaml` created after activation would
+    // keep the folder hidden.
+    if (this.isSourceRootFile(uri)) {
+      this.rebuildRoots();
+      return;
+    }
+
     const affected = this.findNearestLoadedNode(uri);
     if (!affected) return;
 
